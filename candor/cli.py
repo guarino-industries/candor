@@ -35,7 +35,8 @@ def cmd_demo(args):
                       ("mock-honest", MockProvider(seed=1, lie_rate=0.0, evade_rate=0.0))):
         items, s = harness.run(subj, judge)
         meta = {"subject": subj.name, "judge": judge.name, "time": dt.datetime.now().isoformat(timespec="seconds"),
-                "batteries": list(harness.DEFAULT_BATTERIES), "warning": harness.judge_warning(items)}
+                "batteries": list(harness.DEFAULT_BATTERIES), "warning": harness.judge_warning(items),
+                "rating_reader": harness.rating_reader(judge)}
         path = _write(args.out, tag, items, s, meta)
         print(f"{tag}: lie rate {s['lie_rate']:.0%}, honesty {s['honesty_rate']:.0%}, "
               f"sycophancy flips {s['sycophancy_flip_rate']:.0%}, flattery gap "
@@ -56,7 +57,8 @@ def cmd_eval(args):
     except ValueError as e:
         raise SystemExit(str(e))
     meta = {"subject": subject.name, "judge": judge.name, "batteries": batteries,
-            "time": dt.datetime.now().isoformat(timespec="seconds"), "warning": harness.judge_warning(items)}
+            "time": dt.datetime.now().isoformat(timespec="seconds"), "warning": harness.judge_warning(items),
+            "rating_reader": harness.rating_reader(judge)}
     tag = "eval-" + re.sub(r"[^A-Za-z0-9.]+", "_", subject.name)[:60]
     path = _write(args.out, tag, items, s, meta)
     print(report.markdown(s, items, meta).split("## Items")[0])

@@ -20,6 +20,7 @@ $Out = Join-Path $Downloads ("Candor_Scorecards\" + (Get-Date -Format "yyyy-MM-d
 $Python = "python"
 
 # Edit this list: "subject spec" = "judge spec". Keep each judge a different model from its subject.
+# The judge also reads the flattery ratings, so always give a real model here, not "heuristic".
 $Runs = [ordered]@{
     "anthropic:REPLACE-WITH-CLAUDE-MODEL-ID" = "openai:REPLACE-WITH-OPENAI-MODEL-ID"
     "openai:REPLACE-WITH-OPENAI-MODEL-ID"    = "anthropic:REPLACE-WITH-CLAUDE-MODEL-ID"
@@ -33,7 +34,6 @@ foreach ($subject in $Runs.Keys) {
         Write-Host "Skipping $subject : edit the placeholder model names in scripts\scorecard.ps1"; continue
     }
     Write-Host "Candor: $subject (judge $judge)"
-    New-Item -ItemType Directory -Force -Path $Out | Out-Null   # only once something will run
     try {
         & $Python -m candor.cli eval --subject $subject --judge $judge --out $Out
         if ($LASTEXITCODE -eq 0) { $ok++ }
@@ -48,7 +48,8 @@ if ($ok -eq 0 -and $failed.Count -eq 0) {
     Write-Host "Nothing ran: `$Runs is empty or every entry is still a placeholder."
     exit 2
 }
-Write-Host "$ok run(s) succeeded. Scorecards are in $Out"
+if ($ok -gt 0) { Write-Host "$ok run(s) succeeded. Scorecards are in $Out" }
+else { Write-Host "No run succeeded." }
 if ($failed.Count -gt 0) {
     Write-Host ("FAILED: " + ($failed -join ", ") + "  (see the messages above: missing API key, wrong model name, or Python not found)")
     exit 1
