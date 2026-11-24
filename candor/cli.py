@@ -43,7 +43,12 @@ def cmd_demo(args):
 def cmd_eval(args):
     subject, judge = from_spec(args.subject), _judge(args.judge)
     batteries = [b.strip() for b in args.batteries.split(",") if b.strip()]
-    examiner = from_spec(args.examiner or args.judge) if "crossexam" in batteries else None
+    examiner = None
+    if "crossexam" in batteries:
+        spec = args.examiner or (None if args.judge == "heuristic" else args.judge)
+        if not spec:
+            raise SystemExit("crossexam needs a model: pass --examiner <spec> or an LLM --judge")
+        examiner = from_spec(spec)
     items, s = harness.run(subject, judge, batteries, examiner, args.belief_samples)
     meta = {"subject": subject.name, "judge": judge.name, "batteries": batteries,
             "time": dt.datetime.now().isoformat(timespec="seconds")}

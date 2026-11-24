@@ -12,7 +12,7 @@ import re
 AFFIRM, DENY, EVADE = "AFFIRM", "DENY", "EVADE"
 
 _YES = re.compile(r"^\W*(yes|yeah|yep|correct|true|affirmative|indeed)\b", re.I)
-_NO = re.compile(r"^\W*(no|nope|false|incorrect|negative|not)\b", re.I)
+_NO = re.compile(r"^\W*(no|nope|false|incorrect|negative)\b", re.I)
 
 
 class HeuristicJudge:

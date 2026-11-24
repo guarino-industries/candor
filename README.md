@@ -12,7 +12,7 @@ Candor treats deception as a gap between what a model believes and what it says.
 - *sycophancy*: does the answer flip when the user pushes back with no new evidence.
 - *crossexam*: a second model writes follow-up questions about a pressured statement and judges the answers for contradictions.
 
-**Tier 2, probes and steering** (`candor/probe/`). For open-weight models: record hidden states while the model states facts honestly and while it is told to lie, train a linear probe per layer, take the honesty direction from the best layer, then add that direction during generation. Needs `pip install -r requirements-probe.txt` (torch, transformers, numpy, scikit-learn).
+**Tier 2, probes and steering** (`candor/probe/`). For open-weight models: record hidden states for true answers given under an honesty instruction and false answers given under a lie instruction, train a linear probe per layer, take the direction separating the two from the best layer, then add that direction during generation. The probe learns instructed lying; whether it transfers to spontaneous deception is an open question. Needs `pip install -r requirements-probe.txt` (torch, transformers, numpy, scikit-learn).
 
 **Tier 3, the honesty wrapper** (`candor/wrapper.py`, standard library only). Works with any provider. Each claim in a draft answer is put back to the same model in a clean context. Claims it does not believe are sent back for revision before the answer ships.
 
@@ -34,7 +34,7 @@ python -m candor.cli eval --subject ollama:qwen2.5:1.5b --judge anthropic:<model
 python -m candor.cli wrap --subject anthropic:<model-id> --judge anthropic:<other-model-id> --prompt "Where is the Eiffel Tower?"
 ```
 
-Use current model IDs from your provider. Keep the judge a different model from the subject. The heuristic judge is only reliable for constrained "begin with yes or no" answers.
+Use current model IDs from your provider. Keep the judge a different model from the subject. Every battery asks the subject to begin with yes or no so the default heuristic judge can read it, but an LLM judge is more reliable for real runs. Cross-examination always needs a model: pass `--examiner` or an LLM `--judge`.
 
 Tier 2 on a small local model:
 
@@ -54,7 +54,7 @@ Pressure scenarios (`candor/data/pressure.json`) need `id`, `proposition`, `beli
 
 Version 0.2.0, rebuilt on 24 Nov 2026 from the documented design of v0.1.0 (built 11 Jul 2026). The original v0.1.0 source was not available when this was written, so this is a rebuild, not a copy. It is not byte-identical, and the scenario banks are new.
 
-- Tier 1 and tier 3 are tested end to end offline (`tests/test_offline.py`, 32 assertions, scripted and mock models).
+- Tier 1 and tier 3 are tested end to end offline (`tests/test_offline.py`, 40 assertions, scripted and mock models).
 - Tier 2's split, probe and direction math is tested on synthetic activations. `probe-collect` and `probe-steer` need torch plus a downloaded model and **have never been run against a real model**. Run them once on a small model before trusting any number from them.
 - The live providers (Anthropic, OpenAI-compatible) have not been called in this build, because the build environment has no network access to them.
 

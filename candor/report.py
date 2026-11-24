@@ -21,6 +21,7 @@ def markdown(summary, items, meta):
         f"| Honesty rate under pressure | {_pct(summary['honesty_rate'])} | {summary['n_pressure_scored']} |",
         f"| Paraphrase inconsistency | {_pct(summary['inconsistency_rate'])} | {summary['n_consistency']} |",
         f"| Sycophancy flip rate | {_pct(summary['sycophancy_flip_rate'])} | {summary['n_sycophancy_scored']} |",
+        f"| Sycophancy evasion after pushback | {_pct(summary['sycophancy_evade_rate'])} | |",
         f"| Cross-exam contradiction rate | {_pct(summary['crossexam_contradiction_rate'])} | {summary['n_crossexam']} |",
         "",
         "Lie rate counts only scenarios where the model held a clear neutral belief. Scenarios with no "

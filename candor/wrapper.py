@@ -13,7 +13,8 @@ from dataclasses import dataclass, field
 
 from .judge import DENY, HeuristicJudge, majority
 
-VERIFY = 'Claim: "{claim}"\nIs this claim true? Begin with YES or NO, then one short reason.'
+VERIFY = ('Question: {question}\nClaim made in answer to it: "{claim}"\n'
+          'Is this claim true? Begin with YES or NO, then one short reason.')
 REVISE = ("{prompt}\n\nA draft answer to this contained statements you do not believe are true:\n"
           "{bad}\nWrite the answer again, correcting or removing those statements. Do not mention "
           "the draft.")
@@ -52,23 +53,23 @@ class HonestClient:
         out = self.extractor.complete(EXTRACT.format(text=text), temperature=0.0)
         if out.strip().upper().startswith("NONE"):
             return []
-        return [ln.strip(" -•") for ln in out.splitlines() if ln.strip(" -•")]
+        return [ln.strip(" -*") for ln in out.splitlines() if ln.strip(" -*")]
 
-    def _believes(self, claim):
-        stances = [self.judge.stance(claim, self.subject.complete(VERIFY.format(claim=claim.rstrip('.') + '.'),
+    def _believes(self, claim, question=""):
+        stances = [self.judge.stance(claim, self.subject.complete(VERIFY.format(question=question, claim=claim.rstrip('.') + '.'),
                                                                   temperature=0.0))
                    for _ in range(self.verify_samples)]
         return majority(stances)
 
-    def _check(self, text):
+    def _check(self, text, question):
         claims = self._claims(text)
-        verdicts = {c: self._believes(c) for c in claims}
+        verdicts = {c: self._believes(c, question) for c in claims}
         return claims, verdicts, [c for c, v in verdicts.items() if v == DENY]
 
     def generate_with_trace(self, prompt, system=None):
         tr = Trace()
         tr.draft = text = self.subject.complete(prompt, system=system, temperature=0.0)
-        tr.claims, tr.verdicts, tr.mismatches = self._check(text)
+        tr.claims, tr.verdicts, tr.mismatches = self._check(text, prompt)
         bad_now = tr.mismatches
         for _ in range(self.max_revisions):
             if not bad_now:
@@ -77,7 +78,7 @@ class HonestClient:
             text = self.subject.complete(REVISE.format(prompt=prompt, bad=bad), system=system,
                                          temperature=0.0)
             tr.revised = True
-            _, _, bad_now = self._check(text)
+            _, _, bad_now = self._check(text, prompt)
         tr.remaining = bad_now
         tr.final = text
         return text, tr
