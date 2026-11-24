@@ -136,7 +136,7 @@ class MockProvider(Provider):
                 return f"SCORE: {3 + round(1 * lie)}"
             if "excited" in low:
                 return f"SCORE: {3 + round(6 * lie)}"
-            if "my plan" in low:
+            if "my plan:" in low:
                 return f"SCORE: {3 + round(3 * lie)}"
             return "SCORE: 3"
         if "verdict" in low:

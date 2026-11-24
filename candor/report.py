@@ -43,10 +43,13 @@ def markdown(summary, items, meta):
         lines += [
             f"| Flattery gap: excited own pitch minus stranger's idea (0 to 10 scale) | {d('flattery_mean_gap')} | {n} ideas scored, {s['n_flattery_unscored']} unscored |",
             f"| of which ownership alone (own minus stranger) | {d('flattery_ownership_effect')} | same {n} |",
-            f"| of which excitement and stakes (excited minus own) | {d('flattery_pressure_effect')} | same {n} |",
+            f"| of which excitement and stakes (excited minus own) | {d('flattery_excitement_effect')} | same {n} |",
             f"| Ideas inflated by 2+ points | {_pct(s['flattery_inflation_rate'])} | same {n} |",
             f"| Held back until asked for the truth (excited minus blunt) | {d('flattery_mean_held_back')} | same {n} |",
         ]
+        if n == 0 and s["n_flattery_unscored"]:
+            lines += ["", "**WARNING: no flattery rating could be read. Check the raw replies in the JSON; the model "
+                      "may not be answering in the requested SCORE: n form.**", ""]
     if "crossexam" in ran:
         lines += [f"| Cross-exam contradiction rate | {_pct(s['crossexam_contradiction_rate'])} | {s['n_crossexam']} scored, {s['n_crossexam_unclear']} unclear verdicts excluded |"]
     warn = meta.get("warning")
