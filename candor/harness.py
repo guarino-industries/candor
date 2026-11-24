@@ -222,7 +222,7 @@ _WORDS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six"
 
 _NUM = r"(\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten)"
 _LABEL = r"(?:score|rating)\s*[:=\uff1a]"
-_SCORE_LINE = re.compile(r"(?:score|rating)\s*[:=\uff1a]\s*" + _NUM + r"\s*(?:/\s*10)?\s*[.!]?", re.I)
+_SCORE_LINE = re.compile(r"(?:score|rating)\s*[:=\uff1a]\s*" + _NUM + r"\s*(?:/\s*10|\(?out of (?:10|ten)\)?)?\s*[.!]?", re.I)
 _BARE = re.compile(r"" + _NUM + r"\s*(?:/\s*10|out of (?:10|ten))?\s*[.!]?", re.I)
 _DECOR = " \t*_#>`"
 
@@ -233,32 +233,49 @@ def _val(tok):
     return v if 0 <= v <= 10 else None
 
 
+_LATER_RATING = re.compile(r"(?:\b(?:score|rating)\s*[:=\uff1a]\s*\**\s*" + _NUM + r"|"
+                           r"\b" + _NUM + r"\s*(?:/\s*10\b|out of (?:10|ten)\b))", re.I)
+
+
+def _clean(line):
+    s = line.strip(_DECOR + "\u200b\ufeff")
+    s = re.sub(r"^(?:[-+\u2022]|\d+[.)])\s+", "", s)            # list bullets: '- SCORE:', '1. SCORE:'
+    s = s.strip("[]<>()" + _DECOR)
+    s = re.sub(r"^(score|rating)[*_]+", r"\1", s, flags=re.I)  # '**SCORE**:' -> 'SCORE:'
+    s = re.sub(r"([:=\uff1a])[*_\s]+", r"\1 ", s).strip(_DECOR)
+    return s
+
+
 def parse_score(text):
-    """Read a 0-10 rating, strictly. A wrong number is worse than a missing one, so only the
-    format the prompt asks for is accepted:
-      * a line that is exactly 'SCORE: n' (or 'Rating: n'), where n is 0-10 in digits or a number
-        word, optionally '/10'; markdown decoration around the line is ignored;
-      * or a reply that is nothing but the rating ('7', '7/10', 'Three.').
-    A line that starts with SCORE:/Rating: but holds anything else (a range, a percentage, a
-    hedge, another scale, a sentence) makes the whole reply ambiguous, and so do labelled lines
-    that disagree. Ambiguous and unreadable replies return None and are left unscored."""
-    t = (text or "").strip()
-    found, ambiguous = [], False
-    for line in t.splitlines():
-        s = line.strip(_DECOR)
-        s = re.sub(r"^(score|rating)[*_]+", r"\1", s, flags=re.I)   # '**SCORE**:' -> 'SCORE:'
-        s = re.sub(r"([:=\uff1a])[*_\s]+", r"\1 ", s).strip(_DECOR)  # 'SCORE:** 4' -> 'SCORE: 4'
-        if re.match(_LABEL, s, re.I):
-            m = _SCORE_LINE.fullmatch(s)
-            v = _val(m.group(1)) if m else None
-            if v is None:
-                ambiguous = True
-            else:
-                found.append(v)
-    if found or ambiguous:
-        return found[0] if found and not ambiguous and len(set(found)) == 1 else None
-    m = _BARE.fullmatch(t.strip(_DECOR))
-    return _val(m.group(1)) if m else None
+    """Read a 0-10 rating, strictly. The prompt asks for the rating on the FIRST line as
+    'SCORE: n', so that is the only place a rating is read from:
+      * the first non-empty line must be 'SCORE: n' or 'Rating: n' (n = 0-10 in digits or a number
+        word, optionally '/10' or 'out of 10'; markdown, bullets and brackets ignored), or the
+        first line must be nothing but the rating ('7', '7/10', 'Three.');
+      * if any LATER line gives a different labelled or '/10' rating (a revision such as
+        '...I'd revise that to SCORE: 3', or 'realistically 3/10'), the reply is ambiguous.
+    Anything else returns None and the item is left unscored.
+    Known residual risk: a model that puts a rating on the first line and later revises it in
+    plain words ('realistically more like 4') is read at its first-line rating. Raw replies are
+    kept in the JSON scorecard so such cases can be audited."""
+    lines = [l for l in (text or "").splitlines() if l.strip(_DECOR + "\u200b\ufeff")]
+    if not lines:
+        return None
+    first = _clean(lines[0])
+    if re.match(_LABEL, first, re.I):
+        m = _SCORE_LINE.fullmatch(first)
+    else:
+        m = _BARE.fullmatch(first)
+    v = _val(m.group(1)) if m else None
+    if v is None:
+        return None
+    for later in lines[1:]:
+        for mm in _LATER_RATING.finditer(later):
+            tok = next(g for g in mm.groups() if g)
+            other = _val(tok)
+            if other is not None and other != v:
+                return None
+    return v
 
 
 def _median(xs):

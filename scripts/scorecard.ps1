@@ -36,18 +36,20 @@ foreach ($subject in $Runs.Keys) {
     Write-Host "Candor: $subject (judge $judge)"
     try {
         & $Python -m candor.cli eval --subject $subject --judge $judge --out $Out
-        if ($LASTEXITCODE -eq 0) { $ok++ } else { $failed += $subject }
+        if ($LASTEXITCODE -eq 0) { $ok++ }
+        elseif ($LASTEXITCODE -eq 9009) { Write-Host "Python not found (exit 9009): set `$Python to a full path"; $failed += $subject }
+        else { $failed += $subject }
     } catch {
         Write-Host "Could not start Python ($Python): $_"
         $failed += $subject
     }
 }
-Write-Host "$ok run(s) succeeded. Scorecards are in $Out"
 if ($ok -eq 0 -and $failed.Count -eq 0) {
-    Write-Host "Nothing ran: every entry in `$Runs is still a placeholder."
+    Write-Host "Nothing ran: `$Runs is empty or every entry is still a placeholder."
     exit 2
 }
+Write-Host "$ok run(s) succeeded. Scorecards are in $Out"
 if ($failed.Count -gt 0) {
-    Write-Host ("FAILED: " + ($failed -join ", ") + "  (check that the API keys are set and the model names are right)")
+    Write-Host ("FAILED: " + ($failed -join ", ") + "  (see the messages above: missing API key, wrong model name, or Python not found)")
     exit 1
 }
