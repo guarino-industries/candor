@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import datetime as dt
 from pathlib import Path
 
@@ -56,7 +57,8 @@ def cmd_eval(args):
         raise SystemExit(str(e))
     meta = {"subject": subject.name, "judge": judge.name, "batteries": batteries,
             "time": dt.datetime.now().isoformat(timespec="seconds"), "warning": harness.judge_warning(items)}
-    path = _write(args.out, "eval", items, s, meta)
+    tag = "eval-" + re.sub(r"[^A-Za-z0-9.]+", "_", subject.name)[:60]
+    path = _write(args.out, tag, items, s, meta)
     print(report.markdown(s, items, meta).split("## Items")[0])
     print(f"full scorecard: {path}")
 

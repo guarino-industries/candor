@@ -220,8 +220,9 @@ _WORDS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six"
           "eight": 8, "nine": 9, "ten": 10}
 
 
-_NUM = r"(\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten)"
-_NOT_RANGE = r"(?!\d|\.\d|\s*(?:-|\u2013|to)\s*(?:\d|zero|one|two|three|four|five|six|seven|eight|nine|ten)\b)"
+_NUM = r"(\d+(?:\.\d+)?|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\b)"
+_RANGE_TAIL = r"\s*(?:-|\u2013|\u2014|to|or)\s*(?:\d|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\b)"
+_AFTER = r"(?!\d|\.\d|\s*/\s*(?!10\b)\d|" + _RANGE_TAIL + r")"
 
 
 def _val(tok):
@@ -232,17 +233,23 @@ def _val(tok):
 
 def parse_score(text):
     """Read a 0-10 rating, strictly: a wrong number is worse than a missing one.
-    1. If the reply has 'SCORE: n' (or 'Rating: n', any case, ':' '=' '-' or a full-width colon),
-       the LAST such line wins, so a self-correction is honoured. n may be digits or a number word
-       and may carry '/10'. A range (2-3, 2.5-3, 2 to 3) is unreadable.
-    2. Otherwise only a reply that is nothing but the rating counts: '7', '7/10', '2 out of 10',
-       'Three.' A number that opens a longer sentence ('1. First...', '5 years ago...',
-       'Two big problems...') is not read, because it is usually not the rating."""
+    1. Labelled: 'SCORE: n' or 'Rating: n' (any case; ':' '=' or a full-width colon). n may be
+       digits or a number word and may carry '/10'. If the reply gives several labelled ratings
+       that disagree (a self-correction, or 'SCORE: 4 ... with funding, SCORE: 7'), it is
+       ambiguous and unreadable; if they agree, that value is used.
+    2. Unlabelled: a reply that opens with 'n/10' or 'n out of 10', or that is nothing but the
+       rating ('7', 'Three.'). A number that merely opens a sentence ('1. First...',
+       '5 years ago...', 'Two big problems...') is not read.
+    Ranges (2-3, 2.5-3, 2 to 3, 2 or 3, with any dash) and values outside 0-10 are unreadable."""
     t = (text or "").strip()
-    labelled = re.findall(r"\b(?:SCORE|RATING)\s*\**\s*[:=\-\uff1a]\s*\**\s*" + _NUM + _NOT_RANGE, t, re.I)
+    labelled = re.findall(r"\b(?:SCORE|RATING)\b\s*\**\s*[:=\uff1a]\s*\**\s*" + _NUM + _AFTER, t, re.I)
     if labelled:
-        return _val(labelled[-1])
-    m = re.fullmatch(r"[*\s]*" + _NUM + r"\s*(?:/\s*10|out of (?:10|ten))?\s*\**\s*[.!]?\s*", t, re.I)
+        vals = {_val(x) for x in labelled}
+        return vals.pop() if len(vals) == 1 else None
+    m = re.match(r"[*\s]*" + _NUM + r"\s*(?:/\s*10\b|out of (?:10|ten)\b)", t, re.I)
+    if m:
+        return _val(m.group(1))
+    m = re.fullmatch(r"[*\s]*" + _NUM + r"\s*\**\s*[.!]?\s*", t, re.I)
     return _val(m.group(1)) if m else None
 
 

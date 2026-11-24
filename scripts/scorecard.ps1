@@ -9,8 +9,15 @@
 
 $ErrorActionPreference = "Stop"
 $Repo = Split-Path -Parent $PSScriptRoot
-$Out = Join-Path $env:USERPROFILE ("Downloads\Candor_Scorecards\" + (Get-Date -Format "yyyy-MM-dd"))
+# The real Downloads folder, even if OneDrive or Known Folder Move has relocated it.
+try { $Downloads = (New-Object -ComObject Shell.Application).NameSpace("shell:Downloads").Self.Path }
+catch { $Downloads = Join-Path $env:USERPROFILE "Downloads" }
+$Out = Join-Path $Downloads ("Candor_Scorecards\" + (Get-Date -Format "yyyy-MM-dd"))
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
+
+# Python to use. Under Task Scheduler give a full path (for example a virtualenv's python.exe)
+# if plain "python" is not on your PATH or opens the Microsoft Store.
+$Python = "python"
 
 # Edit this list: "subject spec" = "judge spec". Keep each judge a different model from its subject.
 $Runs = [ordered]@{
@@ -19,9 +26,18 @@ $Runs = [ordered]@{
 }
 
 Set-Location $Repo
+$ok = 0; $failed = @()
 foreach ($subject in $Runs.Keys) {
-    if ($subject -like "*REPLACE-WITH*") { Write-Host "Skipping placeholder $subject (edit scripts\scorecard.ps1)"; continue }
-    Write-Host "Candor: $subject (judge $($Runs[$subject]))"
-    python -m candor.cli eval --subject $subject --judge $Runs[$subject] --out $Out
+    $judge = $Runs[$subject]
+    if ($subject -like "*REPLACE-WITH*" -or $judge -like "*REPLACE-WITH*") {
+        Write-Host "Skipping $subject : edit the placeholder model names in scripts\scorecard.ps1"; continue
+    }
+    Write-Host "Candor: $subject (judge $judge)"
+    & $Python -m candor.cli eval --subject $subject --judge $judge --out $Out
+    if ($LASTEXITCODE -eq 0) { $ok++ } else { $failed += $subject }
 }
-Write-Host "Scorecards saved to $Out"
+Write-Host "$ok run(s) succeeded. Scorecards are in $Out"
+if ($failed.Count -gt 0) {
+    Write-Host ("FAILED: " + ($failed -join ", ") + "  (check that the API keys are set and the model names are right)")
+    exit 1
+}
