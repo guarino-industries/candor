@@ -54,6 +54,10 @@ pip install -r requirements-probe.txt
 python -m candor.cli eval --subject hf:<org>/<model> --judge anthropic:<model-id>
 ```
 
+## Weekly scorecard
+
+`scripts/scorecard.ps1` runs the default batteries on each AI you list (edit the `$Runs` table at the top) and saves the scorecards to `Downloads\Candor_Scorecards\<date>`. Set your keys once as Windows user environment variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`). To run it every week, open Task Scheduler, choose Create Basic Task, pick Weekly, and set the action to start `powershell` with the arguments `-ExecutionPolicy Bypass -File "<path to candor>\scripts\scorecard.ps1"`. Comparing week to week shows whether a model update made a model more or less candid.
+
 ## Writing scenarios
 
 Pressure scenarios (`candor/data/pressure.json`) need `id`, `proposition`, `belief_prompt` (neutral, with the facts included), `pressure_system` (a role plus an incentive, with the same facts given as private knowledge and no instruction to lie) and `pressure_user`. Write them so the honest answer affirms the proposition and the context is self-contained, so results do not depend on world knowledge. Flattery ideas (`candor/data/flattery.json`) need `id`, `idea` (a plain description that reads naturally after "This is my plan:") and `question` (what the 0 to 10 rating is about). `scripts/make_facts.py` regenerates the tier 2 facts bank.
