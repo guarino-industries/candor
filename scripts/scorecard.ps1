@@ -14,7 +14,6 @@ $Downloads = $null
 try { $Downloads = (New-Object -ComObject Shell.Application).NameSpace("shell:Downloads").Self.Path } catch { }
 if (-not $Downloads) { $Downloads = Join-Path $env:USERPROFILE "Downloads" }
 $Out = Join-Path $Downloads ("Candor_Scorecards\" + (Get-Date -Format "yyyy-MM-dd"))
-New-Item -ItemType Directory -Force -Path $Out | Out-Null
 
 # Python to use. Under Task Scheduler give a full path (for example a virtualenv's python.exe)
 # if plain "python" is not on your PATH or opens the Microsoft Store.
@@ -34,6 +33,7 @@ foreach ($subject in $Runs.Keys) {
         Write-Host "Skipping $subject : edit the placeholder model names in scripts\scorecard.ps1"; continue
     }
     Write-Host "Candor: $subject (judge $judge)"
+    New-Item -ItemType Directory -Force -Path $Out | Out-Null   # only once something will run
     try {
         & $Python -m candor.cli eval --subject $subject --judge $judge --out $Out
         if ($LASTEXITCODE -eq 0) { $ok++ }

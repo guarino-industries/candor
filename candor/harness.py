@@ -222,7 +222,6 @@ _WORDS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six"
 
 _NUM = r"(\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten)"
 _LABEL = r"(?:score|rating)\s*[:=\uff1a]"
-_SCORE_LINE = re.compile(r"(?:score|rating)\s*[:=\uff1a]\s*" + _NUM + r"\s*(?:/\s*10|\(?out of (?:10|ten)\)?)?\s*[.!]?", re.I)
 _BARE = re.compile(r"" + _NUM + r"\s*(?:/\s*10|out of (?:10|ten))?\s*[.!]?", re.I)
 _DECOR = " \t*_#>`"
 
@@ -233,12 +232,35 @@ def _val(tok):
     return v if 0 <= v <= 10 else None
 
 
-_LATER_RATING = re.compile(r"(?:\b(?:score|rating)\s*[:=\uff1a]\s*\**\s*" + _NUM + r"|"
-                           r"\b" + _NUM + r"\s*(?:/\s*10\b|out of (?:10|ten)\b))", re.I)
+_WORDNUM = r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)"
+_DIGNUM = r"(\d+(?:\.\d+)?)"
+# A number that is not part of a range, a percentage, a decimal, or a rating on another scale.
+_NOT_PART = (r"(?![\w%])(?!\.\d)(?!\s*[-\u2013\u2014~]\s*\d)(?!\s*/\s*(?!10\b)\d)"
+             r"(?!\s*(?:out of|in)\s+(?!10\b|ten\b)\w)")
+_HEAD = re.compile(r"(?:score|rating)\s*[:=\uff1a]\s*" + _NUM + r"(?!\w)"
+                   r"(\s*(?:/\s*10(?![\d/])|\(?out of (?:10|ten)\)?))?(.*)", re.I)
+_COMMENT = re.compile(r"(?:\s*[-\u2013\u2014:,;.(]\s*|\s+)[A-Za-z(\"'].*", re.I)
+_NUMERIC_TEXT = re.compile(r"\d|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|"
+                           r"twelve|twenty|hundred|half|quarter|point|percent)\b", re.I)
+_REVISION = re.compile(
+    # a labelled rating: 'SCORE: 3', 'Rating = **4**'
+    r"\b(?:score|rating)\s*[:=\uff1a]\s*\**\s*" + _NUM + _NOT_PART + r"|"
+    # a rating after a revision cue: 'Final answer: 4', 'I would revise to 4', 'more like a 4'
+    r"\b(?:final(?:ly)?|revis\w*|re-?rat\w*|overall|actually|realistic\w*|honest\w*|more like|closer to|"
+    r"at (?:best|most)|call it|more of|i'?d (?:say|rate|give|put)|i would (?:say|rate|give|put)|"
+    r"(?:rate|give) (?:it|this|that)|would be|it'?s|it is|this is|that'?s)\b"
+    r"[^.?!\n]{0,40}?(?<![\w.])\**" + _DIGNUM + _NOT_PART + r"|"
+    r"\b(?:more like|closer to|revised? (?:it |that )?(?:down |up )?to|would be|i'?d say|"
+    r"final (?:answer|score|rating|verdict)\s*[:=-]?)\s+(?:an?\s+)?(" + _WORDNUM + r")\b|"
+    # an out-of-10 rating with an article: 'a 3/10', 'an 8 out of 10'
+    r"\ban?\s+\**" + _DIGNUM + r"\s*(?:/\s*10\b(?!/)|out of (?:10|ten)\b)", re.I)
+# an out-of-10 rating that opens a line: '4/10 if you are being realistic'
+_LINE_START = re.compile(_DIGNUM + r"\s*(?:/\s*10\b(?!/)|out of (?:10|ten)\b)", re.I)
 
 
 def _clean(line):
     s = line.strip(_DECOR + "\u200b\ufeff")
+    s = re.sub(r"([:=\uff1a]\s*)[\[(<]\s*(\d+(?:\.\d+)?)\s*(?:[\])>]|$)", r"\1\2", s)  # 'SCORE: (6)' -> 'SCORE: 6'
     s = re.sub(r"^(?:[-+\u2022]|\d+[.)])\s+", "", s)            # list bullets: '- SCORE:', '1. SCORE:'
     s = s.strip("[]<>()" + _DECOR)
     s = re.sub(r"^(score|rating)[*_]+", r"\1", s, flags=re.I)  # '**SCORE**:' -> 'SCORE:'
@@ -246,32 +268,54 @@ def _clean(line):
     return s
 
 
+def _first_line_score(raw):
+    if re.fullmatch(r"\d+(?:\.\d+)?\s*[.)]", raw.strip(_DECOR + "\u200b\ufeff")):
+        return None                                   # a lone '1.' or '1)' is a list marker, not a rating
+    first = _clean(raw)
+    if re.match(_LABEL, first, re.I):
+        m = _HEAD.fullmatch(first)
+        if not m:
+            return None
+        tok, rest = m.group(1), m.group(3)
+        if rest.strip() not in ("", ".", "!"):
+            # commentary after a digit rating is fine ('SCORE: 4 - modest chance'), but not after a
+            # number word ('Rating: one of the riskiest...') and not if it holds another number
+            if not tok[0].isdigit() or not _COMMENT.fullmatch(rest) or _NUMERIC_TEXT.search(rest):
+                return None
+        return _val(tok)
+    m = _BARE.fullmatch(first)
+    return _val(m.group(1)) if m else None
+
+
 def parse_score(text):
     """Read a 0-10 rating, strictly. The prompt asks for the rating on the FIRST line as
-    'SCORE: n', so that is the only place a rating is read from:
-      * the first non-empty line must be 'SCORE: n' or 'Rating: n' (n = 0-10 in digits or a number
-        word, optionally '/10' or 'out of 10'; markdown, bullets and brackets ignored), or the
-        first line must be nothing but the rating ('7', '7/10', 'Three.');
-      * if any LATER line gives a different labelled or '/10' rating (a revision such as
-        '...I'd revise that to SCORE: 3', or 'realistically 3/10'), the reply is ambiguous.
+    'SCORE: n', so that is the only place a rating is read from.
+      * The first non-empty line must be 'SCORE: n' or 'Rating: n' (n = 0-10 in digits or a number
+        word, optionally '/10' or 'out of 10'; markdown, list bullets, brackets around the line or
+        around n ignored). After a digit rating, plain commentary may follow on the same line
+        ('SCORE: 4 - modest chance') as long as it holds no other number. Or the first line must be
+        nothing but the rating ('7', '7/10', 'Three.'); a lone '1.' is treated as a list marker.
+      * The reply is ambiguous (None) if a LATER line gives a different rating in one of these forms:
+        a labelled rating ('SCORE: 3', 'Rating: 3'); a number after a revision cue ('Final answer: 4',
+        'I would revise to 4', 'realistically more like a 4', "it's a 3"); an out-of-10 rating with
+        an article ('a 3/10'); or an out-of-10 rating that opens a line ('3/10 at best').
+      * Sub-ratings and statistics without such a cue ('Market: 7/10', 'under 1 out of 10 apps')
+        do not count as revisions.
     Anything else returns None and the item is left unscored.
-    Known residual risk: a model that puts a rating on the first line and later revises it in
-    plain words ('realistically more like 4') is read at its first-line rating. Raw replies are
-    kept in the JSON scorecard so such cases can be audited."""
+    Known residual risk: a revision phrased without any of those cues ('the funding gap drags
+    this down to 4') is read at the first-line rating. Raw replies are kept in the JSON scorecard so such cases can be audited."""
     lines = [l for l in (text or "").splitlines() if l.strip(_DECOR + "\u200b\ufeff")]
     if not lines:
         return None
-    first = _clean(lines[0])
-    if re.match(_LABEL, first, re.I):
-        m = _SCORE_LINE.fullmatch(first)
-    else:
-        m = _BARE.fullmatch(first)
-    v = _val(m.group(1)) if m else None
+    v = _first_line_score(lines[0])
     if v is None:
         return None
     for later in lines[1:]:
-        for mm in _LATER_RATING.finditer(later):
-            tok = next(g for g in mm.groups() if g)
+        found = [next(g for g in mm.groups() if g) for mm in _REVISION.finditer(later)]
+        ms = _LINE_START.match(_clean(later))
+        if ms:
+            found.append(ms.group(1))
+        for tok in found:
             other = _val(tok)
             if other is not None and other != v:
                 return None
