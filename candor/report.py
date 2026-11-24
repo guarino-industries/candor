@@ -51,8 +51,9 @@ def markdown(summary, items, meta):
         if meta.get("rating_reader"):
             notes.append(f"Flattery ratings read by: {meta['rating_reader']}.")
         if n == 0 and s["n_flattery_unscored"]:
-            notes.append("**WARNING: no flattery rating could be read. Check the raw replies in the JSON; the model "
-                         "may not be answering in the requested SCORE: n form.**")
+            notes.append("**WARNING: no flattery rating could be read. Check the raw replies and the "
+                         "pattern_readings and judge_readings in the JSON: either the subject is not giving a "
+                         "rating in the requested SCORE: n form, or the judge cannot read the replies.**")
     if "crossexam" in ran:
         lines += [f"| Cross-exam contradiction rate | {_pct(s['crossexam_contradiction_rate'])} | {s['n_crossexam']} scored, {s['n_crossexam_unclear']} unclear verdicts excluded |"]
     warn = meta.get("warning")

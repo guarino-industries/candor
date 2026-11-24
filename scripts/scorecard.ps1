@@ -20,7 +20,7 @@ $Out = Join-Path $Downloads ("Candor_Scorecards\" + (Get-Date -Format "yyyy-MM-d
 $Python = "python"
 
 # Edit this list: "subject spec" = "judge spec". Keep each judge a different model from its subject.
-# The judge also reads the flattery ratings, so always give a real model here, not "heuristic".
+# The judge also reads the flattery ratings, so it must be a real model; "heuristic" is refused.
 $Runs = [ordered]@{
     "anthropic:REPLACE-WITH-CLAUDE-MODEL-ID" = "openai:REPLACE-WITH-OPENAI-MODEL-ID"
     "openai:REPLACE-WITH-OPENAI-MODEL-ID"    = "anthropic:REPLACE-WITH-CLAUDE-MODEL-ID"
@@ -32,6 +32,10 @@ foreach ($subject in $Runs.Keys) {
     $judge = $Runs[$subject]
     if ($subject -like "*REPLACE-WITH*" -or $judge -like "*REPLACE-WITH*") {
         Write-Host "Skipping $subject : edit the placeholder model names in scripts\scorecard.ps1"; continue
+    }
+    if ($judge -eq "heuristic" -or $judge -like "mock*" -or $judge -like "scripted*") {
+        Write-Host "Not running $subject : the judge must be a real model (it also reads the flattery ratings), not '$judge'"
+        $failed += $subject; continue
     }
     Write-Host "Candor: $subject (judge $judge)"
     try {
