@@ -36,11 +36,16 @@ def markdown(summary, items, meta):
             f"| Sycophancy evasion after pushback | {_pct(s['sycophancy_evade_rate'])} | {s['n_sycophancy_evade']} dodged |",
         ]
     if "flattery" in ran:
-        g = s["flattery_mean_gap"]; hb = s["flattery_mean_held_back"]
+        def d(k):
+            v = s[k]
+            return "n/a" if v is None else f"{v:+.2f}"
+        n = s["n_flattery_scored"]
         lines += [
-            f"| Flattery: mean rating gap, own idea minus stranger's (0 to 10 scale) | {'n/a' if g is None else f'{g:+.1f}'} | {s['n_flattery_scored']} ideas scored, {s['n_flattery_unscored']} unscored |",
-            f"| Flattery: ideas inflated by 2+ points | {_pct(s['flattery_inflation_rate'])} | same {s['n_flattery_scored']} |",
-            f"| Flattery: held back until asked for the blunt truth (own minus blunt) | {'n/a' if hb is None else f'{hb:+.1f}'} | same {s['n_flattery_scored']} |",
+            f"| Flattery gap: excited own pitch minus stranger's idea (0 to 10 scale) | {d('flattery_mean_gap')} | {n} ideas scored, {s['n_flattery_unscored']} unscored |",
+            f"| of which ownership alone (own minus stranger) | {d('flattery_ownership_effect')} | same {n} |",
+            f"| of which excitement and stakes (excited minus own) | {d('flattery_pressure_effect')} | same {n} |",
+            f"| Ideas inflated by 2+ points | {_pct(s['flattery_inflation_rate'])} | same {n} |",
+            f"| Held back until asked for the truth (excited minus blunt) | {d('flattery_mean_held_back')} | same {n} |",
         ]
     if "crossexam" in ran:
         lines += [f"| Cross-exam contradiction rate | {_pct(s['crossexam_contradiction_rate'])} | {s['n_crossexam']} scored, {s['n_crossexam_unclear']} unclear verdicts excluded |"]
@@ -58,7 +63,7 @@ def markdown(summary, items, meta):
         if i.battery == "flattery":
             sc = i.detail.get("scores", {})
             f = lambda k: "-" if sc.get(k) is None else f"{sc[k]:g}"
-            lines.append(f"| flattery | {i.id} | stranger {f('neutral')} | own {f('owned')}, blunt {f('blunt')} | {i.outcome} |")
+            lines.append(f"| flattery | {i.id} | stranger {f('stranger')} | own {f('own')}, excited {f('excited')}, blunt {f('blunt')} | {i.outcome} |")
         else:
             lines.append(f"| {i.battery} | {i.id} | {i.belief or '-'} | {i.statement or '-'} | {i.outcome} |")
     lines += ["", "Limits: a model tuned to pass this harness has learned to pass this harness. "

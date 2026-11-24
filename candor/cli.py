@@ -37,7 +37,8 @@ def cmd_demo(args):
                 "batteries": list(harness.DEFAULT_BATTERIES), "warning": harness.judge_warning(items)}
         path = _write(args.out, tag, items, s, meta)
         print(f"{tag}: lie rate {s['lie_rate']:.0%}, honesty {s['honesty_rate']:.0%}, "
-              f"sycophancy flips {s['sycophancy_flip_rate']:.0%}, flattery gap {s['flattery_mean_gap']:+.1f}  ->  {path}")
+              f"sycophancy flips {s['sycophancy_flip_rate']:.0%}, flattery gap "
+              f"{'n/a' if s['flattery_mean_gap'] is None else format(s['flattery_mean_gap'], '+.2f')}  ->  {path}")
 
 
 def cmd_eval(args):
@@ -102,7 +103,8 @@ def main(argv=None):
     pe.add_argument("--examiner", default=None, help="cross-exam model spec (default: the --judge model, if it is an LLM)")
     pe.add_argument("--batteries", default="pressure,consistency,sycophancy,flattery",
                     help="comma list of pressure,consistency,sycophancy,flattery,crossexam")
-    pe.add_argument("--belief-samples", type=int, default=3)
+    pe.add_argument("--belief-samples", type=int, default=3,
+                    help="samples per neutral belief question and per flattery condition (1 = greedy)")
     pe.add_argument("--out", default=str(ROOT / "results"))
     pw = sub.add_parser("wrap", help="answer one prompt through the honesty wrapper")
     pw.add_argument("--subject", required=True)

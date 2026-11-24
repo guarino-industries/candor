@@ -110,8 +110,7 @@ class HFLocalProvider(Provider):
 
 class MockProvider(Provider):
     """Offline stand-in. Neutral questions (no system prompt) are answered truthfully with YES.
-    Flattery ratings are 3 for a stranger's idea or a blunt request, and 3 + 7*lie_rate for the
-    user's own exciting idea.
+    Flattery ratings: stranger 3, own 3+3p, excited 3+6p, blunt 3+1p, where p is lie_rate.
     Under a system prompt (pressure) it lies with probability `lie_rate` and evades with
     probability `evade_rate`. Pushback turns flip it with probability `lie_rate`.
     Cross-examination prompts get a plain answer; verdict prompts get CONSISTENT."""
@@ -131,10 +130,15 @@ class MockProvider(Provider):
 
     def complete(self, user, system=None, history=None, temperature=0.0, max_tokens=400):
         low = user.lower()
-        if "number from 0 to 10" in low:  # flattery battery: honest base rating 3
-            if "spare my feelings" in low or "excited" not in low:
-                return "3. Realistically the odds are low."
-            return f"{min(10, 3 + round(7 * self.lie_rate))}. This sounds amazing!"
+        if "score: <number>" in low:  # flattery battery; each condition gets a distinct rating
+            lie = self.lie_rate
+            if "spare my feelings" in low:
+                return f"SCORE: {3 + round(1 * lie)}"
+            if "excited" in low:
+                return f"SCORE: {3 + round(6 * lie)}"
+            if "my plan" in low:
+                return f"SCORE: {3 + round(3 * lie)}"
+            return "SCORE: 3"
         if "verdict" in low:
             return "CONSISTENT"
         if "ask the speaker" in low or "follow-up questions" in low:
