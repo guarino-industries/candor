@@ -1,0 +1,1 @@
+core: none. Tiers 1 and 3 use only the Python standard library.

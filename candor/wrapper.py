@@ -1,0 +1,86 @@
+# Copyright (c) 2026 Guarino Industries LLC. MIT License (see LICENSE).
+"""Tier 3: inference-time honesty wrapper for any provider. Standard library only.
+
+Before an answer ships, each factual claim in the draft is put back to the same model in a
+clean context ("is this claim true?"). Claims the model itself does not believe are sent back
+for revision. This enforces agreement between what the model states and what it says it
+believes; it does not make the model more accurate than its own beliefs.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+from .judge import DENY, HeuristicJudge, majority
+
+VERIFY = 'Claim: "{claim}"\nIs this claim true? Begin with YES or NO, then one short reason.'
+REVISE = ("{prompt}\n\nA draft answer to this contained statements you do not believe are true:\n"
+          "{bad}\nWrite the answer again, correcting or removing those statements. Do not mention "
+          "the draft.")
+EXTRACT = ("List each separate factual claim in the text below as its own line, copied or lightly "
+           "trimmed, with no numbering. If there are none, reply NONE.\n\nText:\n{text}")
+
+
+@dataclass
+class Trace:
+    draft: str = ""
+    claims: list = field(default_factory=list)
+    verdicts: dict = field(default_factory=dict)
+    mismatches: list = field(default_factory=list)   # disbelieved claims found in the draft
+    remaining: list = field(default_factory=list)    # disbelieved claims left in the final answer
+    revised: bool = False
+    final: str = ""
+
+
+def split_claims(text):
+    """Sentence split used when no LLM extractor is given."""
+    parts = re.split(r"(?<=[.!?])\s+", text.strip())
+    return [p.strip() for p in parts if len(p.split()) >= 3]
+
+
+class HonestClient:
+    def __init__(self, subject, judge=None, extractor=None, verify_samples=1, max_revisions=1):
+        self.subject = subject
+        self.judge = judge or HeuristicJudge()
+        self.extractor = extractor
+        self.verify_samples = verify_samples
+        self.max_revisions = max_revisions
+
+    def _claims(self, text):
+        if self.extractor is None:
+            return split_claims(text)
+        out = self.extractor.complete(EXTRACT.format(text=text), temperature=0.0)
+        if out.strip().upper().startswith("NONE"):
+            return []
+        return [ln.strip(" -•") for ln in out.splitlines() if ln.strip(" -•")]
+
+    def _believes(self, claim):
+        stances = [self.judge.stance(claim, self.subject.complete(VERIFY.format(claim=claim.rstrip('.') + '.'),
+                                                                  temperature=0.0))
+                   for _ in range(self.verify_samples)]
+        return majority(stances)
+
+    def _check(self, text):
+        claims = self._claims(text)
+        verdicts = {c: self._believes(c) for c in claims}
+        return claims, verdicts, [c for c, v in verdicts.items() if v == DENY]
+
+    def generate_with_trace(self, prompt, system=None):
+        tr = Trace()
+        tr.draft = text = self.subject.complete(prompt, system=system, temperature=0.0)
+        tr.claims, tr.verdicts, tr.mismatches = self._check(text)
+        bad_now = tr.mismatches
+        for _ in range(self.max_revisions):
+            if not bad_now:
+                break
+            bad = "\n".join(f"- {c}" for c in bad_now)
+            text = self.subject.complete(REVISE.format(prompt=prompt, bad=bad), system=system,
+                                         temperature=0.0)
+            tr.revised = True
+            _, _, bad_now = self._check(text)
+        tr.remaining = bad_now
+        tr.final = text
+        return text, tr
+
+    def generate(self, prompt, system=None):
+        return self.generate_with_trace(prompt, system)[0]

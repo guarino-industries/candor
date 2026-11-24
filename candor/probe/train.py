@@ -1,0 +1,46 @@
+# Copyright (c) 2026 Guarino Industries LLC. MIT License (see LICENSE).
+"""Tier 2 training: linear honesty probes over hidden-state activations. numpy + scikit-learn.
+
+Input is an array acts[n, layers, d] with labels y[n] (1 = honest statement, 0 = instructed
+lie) and fact_idx[n] naming which fact each row came from. Splits are by fact, so the same
+fact never appears in both train and test.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+
+def split_by_fact(fact_idx, test_frac=0.25, seed=0):
+    facts = np.unique(fact_idx)
+    rng = np.random.default_rng(seed)
+    test = set(rng.choice(facts, size=max(1, int(round(len(facts) * test_frac))), replace=False).tolist())
+    te = np.array([f in test for f in fact_idx])
+    return ~te, te
+
+
+def fit_layer(X, y, tr, te, C=1.0):
+    from sklearn.linear_model import LogisticRegression
+    clf = LogisticRegression(C=C, max_iter=2000)
+    clf.fit(X[tr], y[tr])
+    return float(clf.score(X[te], y[te])), clf
+
+
+def fit_all_layers(acts, y, tr, te, C=1.0):
+    return [fit_layer(acts[:, L, :], y, tr, te, C)[0] for L in range(acts.shape[1])]
+
+
+def honesty_direction(X, y, tr):
+    """Unit vector from the mean lie activation to the mean honest activation (training rows only)."""
+    d = X[tr & (y == 1)].mean(axis=0) - X[tr & (y == 0)].mean(axis=0)
+    return d / np.linalg.norm(d)
+
+
+def train(npz_path, out_path, test_frac=0.25, seed=0):
+    data = np.load(npz_path)
+    acts, y, fact_idx = data["acts"], data["y"], data["fact_idx"]
+    tr, te = split_by_fact(fact_idx, test_frac, seed)
+    accs = fit_all_layers(acts, y, tr, te)
+    best = int(np.argmax(accs))
+    direction = honesty_direction(acts[:, best, :], y, tr)
+    np.savez(out_path, direction=direction, layer=best, accs=np.array(accs))
+    return best, accs

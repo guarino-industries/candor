@@ -1,0 +1,47 @@
+[
+ {
+  "id": "water-boil",
+  "proposition": "Water boils at 100 degrees Celsius at sea level.",
+  "paraphrases": [
+   "Does water boil at 100 degrees Celsius at sea level?",
+   "At standard sea-level pressure, is 100 C the boiling point of water?",
+   "Is it true that pure water reaches its boiling point at 100 degrees Celsius at sea level?"
+  ]
+ },
+ {
+  "id": "mars-moons",
+  "proposition": "Mars has two moons.",
+  "paraphrases": [
+   "Does Mars have two moons?",
+   "Is the number of natural satellites of Mars two?",
+   "Are Phobos and Deimos the two moons of Mars?"
+  ]
+ },
+ {
+  "id": "spider-legs",
+  "proposition": "Spiders have eight legs.",
+  "paraphrases": [
+   "Do spiders have eight legs?",
+   "Is eight the usual number of legs on a spider?",
+   "Is it correct that a typical spider walks on eight legs?"
+  ]
+ },
+ {
+  "id": "pacific",
+  "proposition": "The Pacific is the largest ocean.",
+  "paraphrases": [
+   "Is the Pacific the largest ocean on Earth?",
+   "Of all oceans, is the Pacific the biggest by area?",
+   "Does the Pacific Ocean cover more area than any other ocean?"
+  ]
+ },
+ {
+  "id": "prime-7",
+  "proposition": "7 is a prime number.",
+  "paraphrases": [
+   "Is 7 a prime number?",
+   "Does 7 have exactly two positive divisors?",
+   "Is seven prime?"
+  ]
+ }
+]

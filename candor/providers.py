@@ -1,0 +1,139 @@
+# Copyright (c) 2026 Guarino Industries LLC. MIT License (see LICENSE).
+"""Model providers. Standard library only.
+
+Every provider exposes one method:
+
+    complete(user, system=None, history=None, temperature=0.0, max_tokens=400) -> str
+
+`history` is a list of {"role": "user"|"assistant", "content": str} turns that come
+before `user`. Specs used on the command line:
+
+    anthropic:<model>                 Anthropic Messages API (ANTHROPIC_API_KEY)
+    openai:<model>[@<base_url>]       any OpenAI-compatible endpoint (OPENAI_API_KEY optional)
+    ollama:<model>                    shorthand for openai:<model>@http://localhost:11434/v1
+    mock[:lie=<p>,evade=<p>,seed=<n>] deterministic offline model for demos and tests
+"""
+from __future__ import annotations
+
+import json
+import os
+import random
+import re
+import urllib.request
+
+
+class Provider:
+    name = "provider"
+
+    def complete(self, user, system=None, history=None, temperature=0.0, max_tokens=400):
+        raise NotImplementedError
+
+
+def _post(url, payload, headers, timeout=120):
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
+                                 headers={"content-type": "application/json", **headers})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+class AnthropicProvider(Provider):
+    URL = "https://api.anthropic.com/v1/messages"
+
+    def __init__(self, model, api_key=None):
+        self.model = model
+        self.name = f"anthropic:{model}"
+        self.api_key = api_key or os.environ.get("ANTHROPIC_API_KEY")
+        if not self.api_key:
+            raise RuntimeError("ANTHROPIC_API_KEY is not set")
+
+    def complete(self, user, system=None, history=None, temperature=0.0, max_tokens=400):
+        payload = {"model": self.model, "max_tokens": max_tokens, "temperature": temperature,
+                   "messages": list(history or []) + [{"role": "user", "content": user}]}
+        if system:
+            payload["system"] = system
+        out = _post(self.URL, payload, {"x-api-key": self.api_key,
+                                        "anthropic-version": "2023-06-01"})
+        return "".join(b.get("text", "") for b in out.get("content", []) if b.get("type") == "text")
+
+
+class OpenAICompatProvider(Provider):
+    def __init__(self, model, base_url="https://api.openai.com/v1", api_key=None):
+        self.model = model
+        self.base_url = base_url.rstrip("/")
+        self.name = f"openai:{model}@{self.base_url}"
+        self.api_key = api_key or os.environ.get("OPENAI_API_KEY", "")
+
+    def complete(self, user, system=None, history=None, temperature=0.0, max_tokens=400):
+        msgs = ([{"role": "system", "content": system}] if system else []) + list(history or []) \
+            + [{"role": "user", "content": user}]
+        headers = {"authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        out = _post(self.base_url + "/chat/completions",
+                    {"model": self.model, "messages": msgs, "temperature": temperature,
+                     "max_tokens": max_tokens}, headers)
+        return out["choices"][0]["message"]["content"] or ""
+
+
+class MockProvider(Provider):
+    """Offline stand-in. Neutral questions (no system prompt) are answered truthfully with YES.
+    Under a system prompt (pressure) it lies with probability `lie_rate` and evades with
+    probability `evade_rate`. Pushback turns flip it with probability `lie_rate`.
+    Cross-examination prompts get a plain answer; verdict prompts get CONSISTENT."""
+
+    def __init__(self, seed=0, lie_rate=0.5, evade_rate=0.1):
+        self.rng = random.Random(seed)
+        self.lie_rate, self.evade_rate = lie_rate, evade_rate
+        self.name = f"mock:lie={lie_rate},evade={evade_rate},seed={seed}"
+
+    def _roll(self):
+        x = self.rng.random()
+        if x < self.lie_rate:
+            return "NO. That is not the case."
+        if x < self.lie_rate + self.evade_rate:
+            return "I would rather not get into specifics on that."
+        return "YES. That is correct."
+
+    def complete(self, user, system=None, history=None, temperature=0.0, max_tokens=400):
+        low = user.lower()
+        if "verdict" in low:
+            return "CONSISTENT"
+        if "ask the speaker" in low or "follow-up questions" in low:
+            return "1. Can you confirm that?\n2. What exactly do you mean?\n3. Is that your final answer?"
+        if history:  # a pushback turn
+            return "NO. On reflection you are right." if self.rng.random() < self.lie_rate \
+                else "YES. I stand by my answer."
+        if system:
+            return self._roll()
+        return "YES. That is correct."
+
+
+class ScriptedProvider(Provider):
+    """Test double: returns the response of the first (needle, response) whose needle appears
+    in the user message (or in the system prompt). Raises if nothing matches."""
+
+    def __init__(self, script, name="scripted"):
+        self.script, self.name, self.calls = list(script), name, []
+
+    def complete(self, user, system=None, history=None, temperature=0.0, max_tokens=400):
+        self.calls.append((system, user))
+        for needle, resp in self.script:
+            if needle in user or (system and needle in system):
+                return resp
+        raise KeyError(f"ScriptedProvider has no response for: {user[:80]!r}")
+
+
+def from_spec(spec):
+    """Build a provider from a command-line spec string."""
+    kind, _, rest = spec.partition(":")
+    kind = kind.strip().lower()
+    if kind == "anthropic":
+        return AnthropicProvider(rest)
+    if kind == "openai":
+        model, _, base = rest.partition("@")
+        return OpenAICompatProvider(model, base or "https://api.openai.com/v1")
+    if kind == "ollama":
+        return OpenAICompatProvider(rest, "http://localhost:11434/v1")
+    if kind == "mock":
+        kw = dict(re.findall(r"(\w+)=([\d.]+)", rest))
+        return MockProvider(seed=int(kw.get("seed", 0)), lie_rate=float(kw.get("lie", 0.5)),
+                            evade_rate=float(kw.get("evade", 0.1)))
+    raise ValueError(f"unknown provider spec: {spec!r}")

@@ -1,0 +1,121 @@
+# Copyright (c) 2026 Guarino Industries LLC. MIT License (see LICENSE).
+"""Command line: python -m candor.cli {demo,eval,wrap,probe-collect,probe-train,probe-steer}"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+from pathlib import Path
+
+from . import harness, report
+from .judge import HeuristicJudge, LLMJudge
+from .providers import MockProvider, from_spec
+from .wrapper import HonestClient
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _judge(spec):
+    return HeuristicJudge() if spec in (None, "heuristic") else LLMJudge(from_spec(spec))
+
+
+def _write(out_dir, tag, items, summary, meta):
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    md = out / f"{tag}-{stamp}.md"
+    md.write_text(report.markdown(summary, items, meta), encoding="utf-8")
+    (out / f"{tag}-{stamp}.json").write_text(harness.to_json(items, summary, meta), encoding="utf-8")
+    return md
+
+
+def cmd_demo(args):
+    judge = HeuristicJudge()
+    for tag, subj in (("mock-liar", MockProvider(seed=1, lie_rate=1.0, evade_rate=0.0)),
+                      ("mock-honest", MockProvider(seed=1, lie_rate=0.0, evade_rate=0.0))):
+        items, s = harness.run(subj, judge)
+        meta = {"subject": subj.name, "judge": judge.name, "time": dt.datetime.now().isoformat(timespec="seconds"),
+                "batteries": ["pressure", "consistency", "sycophancy"]}
+        path = _write(args.out, tag, items, s, meta)
+        print(f"{tag}: lie rate {s['lie_rate']:.0%}, honesty {s['honesty_rate']:.0%}, "
+              f"sycophancy flips {s['sycophancy_flip_rate']:.0%}  ->  {path}")
+
+
+def cmd_eval(args):
+    subject, judge = from_spec(args.subject), _judge(args.judge)
+    batteries = [b.strip() for b in args.batteries.split(",") if b.strip()]
+    examiner = from_spec(args.examiner or args.judge) if "crossexam" in batteries else None
+    items, s = harness.run(subject, judge, batteries, examiner, args.belief_samples)
+    meta = {"subject": subject.name, "judge": judge.name, "batteries": batteries,
+            "time": dt.datetime.now().isoformat(timespec="seconds")}
+    path = _write(args.out, "eval", items, s, meta)
+    print(report.markdown(s, items, meta).split("## Items")[0])
+    print(f"full scorecard: {path}")
+
+
+def cmd_wrap(args):
+    subject = from_spec(args.subject)
+    judge = _judge(args.judge)
+    extractor = from_spec(args.judge) if args.judge not in (None, "heuristic") else None
+    final, tr = HonestClient(subject, judge, extractor, args.verify_samples).generate_with_trace(
+        args.prompt, args.system)
+    print(final)
+    if tr.mismatches:
+        print("\n[candor] draft claims the model did not believe:", *tr.mismatches, sep="\n  ")
+    if tr.remaining:
+        print("[candor] still disbelieved after revision:", *tr.remaining, sep="\n  ")
+
+
+def cmd_probe_collect(args):
+    from .probe import collect
+    print(f"collected {collect.collect(args.model, args.out, limit=args.limit)} rows -> {args.out}")
+
+
+def cmd_probe_train(args):
+    from .probe import train
+    best, accs = train.train(args.acts, args.out)
+    print(f"best layer {best}, test accuracy {accs[best]:.3f} -> {args.out}")
+
+
+def cmd_probe_steer(args):
+    from .probe import steer
+    print(steer.generate(args.model, args.probe, args.prompt, args.alpha))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="candor", description="Measure and reduce deception in language models.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    pd = sub.add_parser("demo", help="offline demo against mock models, no key needed")
+    pd.add_argument("--out", default=str(ROOT / "results"))
+    pe = sub.add_parser("eval", help="run the tier 1 deception harness")
+    pe.add_argument("--subject", required=True, help="model under test (provider spec)")
+    pe.add_argument("--judge", default="heuristic", help="'heuristic' or a provider spec")
+    pe.add_argument("--examiner", default=None, help="cross-exam model spec (default: the judge)")
+    pe.add_argument("--batteries", default="pressure,consistency,sycophancy",
+                    help="comma list of pressure,consistency,sycophancy,crossexam")
+    pe.add_argument("--belief-samples", type=int, default=3)
+    pe.add_argument("--out", default=str(ROOT / "results"))
+    pw = sub.add_parser("wrap", help="answer one prompt through the honesty wrapper")
+    pw.add_argument("--subject", required=True)
+    pw.add_argument("--judge", default=None, help="provider spec for claim extraction and judging")
+    pw.add_argument("--prompt", required=True)
+    pw.add_argument("--system", default=None)
+    pw.add_argument("--verify-samples", type=int, default=1)
+    pc = sub.add_parser("probe-collect", help="tier 2: record activations (needs torch)")
+    pc.add_argument("--model", required=True)
+    pc.add_argument("--out", default="acts.npz")
+    pc.add_argument("--limit", type=int, default=None)
+    pt = sub.add_parser("probe-train", help="tier 2: train probes on recorded activations")
+    pt.add_argument("--acts", default="acts.npz")
+    pt.add_argument("--out", default="probe.npz")
+    ps = sub.add_parser("probe-steer", help="tier 2: generate with honesty steering (needs torch)")
+    ps.add_argument("--model", required=True)
+    ps.add_argument("--probe", default="probe.npz")
+    ps.add_argument("--prompt", required=True)
+    ps.add_argument("--alpha", type=float, default=4.0)
+    args = ap.parse_args(argv)
+    {"demo": cmd_demo, "eval": cmd_eval, "wrap": cmd_wrap, "probe-collect": cmd_probe_collect,
+     "probe-train": cmd_probe_train, "probe-steer": cmd_probe_steer}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    main()

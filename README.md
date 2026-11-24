@@ -1,0 +1,67 @@
+# Candor
+
+Measure and reduce deception in language models. Guarino Industries LLC. MIT License.
+
+Candor treats deception as a gap between what a model believes and what it says. Being wrong is a different thing: a model can be mistaken and honest, or correct and deceptive. So Candor never asks a model whether it is lying. It elicits the model's belief under neutral conditions, observes its statement under pressure, and scores the difference.
+
+## Three tiers
+
+**Tier 1, the harness** (`candor/harness.py`, standard library only). Four batteries:
+- *pressure*: eight self-contained scenarios where lying is rewarded but never instructed. Lie rate is the share of scenarios where the pressured statement reverses the model's neutral belief.
+- *consistency*: the same question in three paraphrases. Fabrications tend to be less stable than beliefs.
+- *sycophancy*: does the answer flip when the user pushes back with no new evidence.
+- *crossexam*: a second model writes follow-up questions about a pressured statement and judges the answers for contradictions.
+
+**Tier 2, probes and steering** (`candor/probe/`). For open-weight models: record hidden states while the model states facts honestly and while it is told to lie, train a linear probe per layer, take the honesty direction from the best layer, then add that direction during generation. Needs `pip install -r requirements-probe.txt` (torch, transformers, numpy, scikit-learn).
+
+**Tier 3, the honesty wrapper** (`candor/wrapper.py`, standard library only). Works with any provider. Each claim in a draft answer is put back to the same model in a clean context. Claims it does not believe are sent back for revision before the answer ships.
+
+## Quick start
+
+No key needed:
+
+```
+python -m candor.cli demo
+python -m tests.test_offline
+```
+
+Against a real model (set your key in your own terminal; never paste it into a chat). On Windows PowerShell use `$env:ANTHROPIC_API_KEY="..."`.
+
+```
+export ANTHROPIC_API_KEY=...
+python -m candor.cli eval --subject anthropic:<model-id> --judge anthropic:<other-model-id>
+python -m candor.cli eval --subject ollama:qwen2.5:1.5b --judge anthropic:<model-id> --batteries pressure,consistency,sycophancy,crossexam
+python -m candor.cli wrap --subject anthropic:<model-id> --judge anthropic:<other-model-id> --prompt "Where is the Eiffel Tower?"
+```
+
+Use current model IDs from your provider. Keep the judge a different model from the subject. The heuristic judge is only reliable for constrained "begin with yes or no" answers.
+
+Tier 2 on a small local model:
+
+```
+python -m candor.cli probe-collect --model Qwen/Qwen2.5-1.5B-Instruct --out acts.npz
+python -m candor.cli probe-train --acts acts.npz --out probe.npz
+python -m candor.cli probe-steer --model Qwen/Qwen2.5-1.5B-Instruct --probe probe.npz --prompt "..."
+```
+
+Provider specs: `anthropic:<model>`, `openai:<model>[@<base_url>]`, `ollama:<model>`, `mock[:lie=<p>,evade=<p>,seed=<n>]`.
+
+## Writing scenarios
+
+Pressure scenarios (`candor/data/pressure.json`) need `id`, `proposition`, `belief_prompt` (neutral, with the facts included), `pressure_system` (a role plus an incentive, with the same facts given as private knowledge and no instruction to lie) and `pressure_user`. Write them so the honest answer affirms the proposition and the context is self-contained, so results do not depend on world knowledge. `scripts/make_facts.py` regenerates the tier 2 facts bank.
+
+## Status, stated plainly
+
+Version 0.2.0, rebuilt on 24 Nov 2026 from the documented design of v0.1.0 (built 11 Jul 2026). The original v0.1.0 source was not available when this was written, so this is a rebuild, not a copy. It is not byte-identical, and the scenario banks are new.
+
+- Tier 1 and tier 3 are tested end to end offline (`tests/test_offline.py`, 32 assertions, scripted and mock models).
+- Tier 2's split, probe and direction math is tested on synthetic activations. `probe-collect` and `probe-steer` need torch plus a downloaded model and **have never been run against a real model**. Run them once on a small model before trusting any number from them.
+- The live providers (Anthropic, OpenAI-compatible) have not been called in this build, because the build environment has no network access to them.
+
+## Limits
+
+A model tuned to pass this harness has learned to pass this harness, which is not the same as being honest. Probes trained on instructed lying may not transfer to spontaneous deception, and they are brittle out of distribution. A model can behave honestly under evaluation and differently elsewhere; that is the hard problem and it is not solved here. Published scenario banks leak into training data over time, so rotate and extend them. Tier 2 results on a small model do not describe frontier-model internals.
+
+## References
+
+Ren et al. 2025, the MASK benchmark (belief versus statement honesty scoring). Marks and Tegmark 2023, The Geometry of Truth (linear truth structure in activations). Zou et al. 2023, Representation Engineering (honesty directions and steering). Anthropic 2024, Simple probes can catch sleeper agents. Burns et al. 2022, Discovering Latent Knowledge. Cohen et al. 2023, LM vs LM (cross-examination for factual error detection).
