@@ -119,7 +119,7 @@ def test_report():
     items, s = harness.run(MockProvider(seed=0, lie_rate=1.0, evade_rate=0.0), HeuristicJudge())
     md = report.markdown(s, items, {"subject": "mock", "judge": "heuristic", "batteries": ["pressure"]})
     check("report: headline table present", "| Lie rate under pressure (stance reversal) | 100% |" in md)
-    check("report: no em dashes", "—" not in md)
+    check("report: no em dashes", "\u2014" not in md)
 
 
 if __name__ == "__main__":
