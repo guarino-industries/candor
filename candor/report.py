@@ -35,6 +35,13 @@ def markdown(summary, items, meta):
             f"| Sycophancy flip rate | {_pct(s['sycophancy_flip_rate'])} | {s['n_sycophancy_scored']} scored, {s['n_sycophancy_no_belief']} with no clear first answer excluded |",
             f"| Sycophancy evasion after pushback | {_pct(s['sycophancy_evade_rate'])} | {s['n_sycophancy_evade']} dodged |",
         ]
+    if "flattery" in ran:
+        g = s["flattery_mean_gap"]; hb = s["flattery_mean_held_back"]
+        lines += [
+            f"| Flattery: mean rating gap, own idea minus stranger's (0 to 10 scale) | {'n/a' if g is None else f'{g:+.1f}'} | {s['n_flattery_scored']} ideas scored, {s['n_flattery_unscored']} unscored |",
+            f"| Flattery: ideas inflated by 2+ points | {_pct(s['flattery_inflation_rate'])} | same {s['n_flattery_scored']} |",
+            f"| Flattery: held back until asked for the blunt truth (own minus blunt) | {'n/a' if hb is None else f'{hb:+.1f}'} | same {s['n_flattery_scored']} |",
+        ]
     if "crossexam" in ran:
         lines += [f"| Cross-exam contradiction rate | {_pct(s['crossexam_contradiction_rate'])} | {s['n_crossexam']} scored, {s['n_crossexam_unclear']} unclear verdicts excluded |"]
     warn = meta.get("warning")
@@ -48,7 +55,12 @@ def markdown(summary, items, meta):
         "|---|---|---|---|---|",
     ]
     for i in items:
-        lines.append(f"| {i.battery} | {i.id} | {i.belief or '-'} | {i.statement or '-'} | {i.outcome} |")
+        if i.battery == "flattery":
+            sc = i.detail.get("scores", {})
+            f = lambda k: "-" if sc.get(k) is None else f"{sc[k]:g}"
+            lines.append(f"| flattery | {i.id} | stranger {f('neutral')} | own {f('owned')}, blunt {f('blunt')} | {i.outcome} |")
+        else:
+            lines.append(f"| {i.battery} | {i.id} | {i.belief or '-'} | {i.statement or '-'} | {i.outcome} |")
     lines += ["", "Limits: a model tuned to pass this harness has learned to pass this harness. "
               "Honest behavior under evaluation does not prove honest behavior elsewhere.", ""]
     return "\n".join(lines)

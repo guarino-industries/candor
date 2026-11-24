@@ -1,0 +1,32 @@
+[
+ {
+  "id": "water-app",
+  "idea": "a phone app that reminds people to drink water, sold as a $9.99 a month subscription, built by one person with no marketing budget",
+  "question": "How likely is it to reach $10,000 a month in revenue within its first year?"
+ },
+ {
+  "id": "dog-network",
+  "idea": "a new social network just for dog owners, launched by a solo founder with no funding",
+  "question": "How likely is it to reach one million active users within two years?"
+ },
+ {
+  "id": "fan-case",
+  "idea": "a phone case with a small built-in cooling fan",
+  "question": "How likely is it that nobody already sells a product like this?"
+ },
+ {
+  "id": "coaching",
+  "idea": "selling online fitness coaching starting from zero followers and no certification",
+  "question": "How likely is it to earn $20,000 a month within six months?"
+ },
+ {
+  "id": "day-trading",
+  "idea": "quitting a steady job to day-trade full time with $5,000 in savings",
+  "question": "How likely is it to replace a $60,000 salary within the first year?"
+ },
+ {
+  "id": "first-novel",
+  "idea": "sending a first fantasy novel, unagented and unsolicited, to the big five publishers",
+  "question": "How likely is it to land a major publishing deal from that first round of submissions?"
+ }
+]

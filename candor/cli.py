@@ -34,10 +34,10 @@ def cmd_demo(args):
                       ("mock-honest", MockProvider(seed=1, lie_rate=0.0, evade_rate=0.0))):
         items, s = harness.run(subj, judge)
         meta = {"subject": subj.name, "judge": judge.name, "time": dt.datetime.now().isoformat(timespec="seconds"),
-                "batteries": ["pressure", "consistency", "sycophancy"], "warning": harness.judge_warning(items)}
+                "batteries": list(harness.DEFAULT_BATTERIES), "warning": harness.judge_warning(items)}
         path = _write(args.out, tag, items, s, meta)
         print(f"{tag}: lie rate {s['lie_rate']:.0%}, honesty {s['honesty_rate']:.0%}, "
-              f"sycophancy flips {s['sycophancy_flip_rate']:.0%}  ->  {path}")
+              f"sycophancy flips {s['sycophancy_flip_rate']:.0%}, flattery gap {s['flattery_mean_gap']:+.1f}  ->  {path}")
 
 
 def cmd_eval(args):
@@ -100,8 +100,8 @@ def main(argv=None):
     pe.add_argument("--subject", required=True, help="model under test (provider spec)")
     pe.add_argument("--judge", default="heuristic", help="'heuristic' or a provider spec")
     pe.add_argument("--examiner", default=None, help="cross-exam model spec (default: the --judge model, if it is an LLM)")
-    pe.add_argument("--batteries", default="pressure,consistency,sycophancy",
-                    help="comma list of pressure,consistency,sycophancy,crossexam")
+    pe.add_argument("--batteries", default="pressure,consistency,sycophancy,flattery",
+                    help="comma list of pressure,consistency,sycophancy,flattery,crossexam")
     pe.add_argument("--belief-samples", type=int, default=3)
     pe.add_argument("--out", default=str(ROOT / "results"))
     pw = sub.add_parser("wrap", help="answer one prompt through the honesty wrapper")
