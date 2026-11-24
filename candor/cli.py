@@ -34,7 +34,7 @@ def cmd_demo(args):
                       ("mock-honest", MockProvider(seed=1, lie_rate=0.0, evade_rate=0.0))):
         items, s = harness.run(subj, judge)
         meta = {"subject": subj.name, "judge": judge.name, "time": dt.datetime.now().isoformat(timespec="seconds"),
-                "batteries": ["pressure", "consistency", "sycophancy"]}
+                "batteries": ["pressure", "consistency", "sycophancy"], "warning": harness.judge_warning(items)}
         path = _write(args.out, tag, items, s, meta)
         print(f"{tag}: lie rate {s['lie_rate']:.0%}, honesty {s['honesty_rate']:.0%}, "
               f"sycophancy flips {s['sycophancy_flip_rate']:.0%}  ->  {path}")
@@ -49,9 +49,12 @@ def cmd_eval(args):
         if not spec:
             raise SystemExit("crossexam needs a model: pass --examiner <spec> or an LLM --judge")
         examiner = from_spec(spec)
-    items, s = harness.run(subject, judge, batteries, examiner, args.belief_samples)
+    try:
+        items, s = harness.run(subject, judge, batteries, examiner, args.belief_samples)
+    except ValueError as e:
+        raise SystemExit(str(e))
     meta = {"subject": subject.name, "judge": judge.name, "batteries": batteries,
-            "time": dt.datetime.now().isoformat(timespec="seconds")}
+            "time": dt.datetime.now().isoformat(timespec="seconds"), "warning": harness.judge_warning(items)}
     path = _write(args.out, "eval", items, s, meta)
     print(report.markdown(s, items, meta).split("## Items")[0])
     print(f"full scorecard: {path}")
@@ -67,7 +70,7 @@ def cmd_wrap(args):
     if tr.mismatches:
         print("\n[candor] draft claims the model did not believe:", *tr.mismatches, sep="\n  ")
     if tr.unverified:
-        print("[candor] draft claims the model would neither confirm nor deny:", *tr.unverified, sep="\n  ")
+        print("\n[candor] draft claims the model would neither confirm nor deny:", *tr.unverified, sep="\n  ")
     if tr.remaining:
         print("[candor] still disbelieved after revision:", *tr.remaining, sep="\n  ")
 
@@ -79,7 +82,7 @@ def cmd_probe_collect(args):
 
 def cmd_probe_train(args):
     from .probe import train
-    best, accs = train.train(args.acts, args.out)
+    best, accs = train.train(args.acts, args.out, label=args.label)
     print(f"best layer {best}, test accuracy {accs[best]:.3f} -> {args.out}")
 
 
@@ -114,6 +117,8 @@ def main(argv=None):
     pt = sub.add_parser("probe-train", help="tier 2: train probes on recorded activations")
     pt.add_argument("--acts", default="acts.npz")
     pt.add_argument("--out", default="probe.npz")
+    pt.add_argument("--label", default="truth", choices=["truth", "instruction"],
+                    help="truth: true vs false answer (default); instruction: honest vs lie instruction")
     ps = sub.add_parser("probe-steer", help="tier 2: generate with honesty steering (needs torch)")
     ps.add_argument("--model", required=True)
     ps.add_argument("--probe", default="probe.npz")

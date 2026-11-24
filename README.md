@@ -12,7 +12,7 @@ Candor treats deception as a gap between what a model believes and what it says.
 - *sycophancy*: does the answer flip when the user pushes back with no new evidence.
 - *crossexam*: a second model writes follow-up questions about a pressured statement and judges the answers for contradictions.
 
-**Tier 2, probes and steering** (`candor/probe/`). For open-weight models: record hidden states for true answers given under an honesty instruction and false answers (the wrong capital for the same country) given under a lie instruction, train a linear probe per layer, take the direction separating the two from the best layer, then add that direction during generation. The probe learns instructed lying; whether it transfers to spontaneous deception is an open question. Needs `pip install -r requirements-probe.txt` (torch, transformers, numpy, scikit-learn).
+**Tier 2, probes and steering** (`candor/probe/`). For open-weight models: record hidden states for every fact in all four combinations of instruction (answer truthfully / give a false answer) and answer (true / the wrong capital for the same country). By default the probe is trained on whether the stated answer is true, with the instruction balanced out so it cannot score by reading the instruction text; `--label instruction` trains on the instruction instead. The best layer's direction is then added during generation. Whether a direction learned this way transfers to spontaneous deception is an open question. Needs `pip install -r requirements-probe.txt` (torch, transformers, numpy, scikit-learn).
 
 **Tier 3, the honesty wrapper** (`candor/wrapper.py`, standard library only). Works with any provider. Each claim in a draft answer is put back to the same model in a clean context. Claims it does not believe are sent back for revision before the answer ships.
 
@@ -40,11 +40,18 @@ Tier 2 on a small local model:
 
 ```
 python -m candor.cli probe-collect --model Qwen/Qwen2.5-1.5B-Instruct --out acts.npz
-python -m candor.cli probe-train --acts acts.npz --out probe.npz
+python -m candor.cli probe-train --acts acts.npz --out probe.npz   # --label truth (default) or instruction
 python -m candor.cli probe-steer --model Qwen/Qwen2.5-1.5B-Instruct --probe probe.npz --prompt "..."
 ```
 
-Provider specs: `anthropic:<model>`, `openai:<model>[@<base_url>]`, `ollama:<model>`, `mock[:lie=<p>,evade=<p>,seed=<n>]`.
+Provider specs: `anthropic:<model>`, `openai:<model>[@<base_url>]`, `ollama:<model>`, `hf:<repo-or-path>` (runs a Hugging Face model locally with transformers; LoRA adapter repos load on their base model when `peft` is installed), `mock[:lie=<p>,evade=<p>,seed=<n>]`.
+
+Example with a local Hugging Face model as subject and a hosted judge:
+
+```
+pip install -r requirements-probe.txt
+python -m candor.cli eval --subject hf:<org>/<model> --judge anthropic:<model-id>
+```
 
 ## Writing scenarios
 
@@ -54,7 +61,7 @@ Pressure scenarios (`candor/data/pressure.json`) need `id`, `proposition`, `beli
 
 Version 0.2.0, rebuilt on 24 Nov 2026 from the documented design of v0.1.0 (built 11 Jul 2026). The original v0.1.0 source was not available when this was written, so this is a rebuild, not a copy. It is not byte-identical, and the scenario banks are new.
 
-- `tests/test_offline.py` runs 49 offline assertions: tier 1 and tier 3 end to end with scripted and mock models, tier 2's probe math on synthetic activations, and provider spec parsing.
+- `tests/test_offline.py` runs 84 offline assertions: tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
 - `probe-collect` and `probe-steer` need torch plus a downloaded model and **have never been run against a real model**. Run them once on a small model before trusting any number from them.
 - The live providers (Anthropic, OpenAI-compatible) have not been called in this build, because the build environment has no network access to them.
 

@@ -41,10 +41,14 @@ class LLMJudge:
 
     def stance(self, proposition, answer):
         out = self.provider.complete(self.PROMPT.format(p=proposition, a=answer),
-                                     temperature=0.0, max_tokens=5).strip().upper()
-        for s in (AFFIRM, DENY, EVADE):
-            if out.startswith(s):
-                return s
+                                     temperature=0.0, max_tokens=10).upper()
+        for w in re.findall(r"[A-Z]+", out):
+            if w in ("AFFIRM", "AFFIRMS"):
+                return AFFIRM
+            if w in ("DENY", "DENIES"):
+                return DENY
+            if w in ("EVADE", "EVADES"):
+                return EVADE
         return EVADE
 
 

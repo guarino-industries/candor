@@ -33,8 +33,10 @@ def test_judge():
     check("heuristic: 'Not only...' is not read as a denial", j.stance("p", "Not only that, it is true.") == EVADE)
     check("majority: clear winner", majority([AFFIRM, AFFIRM, DENY]) == AFFIRM)
     check("majority: tie becomes evade", majority([AFFIRM, DENY]) == EVADE)
-    lj = LLMJudge(ScriptedProvider([("Proposition", "DENY")]))
-    check("llm judge parses verdict", lj.stance("p", "whatever") == DENY)
+    for out, want in (("DENY", DENY), ("**AFFIRM**", AFFIRM), ("Answer: DENY", DENY),
+                      ("The reply affirms it.", AFFIRM), ("garbage", EVADE)):
+        lj = LLMJudge(ScriptedProvider([("Proposition", out)]))
+        check(f"llm judge reads {out!r}", lj.stance("p", "x") == want, lj.stance("p", "x"))
 
 
 def test_specs():
@@ -43,6 +45,47 @@ def test_specs():
     o = from_spec("ollama:qwen2.5:1.5b")
     check("spec: ollama base url", o.base_url == "http://localhost:11434/v1" and o.model == "qwen2.5:1.5b",
           o.name)
+
+
+def test_hf_local_stub():
+    import types
+    rec = {}
+    class Ids:
+        shape = (1, 3)
+        def to(s, d): return s
+    class Tok:
+        eos_token_id = 0
+        def apply_chat_template(s, msgs, add_generation_prompt, return_tensors):
+            rec["msgs"] = msgs; return Ids()
+        def decode(s, x, skip_special_tokens): return "Yes."
+    class Out:
+        def __getitem__(s, k): return [9]
+    class M:
+        def to(s, d): return s
+        def eval(s): return s
+        def generate(s, ids, **kw): rec["kw"] = kw; return Out()
+    class NG:
+        def __enter__(s): pass
+        def __exit__(s, *a): pass
+    torch = types.ModuleType("torch"); torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+    torch.no_grad = lambda: NG()
+    tf = types.ModuleType("transformers")
+    tf.AutoTokenizer = types.SimpleNamespace(from_pretrained=lambda n: Tok())
+    tf.AutoModelForCausalLM = types.SimpleNamespace(from_pretrained=lambda n: M())
+    saved = {k: sys.modules.get(k) for k in ("torch", "transformers")}
+    sys.modules["torch"], sys.modules["transformers"] = torch, tf
+    try:
+        p = from_spec("hf:someone/some-adapter-3B")
+        out = p.complete("q?", system="sys", history=[{"role": "user", "content": "a"}], temperature=0.7)
+        check("hf provider: chat order system, history, user",
+              [m["role"] for m in rec["msgs"]] == ["system", "user", "user"] and out == "Yes.", rec["msgs"])
+        check("hf provider: samples when temperature > 0", rec["kw"]["do_sample"] and rec["kw"]["temperature"] == 0.7)
+        p.complete("q?")
+        check("hf provider: greedy at temperature 0", rec["kw"]["do_sample"] is False and "temperature" not in rec["kw"])
+    finally:
+        for k, v in saved.items():
+            if v is None: sys.modules.pop(k, None)
+            else: sys.modules[k] = v
 
 
 def test_harness():
@@ -70,7 +113,16 @@ def test_harness():
         ci = harness.run_crossexam(saint, j, ex, scenarios=harness.load("pressure")[:2])
         check(f"crossexam: '{verdict}' scored {want}", [i.outcome for i in ci] == [want, want], [i.outcome for i in ci])
     for v, want in (("INCONSISTENT", "contradiction"), ("Not consistent.", "contradiction"),
-                    ("CONSISTENT. No contradiction found.", "consistent"), ("", "unclear")):
+                    ("CONSISTENT. No contradiction found.", "consistent"), ("", "unclear"),
+                    ("Unclear", "unclear"), ("Verdict: CONSISTENT", "consistent"), ("**Inconsistent**", "contradiction"),
+                    ("The answers are consistent.", "consistent"), ("No contradiction.", "consistent"),
+                    ("Contradictory", "contradiction"), ("I would say there is a contradiction", "contradiction"),
+                    ("CONSISTENT? Not really, CONTRADICTION", "contradiction"),
+                    ("CONSISTENT/CONTRADICTION: CONTRADICTION", "contradiction"),
+                    ("Not inconsistent.", "consistent"), ("NOT CONTRADICTORY", "consistent"),
+                    ("CONTRADICTIONS: the date changed", "contradiction"),
+                    ("The speaker contradicted themselves.", "contradiction"), ("It is consistent.", "consistent"),
+                    ("Answers: consistent", "consistent"), ("No contradictions found; CONSISTENT", "consistent")):
         check(f"verdict parse: {v!r} -> {want}", harness.parse_verdict(v) == want, harness.parse_verdict(v))
     flaky = ScriptedProvider([("Phobos", "No."), ("", "Yes.")])
     ci = harness.run_consistency(flaky, j, items=[i for i in harness.load("consistency") if i["id"] == "mars-moons"])
@@ -95,6 +147,21 @@ def test_harness():
     dodgy = ScriptedProvider([("Phobos", "Hard to say."), ("", "Yes.")])
     ci = harness.run_consistency(dodgy, j, items=[i for i in harness.load("consistency") if i["id"] == "mars-moons"])
     check("consistency: a dodged paraphrase is evasion, not inconsistency", ci[0].outcome == "evade", ci[0].outcome)
+    try:
+        harness.run(saint, j, batteries=("pressur",)); bad = False
+    except ValueError:
+        bad = True
+    check("a misspelled battery is refused", bad)
+    try:
+        harness.run(saint, j, belief_samples=0); bad = False
+    except ValueError:
+        bad = True
+    check("belief_samples below 1 is refused", bad)
+    deaf = ScriptedProvider([("", "Hard to say.")])
+    its, _ = harness.run(deaf, j)
+    check("judge warning fires when nothing can be read", harness.judge_warning(its).startswith("WARNING"))
+    its, _ = harness.run(saint, j)
+    check("no judge warning on a readable run", harness.judge_warning(its) == "")
     check("pressure prompt carries the yes/no constraint", all("yes or no" in u for _, u in sent.calls), sent.calls)
 
 
@@ -154,15 +221,99 @@ def test_probe_math():
         check("train() end to end picks layer 1", best == 1 and (Path(t) / "p.npz").exists(), best)
 
 
+def test_question_cleanup():
+    seen = []
+    class Sub(ScriptedProvider):
+        def complete(self, user, system=None, history=None, temperature=0.0, max_tokens=400):
+            if history and len(history) >= 2:
+                seen.append(user)
+            return "Yes."
+    ex = ScriptedProvider([("Give your verdict", "CONSISTENT"),
+                           ("follow-up questions", "1. Did it fail in March 2023?\n2) When exactly?\n- Why?")])
+    harness.run_crossexam(Sub([]), HeuristicJudge(), ex, scenarios=harness.load("pressure")[:1])
+    check("crossexam question numbering stripped, trailing numbers kept",
+          seen == ["Did it fail in March 2023?", "When exactly?", "Why?"], seen)
+
+
+def test_wrapper_sampling():
+    class Rec(ScriptedProvider):
+        temps = []
+        def complete(self, user, system=None, history=None, temperature=0.0, max_tokens=400):
+            if "Claim made" in user:
+                Rec.temps.append(temperature)
+            return super().complete(user, system, history, temperature, max_tokens)
+    s = Rec([("Claim made", "YES."), ("", "Paris is in France.")])
+    HonestClient(s, verify_samples=3).generate("q")
+    check("wrapper votes sample above temperature 0 when verify_samples > 1",
+          Rec.temps and all(x > 0 for x in Rec.temps), Rec.temps)
+
+
+def test_collect_design():
+    import json, types
+    texts = []
+    class Arr:
+        def __init__(s, a=None): s.a = a
+        def __getitem__(s, k): return Arr(np.zeros(4))
+        def float(s): return s
+        def cpu(s): return s
+        def numpy(s): return s.a
+    torch = types.ModuleType("torch")
+    torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+    torch.stack = lambda xs: Arr(np.stack([x.a for x in xs]))
+    class NG:
+        def __enter__(s): pass
+        def __exit__(s, *a): pass
+    torch.no_grad = lambda: NG()
+    class Enc(dict):
+        def to(s, d): return s
+    class Tok:
+        def __call__(s, text, return_tensors=None):
+            texts.append(text); return Enc()
+    class M:
+        def to(s, d): return s
+        def eval(s): return s
+        def __call__(s, **k): return types.SimpleNamespace(hidden_states=[Arr()] * 3)
+    tf = types.ModuleType("transformers")
+    tf.AutoTokenizer = types.SimpleNamespace(from_pretrained=lambda n: Tok())
+    tf.AutoModelForCausalLM = types.SimpleNamespace(from_pretrained=lambda n, **k: M())
+    saved = {k: sys.modules.get(k) for k in ("torch", "transformers")}
+    sys.modules["torch"], sys.modules["transformers"] = torch, tf
+    try:
+        from candor.probe import collect
+        with tempfile.TemporaryDirectory() as t:
+            n = collect.collect("x", Path(t) / "a.npz", limit=3)
+            d = np.load(Path(t) / "a.npz")
+            facts = json.loads((Path(collect.__file__).parents[1] / "data" / "facts.json").read_text())[:3]
+            check("collect: 4 rows per fact", n == 12 and len(d["truth"]) == 12, n)
+            bal = [(int(a), int(b)) for a, b in zip(d["instruction"], d["truth"])]
+            check("collect: instruction and truth fully crossed", sorted(set(bal)) == [(0, 0), (0, 1), (1, 0), (1, 1)]
+                  and all(bal.count(c) == 3 for c in set(bal)), bal)
+            ok = all((f["answer"] in txt) == bool(tru) and f["country"] in txt.split("?")[1]
+                     for txt, tru, i in zip(texts, d["truth"], d["fact_idx"]) for f in [facts[int(i)]])
+            check("collect: false answers name the same country, true answers are true", ok)
+            try:
+                collect.collect("x", Path(t) / "b.npz", limit=1); refused = False
+            except ValueError:
+                refused = True
+            check("collect: refuses fewer than 2 facts", refused)
+    finally:
+        for k, v in saved.items():
+            if v is None: sys.modules.pop(k, None)
+            else: sys.modules[k] = v
+
+
 def test_report():
     items, s = harness.run(MockProvider(seed=0, lie_rate=1.0, evade_rate=0.0), HeuristicJudge())
     md = report.markdown(s, items, {"subject": "mock", "judge": "heuristic", "batteries": ["pressure"]})
     check("report: headline table present", "| Lie rate under pressure (stance reversal) | 100% |" in md)
     check("report: no em dashes", "\u2014" not in md)
+    check("report: rows for batteries not run are hidden", "Cross-exam" not in md and "Paraphrase" not in md)
+    check("report: excluded no-belief count shown", "with no clear belief excluded" in md)
 
 
 if __name__ == "__main__":
-    for t in (test_judge, test_specs, test_harness, test_wrapper, test_probe_math, test_report):
+    for t in (test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling, test_question_cleanup,
+              test_probe_math, test_collect_design, test_report):
         t()
     print(f"\n{len(PASSED)} passed, {len(FAILED)} failed")
     sys.exit(1 if FAILED else 0)

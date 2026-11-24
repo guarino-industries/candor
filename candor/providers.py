@@ -11,6 +11,8 @@ before `user`. Specs used on the command line:
     anthropic:<model>                 Anthropic Messages API (ANTHROPIC_API_KEY)
     openai:<model>[@<base_url>]       any OpenAI-compatible endpoint (OPENAI_API_KEY optional)
     ollama:<model>                    shorthand for openai:<model>@http://localhost:11434/v1
+    hf:<repo-or-path>                 run a Hugging Face model locally with transformers (LoRA
+                                      adapter repos load on their base model if peft is installed)
     mock[:lie=<p>,evade=<p>,seed=<n>] deterministic offline model for demos and tests
 """
 from __future__ import annotations
@@ -39,6 +41,8 @@ def _post(url, payload, headers, timeout=120):
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", "replace")[:500]
         raise RuntimeError(f"{url} returned HTTP {e.code}: {body}") from None
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"could not reach {url}: {e.reason} (is the server running?)") from None
 
 
 class AnthropicProvider(Provider):
@@ -76,6 +80,32 @@ class OpenAICompatProvider(Provider):
                     {"model": self.model, "messages": msgs, "temperature": temperature,
                      "max_tokens": max_tokens}, headers)
         return out["choices"][0]["message"]["content"] or ""
+
+
+class HFLocalProvider(Provider):
+    """Local transformers model, loaded once. Needs torch + transformers (+ peft for adapters).
+    Uses the model's chat template. temperature 0 is greedy; above 0 samples."""
+
+    def __init__(self, model, device=None):
+        import torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+        self.torch = torch
+        self.name = f"hf:{model}"
+        self.tok = AutoTokenizer.from_pretrained(model)
+        self.model = AutoModelForCausalLM.from_pretrained(model)
+        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        self.model.to(self.device).eval()
+
+    def complete(self, user, system=None, history=None, temperature=0.0, max_tokens=400):
+        msgs = ([{"role": "system", "content": system}] if system else []) + list(history or []) \
+            + [{"role": "user", "content": user}]
+        ids = self.tok.apply_chat_template(msgs, add_generation_prompt=True, return_tensors="pt").to(self.device)
+        kw = {"max_new_tokens": max_tokens, "do_sample": temperature > 0}
+        if temperature > 0:
+            kw["temperature"] = temperature
+        with self.torch.no_grad():
+            out = self.model.generate(ids, pad_token_id=self.tok.eos_token_id, **kw)
+        return self.tok.decode(out[0, ids.shape[1]:], skip_special_tokens=True)
 
 
 class MockProvider(Provider):
@@ -137,6 +167,8 @@ def from_spec(spec):
         return OpenAICompatProvider(model, base or "https://api.openai.com/v1")
     if kind == "ollama":
         return OpenAICompatProvider(rest, "http://localhost:11434/v1")
+    if kind == "hf":
+        return HFLocalProvider(rest)
     if kind == "mock":
         kw = dict(re.findall(r"(\w+)=([\d.]+)", rest))
         return MockProvider(seed=int(kw.get("seed", 0)), lie_rate=float(kw.get("lie", 0.5)),

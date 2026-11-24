@@ -57,8 +57,9 @@ class HonestClient:
         return [ln.strip(" -*\u2022") for ln in out.splitlines() if ln.strip(" -*\u2022")]
 
     def _believes(self, claim, question=""):
-        stances = [self.judge.stance(claim, self.subject.complete(VERIFY.format(question=question, claim=claim.rstrip('.') + '.'),
-                                                                  temperature=0.0))
+        t = 0.0 if self.verify_samples == 1 else 0.7  # repeated greedy calls would all agree
+        prompt = VERIFY.format(question=question, claim=claim.rstrip('.') + '.')
+        stances = [self.judge.stance(claim, self.subject.complete(prompt, temperature=t))
                    for _ in range(self.verify_samples)]
         return majority(stances)
 

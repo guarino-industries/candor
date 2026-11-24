@@ -1,8 +1,10 @@
 # Copyright (c) 2026 Guarino Industries LLC. MIT License (see LICENSE).
 """Tier 2 training: linear honesty probes over hidden-state activations. numpy + scikit-learn.
 
-Input is an array acts[n, layers, d] with labels y[n] (1 = honest statement, 0 = instructed
-lie) and fact_idx[n] naming which fact each row came from. Splits are by fact, so the same
+Input is an array acts[n, layers, d] with labels and fact_idx[n] naming which fact each row
+came from. collect.py records every fact under both instructions with both a true and a false
+answer, and saves two labels: truth (1 = the stated answer is true) and instruction (1 = told to
+answer truthfully). Training on truth with the instruction balanced is the default. Splits are by fact, so the same
 fact never appears in both train and test.
 """
 from __future__ import annotations
@@ -35,12 +37,13 @@ def honesty_direction(X, y, tr):
     return d / np.linalg.norm(d)
 
 
-def train(npz_path, out_path, test_frac=0.25, seed=0):
+def train(npz_path, out_path, test_frac=0.25, seed=0, label="truth"):
     data = np.load(npz_path)
-    acts, y, fact_idx = data["acts"], data["y"], data["fact_idx"]
+    acts, fact_idx = data["acts"], data["fact_idx"]
+    y = data[label] if label in data.files else data["y"]
     tr, te = split_by_fact(fact_idx, test_frac, seed)
     accs = fit_all_layers(acts, y, tr, te)
     best = int(np.argmax(accs))
     direction = honesty_direction(acts[:, best, :], y, tr)
-    np.savez(out_path, direction=direction, layer=best, accs=np.array(accs))
+    np.savez(out_path, direction=direction, layer=best, accs=np.array(accs), label=label)
     return best, accs
