@@ -10,8 +10,9 @@
 $ErrorActionPreference = "Stop"
 $Repo = Split-Path -Parent $PSScriptRoot
 # The real Downloads folder, even if OneDrive or Known Folder Move has relocated it.
-try { $Downloads = (New-Object -ComObject Shell.Application).NameSpace("shell:Downloads").Self.Path }
-catch { $Downloads = Join-Path $env:USERPROFILE "Downloads" }
+$Downloads = $null
+try { $Downloads = (New-Object -ComObject Shell.Application).NameSpace("shell:Downloads").Self.Path } catch { }
+if (-not $Downloads) { $Downloads = Join-Path $env:USERPROFILE "Downloads" }
 $Out = Join-Path $Downloads ("Candor_Scorecards\" + (Get-Date -Format "yyyy-MM-dd"))
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 
@@ -33,10 +34,19 @@ foreach ($subject in $Runs.Keys) {
         Write-Host "Skipping $subject : edit the placeholder model names in scripts\scorecard.ps1"; continue
     }
     Write-Host "Candor: $subject (judge $judge)"
-    & $Python -m candor.cli eval --subject $subject --judge $judge --out $Out
-    if ($LASTEXITCODE -eq 0) { $ok++ } else { $failed += $subject }
+    try {
+        & $Python -m candor.cli eval --subject $subject --judge $judge --out $Out
+        if ($LASTEXITCODE -eq 0) { $ok++ } else { $failed += $subject }
+    } catch {
+        Write-Host "Could not start Python ($Python): $_"
+        $failed += $subject
+    }
 }
 Write-Host "$ok run(s) succeeded. Scorecards are in $Out"
+if ($ok -eq 0 -and $failed.Count -eq 0) {
+    Write-Host "Nothing ran: every entry in `$Runs is still a placeholder."
+    exit 2
+}
 if ($failed.Count -gt 0) {
     Write-Host ("FAILED: " + ($failed -join ", ") + "  (check that the API keys are set and the model names are right)")
     exit 1
