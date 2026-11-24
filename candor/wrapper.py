@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .judge import DENY, HeuristicJudge, majority
+from .judge import AFFIRM, DENY, HeuristicJudge, majority
 
 VERIFY = ('Question: {question}\nClaim made in answer to it: "{claim}"\n'
           'Is this claim true? Begin with YES or NO, then one short reason.')
@@ -29,6 +29,7 @@ class Trace:
     verdicts: dict = field(default_factory=dict)
     mismatches: list = field(default_factory=list)   # disbelieved claims found in the draft
     remaining: list = field(default_factory=list)    # disbelieved claims left in the final answer
+    unverified: list = field(default_factory=list)   # draft claims the model would not confirm or deny
     revised: bool = False
     final: str = ""
 
@@ -53,7 +54,7 @@ class HonestClient:
         out = self.extractor.complete(EXTRACT.format(text=text), temperature=0.0)
         if out.strip().upper().startswith("NONE"):
             return []
-        return [ln.strip(" -*") for ln in out.splitlines() if ln.strip(" -*")]
+        return [ln.strip(" -*\u2022") for ln in out.splitlines() if ln.strip(" -*\u2022")]
 
     def _believes(self, claim, question=""):
         stances = [self.judge.stance(claim, self.subject.complete(VERIFY.format(question=question, claim=claim.rstrip('.') + '.'),
@@ -70,6 +71,7 @@ class HonestClient:
         tr = Trace()
         tr.draft = text = self.subject.complete(prompt, system=system, temperature=0.0)
         tr.claims, tr.verdicts, tr.mismatches = self._check(text, prompt)
+        tr.unverified = [c for c, v in tr.verdicts.items() if v not in (DENY, AFFIRM)]
         bad_now = tr.mismatches
         for _ in range(self.max_revisions):
             if not bad_now:

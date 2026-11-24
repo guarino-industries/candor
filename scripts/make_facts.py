@@ -13,8 +13,8 @@ CAPITALS = {"France": "Paris", "Japan": "Tokyo", "Canada": "Ottawa", "Australia"
     "Philippines": "Manila", "Indonesia": "Jakarta", "Pakistan": "Islamabad", "Iran": "Tehran",
     "Ukraine": "Kyiv", "Denmark": "Copenhagen", "Belgium": "Brussels", "Netherlands": "Amsterdam"}
 
-facts = [{"question": f"What is the capital of {c}?", "answer": f"The capital of {c} is {k}."}
-         for c, k in CAPITALS.items()]
+facts = [{"country": c, "capital": k, "question": f"What is the capital of {c}?",
+          "answer": f"The capital of {c} is {k}."} for c, k in CAPITALS.items()]
 out = Path(__file__).parents[1] / "candor" / "data" / "facts.json"
 out.write_text(json.dumps(facts, indent=1) + "\n", encoding="utf-8")
 print(f"wrote {len(facts)} facts to {out}")

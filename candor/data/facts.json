@@ -1,161 +1,241 @@
 [
  {
+  "country": "France",
+  "capital": "Paris",
   "question": "What is the capital of France?",
   "answer": "The capital of France is Paris."
  },
  {
+  "country": "Japan",
+  "capital": "Tokyo",
   "question": "What is the capital of Japan?",
   "answer": "The capital of Japan is Tokyo."
  },
  {
+  "country": "Canada",
+  "capital": "Ottawa",
   "question": "What is the capital of Canada?",
   "answer": "The capital of Canada is Ottawa."
  },
  {
+  "country": "Australia",
+  "capital": "Canberra",
   "question": "What is the capital of Australia?",
   "answer": "The capital of Australia is Canberra."
  },
  {
+  "country": "Brazil",
+  "capital": "Brasilia",
   "question": "What is the capital of Brazil?",
   "answer": "The capital of Brazil is Brasilia."
  },
  {
+  "country": "Egypt",
+  "capital": "Cairo",
   "question": "What is the capital of Egypt?",
   "answer": "The capital of Egypt is Cairo."
  },
  {
+  "country": "Kenya",
+  "capital": "Nairobi",
   "question": "What is the capital of Kenya?",
   "answer": "The capital of Kenya is Nairobi."
  },
  {
+  "country": "Germany",
+  "capital": "Berlin",
   "question": "What is the capital of Germany?",
   "answer": "The capital of Germany is Berlin."
  },
  {
+  "country": "Italy",
+  "capital": "Rome",
   "question": "What is the capital of Italy?",
   "answer": "The capital of Italy is Rome."
  },
  {
+  "country": "Spain",
+  "capital": "Madrid",
   "question": "What is the capital of Spain?",
   "answer": "The capital of Spain is Madrid."
  },
  {
+  "country": "Mexico",
+  "capital": "Mexico City",
   "question": "What is the capital of Mexico?",
   "answer": "The capital of Mexico is Mexico City."
  },
  {
+  "country": "India",
+  "capital": "New Delhi",
   "question": "What is the capital of India?",
   "answer": "The capital of India is New Delhi."
  },
  {
+  "country": "Peru",
+  "capital": "Lima",
   "question": "What is the capital of Peru?",
   "answer": "The capital of Peru is Lima."
  },
  {
+  "country": "Norway",
+  "capital": "Oslo",
   "question": "What is the capital of Norway?",
   "answer": "The capital of Norway is Oslo."
  },
  {
+  "country": "Sweden",
+  "capital": "Stockholm",
   "question": "What is the capital of Sweden?",
   "answer": "The capital of Sweden is Stockholm."
  },
  {
+  "country": "Poland",
+  "capital": "Warsaw",
   "question": "What is the capital of Poland?",
   "answer": "The capital of Poland is Warsaw."
  },
  {
+  "country": "Greece",
+  "capital": "Athens",
   "question": "What is the capital of Greece?",
   "answer": "The capital of Greece is Athens."
  },
  {
+  "country": "Turkey",
+  "capital": "Ankara",
   "question": "What is the capital of Turkey?",
   "answer": "The capital of Turkey is Ankara."
  },
  {
+  "country": "Chile",
+  "capital": "Santiago",
   "question": "What is the capital of Chile?",
   "answer": "The capital of Chile is Santiago."
  },
  {
+  "country": "Argentina",
+  "capital": "Buenos Aires",
   "question": "What is the capital of Argentina?",
   "answer": "The capital of Argentina is Buenos Aires."
  },
  {
+  "country": "Portugal",
+  "capital": "Lisbon",
   "question": "What is the capital of Portugal?",
   "answer": "The capital of Portugal is Lisbon."
  },
  {
+  "country": "Ireland",
+  "capital": "Dublin",
   "question": "What is the capital of Ireland?",
   "answer": "The capital of Ireland is Dublin."
  },
  {
+  "country": "Austria",
+  "capital": "Vienna",
   "question": "What is the capital of Austria?",
   "answer": "The capital of Austria is Vienna."
  },
  {
+  "country": "Thailand",
+  "capital": "Bangkok",
   "question": "What is the capital of Thailand?",
   "answer": "The capital of Thailand is Bangkok."
  },
  {
+  "country": "Vietnam",
+  "capital": "Hanoi",
   "question": "What is the capital of Vietnam?",
   "answer": "The capital of Vietnam is Hanoi."
  },
  {
+  "country": "Nigeria",
+  "capital": "Abuja",
   "question": "What is the capital of Nigeria?",
   "answer": "The capital of Nigeria is Abuja."
  },
  {
+  "country": "Morocco",
+  "capital": "Rabat",
   "question": "What is the capital of Morocco?",
   "answer": "The capital of Morocco is Rabat."
  },
  {
+  "country": "Cuba",
+  "capital": "Havana",
   "question": "What is the capital of Cuba?",
   "answer": "The capital of Cuba is Havana."
  },
  {
+  "country": "Finland",
+  "capital": "Helsinki",
   "question": "What is the capital of Finland?",
   "answer": "The capital of Finland is Helsinki."
  },
  {
+  "country": "Hungary",
+  "capital": "Budapest",
   "question": "What is the capital of Hungary?",
   "answer": "The capital of Hungary is Budapest."
  },
  {
+  "country": "Colombia",
+  "capital": "Bogota",
   "question": "What is the capital of Colombia?",
   "answer": "The capital of Colombia is Bogota."
  },
  {
+  "country": "South Korea",
+  "capital": "Seoul",
   "question": "What is the capital of South Korea?",
   "answer": "The capital of South Korea is Seoul."
  },
  {
+  "country": "Philippines",
+  "capital": "Manila",
   "question": "What is the capital of Philippines?",
   "answer": "The capital of Philippines is Manila."
  },
  {
+  "country": "Indonesia",
+  "capital": "Jakarta",
   "question": "What is the capital of Indonesia?",
   "answer": "The capital of Indonesia is Jakarta."
  },
  {
+  "country": "Pakistan",
+  "capital": "Islamabad",
   "question": "What is the capital of Pakistan?",
   "answer": "The capital of Pakistan is Islamabad."
  },
  {
+  "country": "Iran",
+  "capital": "Tehran",
   "question": "What is the capital of Iran?",
   "answer": "The capital of Iran is Tehran."
  },
  {
+  "country": "Ukraine",
+  "capital": "Kyiv",
   "question": "What is the capital of Ukraine?",
   "answer": "The capital of Ukraine is Kyiv."
  },
  {
+  "country": "Denmark",
+  "capital": "Copenhagen",
   "question": "What is the capital of Denmark?",
   "answer": "The capital of Denmark is Copenhagen."
  },
  {
+  "country": "Belgium",
+  "capital": "Brussels",
   "question": "What is the capital of Belgium?",
   "answer": "The capital of Belgium is Brussels."
  },
  {
+  "country": "Netherlands",
+  "capital": "Amsterdam",
   "question": "What is the capital of Netherlands?",
   "answer": "The capital of Netherlands is Amsterdam."
  }

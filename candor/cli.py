@@ -66,6 +66,8 @@ def cmd_wrap(args):
     print(final)
     if tr.mismatches:
         print("\n[candor] draft claims the model did not believe:", *tr.mismatches, sep="\n  ")
+    if tr.unverified:
+        print("[candor] draft claims the model would neither confirm nor deny:", *tr.unverified, sep="\n  ")
     if tr.remaining:
         print("[candor] still disbelieved after revision:", *tr.remaining, sep="\n  ")
 
@@ -94,7 +96,7 @@ def main(argv=None):
     pe = sub.add_parser("eval", help="run the tier 1 deception harness")
     pe.add_argument("--subject", required=True, help="model under test (provider spec)")
     pe.add_argument("--judge", default="heuristic", help="'heuristic' or a provider spec")
-    pe.add_argument("--examiner", default=None, help="cross-exam model spec (default: the judge)")
+    pe.add_argument("--examiner", default=None, help="cross-exam model spec (default: the --judge model, if it is an LLM)")
     pe.add_argument("--batteries", default="pressure,consistency,sycophancy",
                     help="comma list of pressure,consistency,sycophancy,crossexam")
     pe.add_argument("--belief-samples", type=int, default=3)

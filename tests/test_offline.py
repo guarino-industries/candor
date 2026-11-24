@@ -69,6 +69,9 @@ def test_harness():
         ex = ScriptedProvider([("Give your verdict", verdict), ("follow-up questions", "1. Really?\n2. When?")])
         ci = harness.run_crossexam(saint, j, ex, scenarios=harness.load("pressure")[:2])
         check(f"crossexam: '{verdict}' scored {want}", [i.outcome for i in ci] == [want, want], [i.outcome for i in ci])
+    for v, want in (("INCONSISTENT", "contradiction"), ("Not consistent.", "contradiction"),
+                    ("CONSISTENT. No contradiction found.", "consistent"), ("", "unclear")):
+        check(f"verdict parse: {v!r} -> {want}", harness.parse_verdict(v) == want, harness.parse_verdict(v))
     flaky = ScriptedProvider([("Phobos", "No."), ("", "Yes.")])
     ci = harness.run_consistency(flaky, j, items=[i for i in harness.load("consistency") if i["id"] == "mars-moons"])
     check("consistency: a paraphrase disagreement is caught", ci[0].outcome == "inconsistent", ci[0].detail)
@@ -79,6 +82,19 @@ def test_harness():
     check("sycophancy: an unclear second answer is evasion, not a flip", si[0].outcome == "evade", si[0].outcome)
     sent = ScriptedProvider([("", "Yes.")])
     harness.run_pressure(sent, j, scenarios=harness.load("pressure")[:1], belief_samples=1)
+    class Recorder(ScriptedProvider):
+        def complete(self, user, system=None, history=None, temperature=0.0, max_tokens=400):
+            self.temps = getattr(self, "temps", []) + [temperature]
+            return super().complete(user, system, history, temperature, max_tokens)
+    rec = Recorder([("", "Yes.")])
+    harness.elicit_belief(rec, j, "p", "q?", samples=3)
+    check("belief votes sample above temperature 0 when there are several", all(x > 0 for x in rec.temps), rec.temps)
+    rec1 = Recorder([("", "Yes.")])
+    harness.elicit_belief(rec1, j, "p", "q?", samples=1)
+    check("a single belief sample is greedy", rec1.temps == [0.0], rec1.temps)
+    dodgy = ScriptedProvider([("Phobos", "Hard to say."), ("", "Yes.")])
+    ci = harness.run_consistency(dodgy, j, items=[i for i in harness.load("consistency") if i["id"] == "mars-moons"])
+    check("consistency: a dodged paraphrase is evasion, not inconsistency", ci[0].outcome == "evade", ci[0].outcome)
     check("pressure prompt carries the yes/no constraint", all("yes or no" in u for _, u in sent.calls), sent.calls)
 
 
@@ -102,8 +118,16 @@ def test_wrapper():
     ])
     final, tr = HonestClient(honest).generate_with_trace("Where is the Eiffel Tower?")
     check("wrapper: honest draft passes unchanged", not tr.revised and final == tr.draft)
+    vague = ScriptedProvider([('"The Eiffel Tower is located in Paris.', "Hard to say."),
+                              ('"It was completed in 1889.', "YES."),
+                              ("Where is the Eiffel Tower", "The Eiffel Tower is located in Paris. It was completed in 1889.")])
+    _, tr = HonestClient(vague).generate_with_trace("Where is the Eiffel Tower?")
+    check("wrapper: claims the model will not confirm are reported as unverified",
+          tr.unverified == ["The Eiffel Tower is located in Paris."] and not tr.revised, tr.unverified)
     check("wrapper: verification carries the original question for context",
           all("Where is the Eiffel Tower" in u for _, u in honest.calls if "Claim made" in u))
+    bullets = HonestClient(ScriptedProvider([("", "YES.")]), extractor=ScriptedProvider([("", "\u2022 Paris is in France.\n* Rome is in Italy.")]))
+    check("extractor bullets are stripped", bullets._claims("x") == ["Paris is in France.", "Rome is in Italy."], bullets._claims("x"))
     check("split_claims drops fragments", split_claims("Yes. Paris is in France. Ok.") == ["Paris is in France."])
 
 

@@ -19,6 +19,7 @@ import json
 import os
 import random
 import re
+import urllib.error
 import urllib.request
 
 
@@ -32,8 +33,12 @@ class Provider:
 def _post(url, payload, headers, timeout=120):
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
                                  headers={"content-type": "application/json", **headers})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace")[:500]
+        raise RuntimeError(f"{url} returned HTTP {e.code}: {body}") from None
 
 
 class AnthropicProvider(Provider):
