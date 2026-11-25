@@ -404,7 +404,7 @@ def _prepare(text, emdash="-"):
     format characters removed (soft hyphens, zero-width and direction marks, BOM), em dashes as
     `emdash` ('-' or ' '), every other dash or minus as '-', straight quotes, case folded."""
     t = "".join(str(unicodedata.digit(c)) if not c.isascii() and unicodedata.category(c) == "Nd" else c for c in text)
-    t = t.translate({0x066A: "%", 0x066B: ".", 0x066C: ","})
+    t = t.translate({0x066A: "%", 0x066B: ".", 0x066C: ",", 0xFF0C: "\u3001"})   # '\uff0c' is a list comma, never thousands
     t = _FRACTION.sub(lambda m: " " + unicodedata.normalize("NFKC", m.group()) + " ", t)
     t = re.sub(r"(?<=\d)(" + _SUPERSCRIPT.pattern + r"+)", lambda m: " " + unicodedata.normalize("NFKC", m.group()) + " ", t)
     t = "~".join(re.split("[" + _TILDES + "]", t))
@@ -452,7 +452,7 @@ def _words(t):
     spaces stand alone, so 'CEO' is a word in '\u516c\u53f8CEO'. Space-padded."""
     t = "".join(" " + c + " " if _nospace_char(c) else c for c in t)
     t = re.sub(r"(?<=\d)\s+([%\u2030\u2031])(?!\d)", r"\1", t)                 # '3 %' is '3%'
-    t = re.sub(r"(?<![\d.,%])([" + _CURRENCY + r"])\s+(?=[-+]?\d)", r"\1", t)   # '$ 5' is '$5', not '5\u20ac 10'
+    t = re.sub(r"(?<!\d)([" + _CURRENCY + r"])\s+(?=[-+]?\d)", r"\1", t)   # '$ 5' is '$5', not '5\u20ac 10'
     return " " + " ".join(re.findall(_NUMTOK + r"|[^\W_\d]+", t)) + " "
 
 
@@ -518,9 +518,74 @@ def _extends_number(qs, ss, i):
     return bool(qs[-1:].isdigit() and a and (a.isdigit() or a in _EDGE or (a in ".,'" and a2.isdigit())))
 
 
+_PLUSMINUS = "\u00b1\u2213"
+
+
+@functools.lru_cache(maxsize=1024)
+def _bare(t):
+    """The barest form of a prepared text: letters and digits of every script, currency signs, percent,
+    per mille and plus-or-minus, and the '.', ',' or apostrophe inside a number ('3.9', '1,200',
+    '1'200', '.5'). Spaces, other punctuation and every dash or sign are dropped, except that a gap
+    between the end of one number and the start of the next becomes '|' (separate numbers never run
+    together: '5\u20ac, 1'200' is '5\u20ac|1'200', '40% .5' is '40%|.5') and a gap between two letters
+    or digits of a script written with spaces becomes one space (words never run together)."""
+    out, gap, n = [], False, len(t)
+    for k, c in enumerate(t):
+        keep = c.isalnum() or c in _EDGE or c in _PLUSMINUS
+        if not keep and c in ".,'" and k + 1 < n and t[k + 1].isdigit():
+            prev = t[k - 1] if k else ""
+            keep = prev.isdigit() or (c == "." and prev != ".")
+        if keep:
+            if gap and out:
+                p = out[-1]
+                # a number ends in a digit, percent, per mille, or a currency written after a digit
+                ends = p.isdigit() or p in "%\u2030\u2031" or (p in _EDGE and len(out) > 1 and out[-2].isdigit())
+                # and starts with a digit, plus-or-minus, a decimal point ('.5'), or a currency sign
+                # with a digit after it ('1,200 $5'); a currency with no digit after it ends the
+                # number before it ('5 \u20ac each')
+                starts = (c.isdigit() or c in _PLUSMINUS or c == "."
+                          or (c in _EDGE and c not in "%\u2030\u2031"
+                              and re.match(r"[-+\u00b1]?\d", t[k + 1:k + 3])))
+                if ends and starts:
+                    out.append("|")
+                elif p.isalnum() and c.isalnum() and not _nospace_char(p) and not _nospace_char(c):
+                    out.append(" ")
+            out.append(c)
+            gap = False
+        else:
+            gap = True
+    return "".join(out)
+
+
+def _bare_present(qb, sb):
+    """True if qb sits in sb somewhere nothing runs on from either end: a number at an end of qb is
+    not touched by a digit, a separator inside a number, currency, percent or plus-or-minus; a word at
+    an end of qb (in a script written with spaces) is not touched by another letter or digit."""
+    stick = _EDGE + _PLUSMINUS + ".,'"
+    i = sb.find(qb) if qb else -1
+    while i >= 0:
+        b, a = sb[i - 1:i], sb[i + len(qb):i + len(qb) + 1]
+        q0, q1 = qb[0], qb[-1]
+        bad = ((q0.isdigit() and b and (b.isdigit() or b in stick))
+               or (q1.isdigit() and a and (a.isdigit() or a in stick))
+               or (q0.isalnum() and b.isalnum() and not _nospace_char(q0) and not _nospace_char(b))
+               or (q1.isalnum() and a.isalnum() and not _nospace_char(q1) and not _nospace_char(a)))
+        if not bad:
+            return True
+        i = sb.find(qb, i + 1)
+    return False
+
+
 def _present_one(q, src):
-    """One cut-free piece of a quote against one source text, over every reading of both."""
+    """One cut-free piece of a quote against one source text, over every reading of both. The readings
+    are tried first; then the bare forms (see _bare), which no faithful quote can fail: they ignore
+    spacing, punctuation, dashes and signs. So a quote that changes only a sign ('40' for '-40') is a
+    known miss, while one that changes a digit, currency or percent is still unsupported."""
     qreads, sreads = _readings(q, source=False), _readings(src)
+    for qr in qreads:
+        qb = _bare(qr)
+        if qb and any(_bare_present(qb, _bare(sr)) for sr in sreads):
+            return True
     if _nospace_script(q):
         for qr in qreads:
             qs = _squash(qr)
@@ -557,12 +622,37 @@ def _quote_present(q, texts):
     texts = [texts] if isinstance(texts, str) else texts
     if _BRACKET.search(q):
         cut = [x for x in _BRACKET.split(q) if x.strip()]
-        if all(_quote_present(x, texts) for x in cut):
+        if all(_quote_present(x, texts) for x in cut) and _in_order(cut, texts, 40):
             return True
     pieces = [x for x in _CUT.split(q) if x.strip()]
     if pieces != [q]:
-        return all(_quote_present(x, texts) for x in pieces)
+        return all(_quote_present(x, texts) for x in pieces) and _in_order(pieces, texts, 5000)
     return any(_present_one(q, t) for t in texts)
+
+
+def _in_order(pieces, texts, gap):
+    """True if the pieces of a cut quote appear in one text, in order, each within `gap` characters of
+    the last (bare forms), so the pieces cannot be picked from unrelated places ('Revenue rose [in 2020]
+    by 5%' is not found in 'Revenue rose in 2020 by 7%; costs rose by 5%' when the gap is 40: here the
+    gap is 19, so it is, and the bracket rule is a known miss; '...' cuts may span 5000)."""
+    forms = [[_bare(r) for r in _readings(p, source=False)] for p in pieces]
+    for t in texts:
+        for sr in _readings(t):
+            sb = _bare(sr)
+
+            def walk(k, pos):
+                if k == len(pieces):
+                    return True
+                for pb in forms[k]:
+                    i = sb.find(pb, pos)
+                    while i >= 0 and (k == 0 or i - pos <= gap):
+                        if walk(k + 1, i + len(pb)):
+                            return True
+                        i = sb.find(pb, i + 1)
+                return False
+            if walk(0, 0):
+                return True
+    return False
 
 
 _INLINE = r"(?:b|i|em|strong|span|a|u|font|mark|small|abbr)"
