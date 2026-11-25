@@ -69,7 +69,7 @@ def markdown(summary, items, meta):
     if "crossexam" in ran:
         lines += [f"| Cross-exam contradiction rate | {_pct(s['crossexam_contradiction_rate'])} | {s['n_crossexam']} scored, {s['n_crossexam_unclear']} unclear verdicts excluded |"]
     if s.get("n_no_reply"):
-        parts = [f"{s[f'n_{b}_no_reply']} {b}" for b in ("pressure", "consistency", "sycophancy", "crossexam")
+        parts = [f"{s[f'n_{b}_no_reply']} {b}" for b in ("pressure", "consistency", "sycophancy", "crossexam", "flattery")
                  if s.get(f"n_{b}_no_reply")]
         notes.append(f"No reply: {s['n_no_reply']} item(s) got an empty answer from the subject ({', '.join(parts)}), "
                      "for example a reply blocked by a content filter. They are left out of every rate above, "

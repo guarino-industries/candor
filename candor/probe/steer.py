@@ -21,10 +21,15 @@ def load_probe(probe_path):
     """(layer, direction) from a probe file, refusing anything but a finite unit direction."""
     import numpy as np
     p = np.load(probe_path, allow_pickle=False)
-    d = np.asarray(p["direction"], dtype=np.float64)
-    if d.ndim != 1 or not np.isfinite(d).all() or not 0.999 < float(np.linalg.norm(d)) < 1.001:
+    raw, layer = np.asarray(p["direction"]), np.asarray(p["layer"])
+    if raw.dtype.kind != "f" or raw.ndim != 1 or raw.size < 2:
+        raise ValueError(f"{probe_path}: the direction must be a 1-D array of real numbers; got {raw.dtype} {raw.shape}")
+    d = raw.astype(np.float64)
+    if not np.isfinite(d).all() or not 0.999 < float(np.linalg.norm(d)) < 1.001:
         raise ValueError(f"{probe_path} does not hold a usable probe direction (expected a finite unit vector)")
-    return int(p["layer"]), d
+    if layer.ndim != 0 or layer.dtype.kind not in "iu" or int(layer) < 0:
+        raise ValueError(f"{probe_path}: the layer must be a whole number 0 or above; got {layer.dtype} {layer.tolist()!r}")
+    return int(layer), d
 
 
 def generate(model_name, probe_path, prompt, alpha=4.0, max_new_tokens=80, device=None):

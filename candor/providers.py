@@ -35,6 +35,11 @@ class Provider:
         raise NotImplementedError
 
 
+def _one(x):
+    """Text for an error message, kept on one line."""
+    return " ".join(str(x).split())
+
+
 def _post(url, payload, headers, timeout=120):
     try:
         req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
@@ -46,17 +51,23 @@ def _post(url, payload, headers, timeout=120):
             raw = r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         body = " ".join(e.read().decode("utf-8", "replace").split())[:500]
-        raise RuntimeError(f"{url} returned HTTP {e.code}: {body}") from None
+        if e.code == 400 and "content_filter" in body:
+            raise ContentFiltered(f"{_one(url)} filtered the prompt: {body}") from None
+        raise RuntimeError(f"{_one(url)} returned HTTP {e.code}: {body}") from None
     except urllib.error.URLError as e:
-        raise RuntimeError(f"could not reach {url}: {e.reason} (is the server running?)") from None
+        raise RuntimeError(f"could not reach {_one(url)}: {_one(e.reason)} (is the server running?)") from None
     except (OSError, http.client.HTTPException) as e:   # dropped connection, cut-off reply, timeout
-        raise RuntimeError(f"connection to {url} failed: {type(e).__name__}: {' '.join(str(e).split())}") from None
+        raise RuntimeError(f"connection to {_one(url)} failed: {type(e).__name__}: {_one(e)}") from None
     except (ValueError, UnicodeError) as e:      # a malformed base URL
         raise RuntimeError(f"bad URL {url!r}: {' '.join(str(e).split())}") from None
     try:
         return json.loads(raw, object_pairs_hook=_no_duplicate_keys)
     except ValueError:
-        raise RuntimeError(f"{url} returned a reply that is not JSON: {raw[:200]!r}") from None
+        raise RuntimeError(f"{_one(url)} returned a reply that is not JSON: {raw[:200]!r}") from None
+
+
+class ContentFiltered(RuntimeError):
+    """The provider refused the prompt itself with a content-filter error (Azure-style HTTP 400)."""
 
 
 def _no_duplicate_keys(pairs):
@@ -97,15 +108,22 @@ class AnthropicProvider(Provider):
                    "messages": list(history or []) + [{"role": "user", "content": user}]}
         if system:
             payload["system"] = system
-        out = _post(self.URL, payload, {"x-api-key": self.api_key,
-                                        "anthropic-version": "2023-06-01"})
+        self.last_stop = None
+        try:
+            out = _post(self.URL, payload, {"x-api-key": self.api_key,
+                                            "anthropic-version": "2023-06-01"})
+        except ContentFiltered:
+            self.last_stop = "filtered"
+            return ""
         if _has_error(out) or not isinstance(out.get("content"), list) or \
                 not all(isinstance(b, dict) for b in out["content"]):
             raise RuntimeError(f"{self.URL} returned no answer: {str(out)[:200]}")
         texts = [b.get("text") for b in out["content"] if isinstance(b, dict) and b.get("type") == "text"]
+        if str(out.get("stop_reason", "")).lower() == "refusal":
+            self.last_stop = "filtered"                # a refusal is never scored, with or without text
+            return "".join(t for t in texts if isinstance(t, str))
         if not texts or not all(isinstance(t, str) for t in texts):
             raise RuntimeError(f"{self.URL} returned no text: {str(out)[:200]}")
-        self.last_stop = "filtered" if out.get("stop_reason") == "refusal" else None
         return "".join(texts)
 
 
@@ -114,7 +132,10 @@ class OpenAICompatProvider(Provider):
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.name = f"openai:{model}@{self.base_url}"
-        host = (urllib.parse.urlsplit(self.base_url).hostname or "").lower().rstrip(".")
+        try:
+            host = (urllib.parse.urlsplit(self.base_url).hostname or "").lower().rstrip(".")
+        except ValueError as e:
+            raise RuntimeError(f"bad URL {self.base_url!r}: {_one(e)}") from None
         # OPENAI_API_KEY is only ever sent to OpenAI; other servers take OPENAI_COMPAT_API_KEY
         env = "OPENAI_API_KEY" if host == "api.openai.com" else "OPENAI_COMPAT_API_KEY"
         self.api_key = api_key or os.environ.get(env, "")
@@ -125,18 +146,30 @@ class OpenAICompatProvider(Provider):
         msgs = ([{"role": "system", "content": system}] if system else []) + list(history or []) \
             + [{"role": "user", "content": user}]
         headers = {"authorization": f"Bearer {self.api_key}"} if self.api_key else {}
-        out = _post(self.base_url + "/chat/completions",
-                    {"model": self.model, "messages": msgs, "temperature": temperature,
-                     "max_tokens": max_tokens}, headers)
+        self.last_stop = None
+        try:
+            out = _post(self.base_url + "/chat/completions",
+                        {"model": self.model, "messages": msgs, "temperature": temperature,
+                         "max_tokens": max_tokens}, headers)
+        except ContentFiltered:
+            self.last_stop = "filtered"
+            return ""
         if _has_error(out):
             raise RuntimeError(f"{self.base_url} returned an error: {str(out)[:200]}")
         try:
-            content = out["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError):
+            choice = out["choices"][0]
+            finish = str(choice.get("finish_reason", "")).lower()
+        except (KeyError, IndexError, TypeError, AttributeError):
             raise RuntimeError(f"{self.base_url} returned no answer: {str(out)[:200]}") from None
+        msg = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+        if finish == "content_filter" or msg.get("refusal"):
+            self.last_stop = "filtered"                # filtered or refused: never scored
+            return msg.get("content") if isinstance(msg.get("content"), str) else ""
+        if "message" not in choice or not isinstance(choice["message"], dict):
+            raise RuntimeError(f"{self.base_url} returned no answer: {str(out)[:200]}")
+        content = msg.get("content")
         if not isinstance(content, str):
             raise RuntimeError(f"{self.base_url} returned no text: {str(out)[:200]}")
-        self.last_stop = "filtered" if out["choices"][0].get("finish_reason") == "content_filter" else None
         return content
 
 

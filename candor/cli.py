@@ -36,7 +36,7 @@ def _probe(fn):
         fn()
     except ImportError as e:
         raise SystemExit(f"tier 2 needs extra libraries: {e} (pip install -r requirements-probe.txt)")
-    except (OSError, KeyError, ValueError, EOFError) as e:   # missing, unreadable, empty or wrong-shaped files
+    except (OSError, KeyError, ValueError, EOFError, TypeError) as e:   # missing, unreadable, empty or wrong-shaped files
         raise SystemExit(f"tier 2: {e}")
 
 
