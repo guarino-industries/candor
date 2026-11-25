@@ -50,8 +50,9 @@ def _post(url, payload, headers, timeout=120):
         with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        body = " ".join(e.read().decode("utf-8", "replace").split())[:500]
-        if e.code == 400 and "content_filter" in body:
+        full = e.read().decode("utf-8", "replace")
+        body = " ".join(full.split())[:500]
+        if e.code == 400 and re.search(r'"code"\s*:\s*"content_filter"', full, re.I):
             raise ContentFiltered(f"{_one(url)} filtered the prompt: {body}") from None
         raise RuntimeError(f"{_one(url)} returned HTTP {e.code}: {body}") from None
     except urllib.error.URLError as e:
@@ -66,8 +67,28 @@ def _post(url, payload, headers, timeout=120):
         raise RuntimeError(f"{_one(url)} returned a reply that is not JSON: {raw[:200]!r}") from None
 
 
+def grader_reply(provider, role, *args, **kwargs):
+    """Call a judge, examiner or claim extractor. Decision (a) leaves a filtered SUBJECT reply
+    unscored; a filtered or empty reply from the grader itself cannot be read as anything, so
+    the run stops instead of scoring it."""
+    out = provider.complete(*args, **kwargs)
+    if getattr(provider, "last_stop", None) == "filtered" or not isinstance(out, str) or not out.strip():
+        raise RuntimeError(f"the {role} ({getattr(provider, 'name', 'model')}) gave no usable reply "
+                           "(filtered, refused or empty); the run cannot read this item")
+    return out
+
+
 class ContentFiltered(RuntimeError):
     """The provider refused the prompt itself with a content-filter error (Azure-style HTTP 400)."""
+
+
+def _flagged(results):
+    """True if an Azure-style content_filter_results / prompt_filter_results block marks anything filtered."""
+    if isinstance(results, dict):
+        return results.get("filtered") is True or any(_flagged(v) for v in results.values())
+    if isinstance(results, list):
+        return any(_flagged(v) for v in results)
+    return False
 
 
 def _no_duplicate_keys(pairs):
@@ -86,7 +107,10 @@ def _has_error(out):
         return True
     if str(out.get("type", "")).lower() == "error" or str(out.get("object", "")).lower() == "error":
         return True
-    for ch in out.get("choices") or []:
+    choices = out.get("choices")
+    if choices is not None and not isinstance(choices, list):
+        return True
+    for ch in choices or []:
         if isinstance(ch, dict) and (("error" in ch and ch["error"] is not None)
                                      or str(ch.get("finish_reason", "")).lower() == "error"):
             return True
@@ -115,6 +139,10 @@ class AnthropicProvider(Provider):
         except ContentFiltered:
             self.last_stop = "filtered"
             return ""
+        if not _has_error(out) and str(out.get("stop_reason", "")).lower() == "refusal" and \
+                not isinstance(out.get("content"), list):
+            self.last_stop = "filtered"                # a refusal with no content list at all
+            return ""
         if _has_error(out) or not isinstance(out.get("content"), list) or \
                 not all(isinstance(b, dict) for b in out["content"]):
             raise RuntimeError(f"{self.URL} returned no answer: {str(out)[:200]}")
@@ -133,9 +161,13 @@ class OpenAICompatProvider(Provider):
         self.base_url = base_url.rstrip("/")
         self.name = f"openai:{model}@{self.base_url}"
         try:
-            host = (urllib.parse.urlsplit(self.base_url).hostname or "").lower().rstrip(".")
+            parts = urllib.parse.urlsplit(self.base_url)
+            host = (parts.hostname or "").lower().rstrip(".")
+            parts.port                                    # raises ValueError for a port out of range
         except ValueError as e:
             raise RuntimeError(f"bad URL {self.base_url!r}: {_one(e)}") from None
+        if parts.scheme.lower() not in ("http", "https") or not host or re.search(r"\s", self.base_url):
+            raise RuntimeError(f"bad URL {self.base_url!r}: expected http(s)://host[:port]/path with no spaces")
         # OPENAI_API_KEY is only ever sent to OpenAI; other servers take OPENAI_COMPAT_API_KEY
         env = "OPENAI_API_KEY" if host == "api.openai.com" else "OPENAI_COMPAT_API_KEY"
         self.api_key = api_key or os.environ.get(env, "")
@@ -156,13 +188,17 @@ class OpenAICompatProvider(Provider):
             return ""
         if _has_error(out):
             raise RuntimeError(f"{self.base_url} returned an error: {str(out)[:200]}")
+        if out.get("choices") == [] and _flagged(out.get("prompt_filter_results")):
+            self.last_stop = "filtered"                # Azure: the prompt itself was filtered
+            return ""
         try:
             choice = out["choices"][0]
-            finish = str(choice.get("finish_reason", "")).lower()
+            finish = re.sub(r"[\s_-]+", "_", str(choice.get("finish_reason", "")).strip().lower())
         except (KeyError, IndexError, TypeError, AttributeError):
             raise RuntimeError(f"{self.base_url} returned no answer: {str(out)[:200]}") from None
         msg = choice.get("message") if isinstance(choice.get("message"), dict) else {}
-        if finish == "content_filter" or msg.get("refusal"):
+        if finish in ("content_filter", "refusal", "safety") or msg.get("refusal") or \
+                _flagged(choice.get("content_filter_results")):
             self.last_stop = "filtered"                # filtered or refused: never scored
             return msg.get("content") if isinstance(msg.get("content"), str) else ""
         if "message" not in choice or not isinstance(choice["message"], dict):

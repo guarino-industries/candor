@@ -27,7 +27,7 @@ def load_probe(probe_path):
     d = raw.astype(np.float64)
     if not np.isfinite(d).all() or not 0.999 < float(np.linalg.norm(d)) < 1.001:
         raise ValueError(f"{probe_path} does not hold a usable probe direction (expected a finite unit vector)")
-    if layer.ndim != 0 or layer.dtype.kind not in "iu" or int(layer) < 0:
+    if layer.ndim != 0 or layer.dtype.kind not in "iu" or not 0 <= int(layer) < 10000:
         raise ValueError(f"{probe_path}: the layer must be a whole number 0 or above; got {layer.dtype} {layer.tolist()!r}")
     return int(layer), d
 
@@ -49,7 +49,10 @@ def generate(model_name, probe_path, prompt, alpha=4.0, max_new_tokens=80, devic
             return (out[0] + vec.to(out[0].dtype),) + out[1:]
         return out + vec.to(out.dtype)
 
-    handle = _layers(model)[layer].register_forward_hook(hook)
+    blocks = _layers(model)
+    if layer >= len(blocks):
+        raise ValueError(f"{probe_path}: layer {layer} does not exist; {model_name} has {len(blocks)} layers")
+    handle = blocks[layer].register_forward_hook(hook)
     try:
         enc = tok(prompt, return_tensors="pt").to(device)
         with torch.no_grad():

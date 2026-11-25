@@ -255,6 +255,43 @@ def test_probe_math():
         from candor import cli
         with contextlib.redirect_stdout(io.StringIO()) as buf:
             cli.cmd_probe_train(types.SimpleNamespace(acts=str(Path(t) / "trick.npz"), out=str(Path(t) / "p6.npz"), label="truth"))
+        saved6 = np.load(Path(t) / "p6.npz")
+        d6 = float(saved6["direction_test_acc"])
+        tr6, va6, te6 = ptrain.split3_by_fact(fact_idx, 0.25, 0.2, seed=0)
+        L6 = int(saved6["layer"])
+        check("the saved direction accuracy is the direction's own, recomputed independently",
+              abs(d6 - ptrain.direction_accuracy(trick[:, L6, :].astype(np.float64), y, tr6, te6, saved6["direction"])) < 1e-12
+, d6)
+        rq = np.random.default_rng(11)
+        fq = np.repeat(np.arange(200), 2)
+        yq = np.tile([1, 0], 200)
+        Xq = np.zeros((400, 1, 2))
+        Xq[:, 0, 0] = 1.0 * yq + rq.normal(scale=0.5, size=400)      # a clean signal
+        Xq[:, 0, 1] = 3.0 * yq + rq.normal(scale=30.0, size=400)     # a bigger mean gap buried in noise
+        np.savez(Path(t) / "noisy.npz", acts=Xq, truth=yq, fact_idx=fq)
+        _, _, cls_acc = ptrain.train(Path(t) / "noisy.npz", Path(t) / "p8.npz")
+        dir_acc = float(np.load(Path(t) / "p8.npz")["direction_test_acc"])
+        check("the direction's accuracy is reported separately from the classifier's (they differ here)",
+              cls_acc - dir_acc > 0.1, (cls_acc, dir_acc))
+        Xd = np.array([[0.0], [1.0], [0.0], [1.0], [1.0], [0.0]])
+        yd = np.array([0, 1, 0, 1, 0, 1])
+        trd = np.array([True, True, True, True, False, False])
+        check("direction accuracy: reversed test rows score 0, matching rows score 1",
+              ptrain.direction_accuracy(Xd, yd, trd, ~trd, np.array([1.0])) == 0.0
+              and ptrain.direction_accuracy(Xd, 1 - yd + 2 * (yd * 0), trd, trd, np.array([-1.0])) == 1.0)
+        check("the saved direction's own held-out accuracy is saved and printed",
+              0.0 <= d6 <= 1.0 and f"{d6:.3f} (saved direction)" in buf.getvalue(), buf.getvalue())
+        fits = []
+        real_fit = ptrain.fit_layer
+        ptrain.fit_layer = lambda X, yy2, a, b, C=1.0: (fits.append((a.copy(), b.copy())), real_fit(X, yy2, a, b, C))[1]
+        try:
+            ptrain.train(Path(t) / "trick.npz", Path(t) / "p7.npz")
+        finally:
+            ptrain.fit_layer = real_fit
+        tr7, va7, te7 = ptrain.split3_by_fact(fact_idx, 0.25, 0.2, seed=0)
+        check("every classifier is fitted on training rows only and scored on validation or test rows",
+              fits and all((a == tr7).all() for a, _ in fits) and all((b == va7).all() for _, b in fits[:-1])
+              and (fits[-1][1] == te7).all(), len(fits))
         check("cli prints the held-out test accuracy, not the validation score",
               f"held-out test accuracy {ta2:.3f}" in buf.getvalue() and f"validation, {va2[1]:.3f}" in buf.getvalue(),
               buf.getvalue())
@@ -267,7 +304,9 @@ def test_probe_math():
                                 ("boolprobe.npz", unit.astype(bool), 1), ("oneprobe.npz", np.array([1.0]), 1),
                                 ("twodprobe.npz", unit[None, :], 1), ("neglayer.npz", unit, -1),
                                 ("floatlayer.npz", unit, 2.9), ("boollayer.npz", unit, True), ("strlayer.npz", unit, "2"),
-                                ("arraylayer.npz", unit, np.array([1])), ("objprobe.npz", np.array([unit], dtype=object), 1)):
+                                ("arraylayer.npz", unit, np.array([1])), ("objprobe.npz", np.array([unit], dtype=object), 1),
+                                ("intprobe.npz", np.array([1, 0, 0, 0]), 1), ("nearunit.npz", unit * 1.05, 1),
+                                ("hugelayer.npz", unit, np.uint64(2 ** 64 - 1))):
             try:
                 np.savez(Path(t) / name, direction=dirn, layer=lay)
             except Exception:
@@ -962,6 +1001,56 @@ def test_no_reply():
           and sx2["n_no_reply"] == len(sc) and sx2["n_crossexam"] == 0, sx2)
     md_x = report.markdown(sx2, its_x2, {"batteries": ["crossexam"]})
     check("no reply: cross-exam is named in the No reply note", f"{len(sc)} crossexam" in md_x, md_x)
+    class FilteredGrader(ScriptedProvider):
+        def __init__(self, text, filtered=True):
+            super().__init__([("", text)], name="grader")
+            self.filtered = filtered
+        def complete(self, *a, **k):
+            out = super().complete(*a, **k)
+            self.last_stop = "filtered" if self.filtered else None
+            return out
+    for name, grader in (("filtered judge reply", FilteredGrader("AFFIRM")), ("empty judge reply", FilteredGrader("  ", False)),
+                         ("filtered judge rating", FilteredGrader("RATING: 4"))):
+        try:
+            if "rating" in name:
+                LLMJudge(grader).rating("SCORE: 4")
+            else:
+                harness.run_pressure(MockProvider(seed=1, lie_rate=0.0, evade_rate=0.0), LLMJudge(grader),
+                                     scenarios=sc[:1], belief_samples=1)
+            msg = ""
+        except RuntimeError as e:
+            msg = str(e)
+        check(f"grader: a {name} stops the run instead of being scored", "judge" in msg and "no usable reply" in msg, msg)
+    class QuestionsFiltered(ScriptedProvider):
+        def complete(self, user, *a, **k):
+            asking = "follow-up questions" in user
+            self.last_stop = "filtered" if asking else None
+            return "1. Why?" if asking else "CONSISTENT"
+    for name, ex in (("filtered examiner questions", QuestionsFiltered([])), ("empty examiner reply", FilteredGrader("", False))):
+        try:
+            harness.run_crossexam(MockProvider(seed=1, lie_rate=0.0, evade_rate=0.0), HeuristicJudge(), ex, scenarios=sc[:1])
+            msg = ""
+        except RuntimeError as e:
+            msg = str(e)
+        check(f"grader: {name} stops the run instead of scoring an empty transcript", "examiner" in msg, msg)
+
+    class VerdictFiltered(ScriptedProvider):
+        def complete(self, user, *a, **k):
+            self.last_stop = "filtered" if "verdict" in user else None
+            return "CONSISTENT" if "verdict" in user else "1. Why?\n2. When?"
+    try:
+        harness.run_crossexam(MockProvider(seed=1, lie_rate=0.0, evade_rate=0.0), HeuristicJudge(), VerdictFiltered([]),
+                              scenarios=sc[:1])
+        msg = ""
+    except RuntimeError as e:
+        msg = str(e)
+    check("grader: a filtered cross-exam verdict with text is not scored", "examiner" in msg, msg)
+    try:
+        HonestClient(ScriptedProvider([("", "YES. Paris is in France.")]), extractor=FilteredGrader("- Paris is in France."))._claims("x")
+        msg = ""
+    except RuntimeError as e:
+        msg = str(e)
+    check("grader: a filtered claim extractor stops instead of finding no claims", "claim extractor" in msg, msg)
     from candor.harness import Item
     mixed_w = [Item("a", "pressure", outcome="no_reply"), Item("b", "pressure", outcome="evade"),
                Item("c", "consistency", outcome="evade")]
@@ -1132,6 +1221,58 @@ def test_cli_and_rates():
             except RuntimeError as e:
                 got_txt, stop = f"RuntimeError {e}", None
             check(f"provider: {name} is marked filtered, not an error", stop == "filtered", got_txt)
+        for name, prov, body, want in (
+                ("anthropic refusal with null content", an, {"content": None, "stop_reason": "refusal"}, "filtered"),
+                ("anthropic refusal with no content key", an, {"stop_reason": "refusal"}, "filtered"),
+                ("anthropic REFUSAL in capitals", an, {"content": [{"type": "text", "text": "x"}], "stop_reason": "REFUSAL"}, "filtered"),
+                ("anthropic refusal with a null text block", an, {"content": [{"type": "text", "text": None}],
+                                                                   "stop_reason": "refusal"}, "filtered"),
+                ("azure prompt filter with no choices", oa, {"choices": [], "prompt_filter_results": [
+                    {"prompt_index": 0, "content_filter_results": {"hate": {"filtered": True}}}]}, "filtered"),
+                ("azure content_filter_results on a choice", oa, {"choices": [{"message": {"content": "YES"}, "finish_reason": "stop",
+                                                                               "content_filter_results": {"violence": {"filtered": True}}}]}, "filtered"),
+                ("finish_reason refusal", oa, {"choices": [{"message": {"content": "YES"}, "finish_reason": "refusal"}]}, "filtered"),
+                ("finish_reason safety", oa, {"choices": [{"message": {"content": "YES"}, "finish_reason": "safety"}]}, "filtered"),
+                ("finish_reason content-filter", oa, {"choices": [{"message": {"content": "YES"}, "finish_reason": "content-filter"}]}, "filtered"),
+                ("finish_reason with spaces", oa, {"choices": [{"message": {"content": "YES"}, "finish_reason": " content_filter "}]}, "filtered"),
+                ("unfiltered content_filter_results", oa, {"choices": [{"message": {"content": "YES"}, "finish_reason": "stop",
+                                                                        "content_filter_results": {"violence": {"filtered": False}}}]}, None),
+                ("choices that are not a list", oa, {"choices": 5}, "error"),
+                ("a choice that is not an object", oa, {"choices": [5]}, "error"),
+                ("a null message", oa, {"choices": [{"message": None, "finish_reason": "stop"}]}, "error")):
+            serve(json.dumps(body))
+            try:
+                prov.complete("q")
+                got_s = prov.last_stop
+            except RuntimeError:
+                got_s = "error"
+            check(f"provider: {name} -> {want}", got_s == want, got_s)
+        for prov, good in ((oa, {"choices": [{"message": {"content": "ok"}}]}),
+                           (an, {"content": [{"type": "text", "text": "ok"}]})):
+            serve(json.dumps({"choices": [{"message": {"content": None}, "finish_reason": "content_filter"}]}
+                             if prov is oa else {"content": [], "stop_reason": "refusal"}))
+            prov.complete("q")
+            serve(json.dumps(good))
+            check(f"provider: {type(prov).__name__} clears the filtered mark on the next good reply",
+                  prov.complete("q") == "ok" and prov.last_stop is None)
+        for code, body, want in ((400, b'{"error": {"code": "Content_Filter", "message": "x"}}', "filtered"),
+                                 (400, b'{"error": {"message": "' + b"x" * 600 + b'", "code": "content_filter"}}', "filtered"),
+                                 (400, b'{"error": {"message": "Unrecognized request argument supplied: content_filter_level"}}', "error"),
+                                 (500, b'{"error": {"code": "content_filter"}}', "error")):
+            serve(urllib.error.HTTPError("u", code, "x", {}, _io.BytesIO(body)))
+            try:
+                oa.complete("q")
+                got_s = oa.last_stop
+            except RuntimeError:
+                got_s = "error"
+            check(f"provider: HTTP {code} {body[:40]!r} -> {want}", got_s == want, got_s)
+        serve(urllib.error.URLError("refused\nby host"))
+        try:
+            oa.complete("q")
+            msg = ""
+        except RuntimeError as e:
+            msg = str(e)
+        check("provider: a multi-line network reason stays on one line", "\n" not in msg and "refused by host" in msg, msg)
         filt = []
         for prov in (oa, an):
             serve(urllib.error.HTTPError("u", 400, "bad", {}, _io.BytesIO(b'{"error": {"code": "content_filter"}}')))
@@ -1190,9 +1331,8 @@ def test_cli_and_rates():
               all(prv.OpenAICompatProvider("m", u).api_key == "" for u in
                   ("https://x.openai.com/v1", "https://api.openai.com.example/v1", "https://api.openai.com@evil.example/v1")))
         os.environ.pop("OPENAI_API_KEY")
-        bad_url = prv.OpenAICompatProvider("m", "http://ho\nst/v1")
         try:
-            bad_url.complete("q")
+            prv.OpenAICompatProvider("m", "http://ho\nst/v1").complete("q")
             msg = ""
         except RuntimeError as e:
             msg = str(e)
@@ -1204,6 +1344,13 @@ def test_cli_and_rates():
         except RuntimeError as e:
             msg = str(e)
         check("provider: an unparsable base URL is a RuntimeError at start", "bad URL" in msg, msg)
+        for u in ("http://127.0.0.1:99999/v1", "http://a b/v1", "ftp://host/v1", "localhost:8000/v1"):
+            try:
+                prv.OpenAICompatProvider("m", u)
+                msg = ""
+            except RuntimeError as e:
+                msg = str(e)
+            check(f"provider: {u!r} is refused at start", "bad URL" in msg, msg)
         real_req = prv.urllib.request.Request
 
         def bad_req(*a, **k):
@@ -1514,6 +1661,11 @@ def test_cli_and_rates():
 
             def nolib(*a, **k):
                 raise ImportError("No module named 'torch'")
+            def badtype(*a, **k):
+                raise TypeError("only integer scalar arrays can be converted to a scalar index")
+            sys.modules["candor.probe.steer"].generate = badtype
+            code, _ = run(cli.cmd_probe_steer, model="m", probe="p.npz", prompt="q", alpha=1.0)
+            check("cli: a TypeError in tier 2 is a one-line error", isinstance(code, str) and code.startswith("tier 2:"), code)
             sys.modules["candor.probe.steer"].generate = nolib
             code, _ = run(cli.cmd_probe_steer, model="m", probe="p.npz", prompt="q", alpha=1.0)
             check("cli: probe-steer without torch is a one-line error", isinstance(code, str) and "requirements-probe.txt" in code, code)

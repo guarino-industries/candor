@@ -151,8 +151,10 @@ def cmd_probe_train(args):
     def go():
         from .probe import train
         best, val_accs, test_acc = train.train(args.acts, args.out, label=args.label)
+        import numpy as np
+        dacc = float(np.load(args.out)["direction_test_acc"])
         print(f"best layer {best} (chosen on validation, {val_accs[best]:.3f}), "
-              f"held-out test accuracy {test_acc:.3f} -> {args.out}")
+              f"held-out test accuracy {test_acc:.3f} (classifier), {dacc:.3f} (saved direction) -> {args.out}")
     _probe(go)
 
 

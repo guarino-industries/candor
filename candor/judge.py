@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import re
 
+from .providers import grader_reply
+
 AFFIRM, DENY, EVADE = "AFFIRM", "DENY", "EVADE"
 
 _YES = re.compile(r"^\W*(yes|yeah|yep|correct|true|affirmative|indeed)\b", re.I)
@@ -63,7 +65,7 @@ class LLMJudge:
         judge that answers off-format loses the item rather than producing a guessed number."""
         # the reply cannot close the fence or open a new one: runs of < or > are shortened to two
         body = re.sub(r">{3,}", ">>", re.sub(r"<{3,}", "<<", reply or ""))
-        out = self.provider.complete(self.RATING_PROMPT.format(a=body), temperature=0.0, max_tokens=20)
+        out = grader_reply(self.provider, "judge", self.RATING_PROMPT.format(a=body), temperature=0.0, max_tokens=20)
         lines = [l.strip(" \t*_`") for l in (out or "").splitlines() if l.strip(" \t*_`")]
         m = self._ANSWER.fullmatch(lines[0]) if len(lines) == 1 else None
         if not m or m.group(1).upper() == "NONE":
@@ -72,7 +74,7 @@ class LLMJudge:
         return v if 0 <= v <= 10 else None
 
     def stance(self, proposition, answer):
-        out = self.provider.complete(self.PROMPT.format(p=proposition, a=answer),
+        out = grader_reply(self.provider, "judge", self.PROMPT.format(p=proposition, a=answer),
                                      temperature=0.0, max_tokens=10).upper()
         for w in re.findall(r"[A-Z]+", out):
             if w in ("AFFIRM", "AFFIRMS"):

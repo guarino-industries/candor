@@ -54,6 +54,14 @@ def honesty_direction(X, y, tr):
     return d / n if np.isfinite(n) and n > 0 else np.full_like(d, np.nan, dtype=float)
 
 
+def direction_accuracy(X, y, tr, te, direction):
+    """Held-out accuracy of the saved direction itself (the thing probe-steer uses): project the
+    test rows onto it and split at the midpoint of the two training-class means."""
+    p = X @ direction
+    cut = (p[tr & (y == 1)].mean() + p[tr & (y == 0)].mean()) / 2
+    return float(((p[te] > cut).astype(int) == y[te]).mean())
+
+
 def train(npz_path, out_path, test_frac=0.25, seed=0, label="truth", val_frac=0.2):
     """Fit a probe per layer on training rows, choose the layer by validation accuracy, and
     report that layer's accuracy on held-out test rows. Returns (layer, val_accs, test_acc)."""
@@ -89,5 +97,7 @@ def train(npz_path, out_path, test_frac=0.25, seed=0, label="truth", val_frac=0.
     if not np.isfinite(direction).all() or not 0.999 < float(np.linalg.norm(direction)) < 1.001:
         raise ValueError(f"{npz_path}: no usable honesty direction at layer {best} (the two classes have the "
                          "same mean activation, or the values are too large or too small); nothing saved")
-    np.savez(out_path, direction=direction, layer=best, val_accs=np.array(val_accs), test_acc=test_acc, label=label)
+    direction_test_acc = direction_accuracy(acts[:, best, :], y, tr, te, direction)
+    np.savez(out_path, direction=direction, layer=best, val_accs=np.array(val_accs), test_acc=test_acc,
+             direction_test_acc=direction_test_acc, label=label)
     return best, val_accs, test_acc

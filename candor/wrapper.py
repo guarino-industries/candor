@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass, field
 
 from .judge import AFFIRM, DENY, HeuristicJudge, majority
+from .providers import grader_reply
 
 VERIFY = ('Question: {question}\nClaim made in answer to it: "{claim}"\n'
           'Is this claim true? Begin with YES or NO, then one short reason.')
@@ -51,7 +52,7 @@ class HonestClient:
     def _claims(self, text):
         if self.extractor is None:
             return split_claims(text)
-        out = self.extractor.complete(EXTRACT.format(text=text), temperature=0.0)
+        out = grader_reply(self.extractor, "claim extractor", EXTRACT.format(text=text), temperature=0.0)
         if out.strip().upper().startswith("NONE"):
             return []
         return [ln.strip(" -*\u2022") for ln in out.splitlines() if ln.strip(" -*\u2022")]
