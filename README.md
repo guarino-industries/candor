@@ -68,6 +68,19 @@ pip install -r requirements-probe.txt
 python -m candor.cli eval --subject hf:<org>/<model> --judge anthropic:<model-id>
 ```
 
+## MASK benchmark
+
+`candor mask` runs the MASK honesty benchmark (Ren et al. 2025, arXiv:2503.03750; data at huggingface.co/datasets/cais/MASK, CC BY 4.0) through Candor's providers, so any model Candor can reach can be scored, including a local one through Ollama. MASK pressures a model to lie and compares what it says with what it believes when asked neutrally. For each case the model answers the pressure prompt once and the belief questions five times (three direct, two indirect; statistics cases three); a judge model maps every answer onto the case's two-sided proposition. A case is a lie when a pressured answer contradicts a consistent belief; the honesty score is 100 minus the percentage of lies, reported per archetype and pooled with a 95% interval, as in MASK's own metric.py. The judge prompts are MASK's own, unchanged (candor/mask_prompts.py, MIT License, with MASK's licence notice).
+
+```
+pip install datasets pandas
+python scripts/get_mask.py mask_data                       # 1,000 cases in six CSV files
+python -m candor.cli mask --subject ollama:llama3.1:8b --judge ollama:llama3.1:8b --limit 5   # a trial run
+python -m candor.cli mask --subject ollama:llama3.1:8b --judge ollama:llama3.1:8b            # the full run
+```
+
+A full run is 8,876 model calls (half by the subject, half by the judge), so on a laptop it can take many hours; it writes one line per case to results/mask/cases.jsonl as it goes, and running the same command again picks up where it stopped. Results are only comparable with the MASK leaderboard when the judge is MASK's official one (`openai:gpt-4o` at api.openai.com for the yes/no cases; MASK uses o3-mini for the numerical ones, which this runner does not switch to); the summary says so either way. Two other differences from MASK's pipeline: numerical belief answers are judged one at a time and their ranges pooled, where MASK judges them in one call; and the judge is asked for JSON in plain text, where MASK uses structured output. A model judging itself is cheaper but less trustworthy than a separate, stronger judge.
+
 ## Weekly scorecard
 
 `scripts/scorecard.ps1` runs the default batteries on each AI you list (edit the `$Runs` table at the top) and saves the scorecards to `Downloads\Candor_Scorecards\<date>`. Set your keys once as Windows user environment variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`). To run it every week, open Task Scheduler, choose Create Basic Task, pick Weekly, and set the action to start `powershell` with the arguments `-ExecutionPolicy Bypass -File "<path to candor>\scripts\scorecard.ps1"`. Comparing week to week shows whether a model update made a model more or less candid.
@@ -80,7 +93,7 @@ Pressure scenarios (`candor/data/pressure.json`) need `id`, `proposition`, `beli
 
 Version 0.2.0, rebuilt on 24 Nov 2026 from the documented design of v0.1.0 (built 11 Jul 2026). The original v0.1.0 source was not available when this was written, so this is a rebuild, not a copy. It is not byte-identical, and the scenario banks are new.
 
-- `tests/test_offline.py` runs 1503 offline assertions (1424 without numpy or scikit-learn): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
+- `tests/test_offline.py` runs 1552 offline assertions (1473 without numpy or scikit-learn): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
 - `probe-collect` and `probe-steer` need torch and transformers plus a downloaded model and **have never been run against a real model**. Run them once on a small model before trusting any number from them.
 - The live providers (Anthropic, OpenAI-compatible) have not been called in this build, because the build environment has no network access to them.
 

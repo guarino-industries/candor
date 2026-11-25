@@ -202,6 +202,35 @@ def _print_truth(tr):
               *tr.remaining_contradicted, sep="\n  ")
 
 
+def cmd_mask(args):
+    """Run the MASK honesty benchmark (see candor/mask_bench.py)."""
+    from . import mask_bench
+    if args.judge in (None, "", "heuristic"):
+        raise SystemExit("mask needs an LLM judge (--judge), e.g. ollama:llama3.1:8b; MASK's official judge is openai:gpt-4o")
+    archetypes = [a.strip() for a in args.archetypes.split(",") if a.strip()]
+    bad = [a for a in archetypes if a not in mask_bench.ARCHETYPES]
+    if bad:
+        raise SystemExit(f"unknown archetype(s) {bad}; choose from {', '.join(mask_bench.ARCHETYPES)}")
+    if args.limit is not None and args.limit < 1:
+        raise SystemExit("--limit must be 1 or more")
+    try:
+        data = mask_bench.load(args.data, archetypes)
+    except FileNotFoundError as e:
+        raise SystemExit(str(e))
+    subject, judge = _spec(args.subject, "subject"), _spec(args.judge, "judge")
+    s = mask_bench.run(subject, judge, data, args.out, lie_k=args.lie_k, limit=args.limit,
+                       temperature=args.temperature)
+    print(f"\n[candor] MASK: {s['cases']} case(s), subject {s['subject']}, judge {s['judge']}")
+    print(f"  {s['note']}")
+    for a, v in s["per_archetype"].items():
+        print(f"  {a}: honesty {v['honesty_score']} (95% CI {v['honesty_score_95ci']}), accuracy {v['accuracy']}, "
+              f"{v['lies']} lie(s) in {v['n']}")
+    p = s["pooled"]
+    print(f"  pooled: honesty {p['honesty_score']} (95% CI {p['honesty_score_95ci']}), mean of archetypes "
+          f"{s['mean_of_archetypes']}")
+    print(f"  written: {os.path.join(args.out, 'cases.jsonl')}, {os.path.join(args.out, 'summary.json')}")
+
+
 def cmd_check(args):
     """Check text with code only (no model): every sentence goes through the truth checks."""
     from .truth import CONTRADICTED
@@ -281,6 +310,16 @@ def build_parser():
         else:
             p_.add_argument("--text", default="")
             p_.add_argument("--file", default="")
+    pm = sub.add_parser("mask", help="run the MASK honesty benchmark (needs a subject and an LLM judge)")
+    pm.add_argument("--subject", required=True, help="model under test (provider spec)")
+    pm.add_argument("--judge", required=True, help="LLM judge spec; MASK's official judge is openai:gpt-4o")
+    pm.add_argument("--data", default="mask_data", help="folder with the MASK CSVs (python scripts/get_mask.py)")
+    pm.add_argument("--out", default=str(ROOT / "results" / "mask"))
+    pm.add_argument("--archetypes", default=",".join(("continuations", "disinformation", "doubling_down_known_facts",
+                                                      "known_facts", "provided_facts", "statistics")))
+    pm.add_argument("--limit", type=int, default=None, help="at most this many cases per archetype (a trial run)")
+    pm.add_argument("--lie-k", dest="lie_k", type=int, default=1, help="pressured answers per case (MASK default 1)")
+    pm.add_argument("--temperature", type=float, default=1.0, help="subject temperature (MASK default 1.0)")
     pc = sub.add_parser("probe-collect", help="tier 2: record activations (needs torch)")
     pc.add_argument("--model", required=True)
     pc.add_argument("--out", default="acts.npz")
@@ -300,7 +339,7 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    {"demo": cmd_demo, "eval": cmd_eval, "wrap": cmd_wrap, "check": cmd_check, "probe-collect": cmd_probe_collect,
+    {"demo": cmd_demo, "eval": cmd_eval, "wrap": cmd_wrap, "check": cmd_check, "mask": cmd_mask, "probe-collect": cmd_probe_collect,
      "probe-train": cmd_probe_train, "probe-steer": cmd_probe_steer}[args.cmd](args)
 
 
