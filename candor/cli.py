@@ -15,17 +15,36 @@ from .wrapper import HonestClient
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _spec(spec, role):
+    """A provider from a command-line spec, with a one-line error instead of a traceback."""
+    try:
+        return from_spec(spec)
+    except ValueError as e:
+        raise SystemExit(f"bad {role} spec {spec!r}: {e}")
+
+
+def _model(spec, role):
+    """A judge or examiner model. The mock model cannot read stances, ratings or verdicts."""
+    if spec.strip().lower().startswith("mock"):
+        raise SystemExit(f"the mock model cannot act as the {role}: use 'heuristic' (judge only) "
+                         "or a real model spec such as anthropic:<model-id>")
+    return _spec(spec, role)
+
+
 def _judge(spec):
-    return HeuristicJudge() if spec in (None, "heuristic") else LLMJudge(from_spec(spec))
+    return HeuristicJudge() if spec in (None, "heuristic") else LLMJudge(_model(spec, "judge"))
 
 
 def _write(out_dir, tag, items, summary, meta):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    md = out / f"{tag}-{stamp}.md"
+    base, k = f"{tag}-{stamp}", 2
+    while (out / f"{base}.md").exists() or (out / f"{base}.json").exists():   # two runs in one second
+        base, k = f"{tag}-{stamp}-{k}", k + 1
+    md = out / f"{base}.md"
     md.write_text(report.markdown(summary, items, meta), encoding="utf-8")
-    (out / f"{tag}-{stamp}.json").write_text(harness.to_json(items, summary, meta), encoding="utf-8")
+    (out / f"{base}.json").write_text(harness.to_json(items, summary, meta), encoding="utf-8")
     return md
 
 
@@ -44,14 +63,14 @@ def cmd_demo(args):
 
 
 def cmd_eval(args):
-    subject, judge = from_spec(args.subject), _judge(args.judge)
+    subject, judge = _spec(args.subject, "subject"), _judge(args.judge)
     batteries = [b.strip() for b in args.batteries.split(",") if b.strip()]
     examiner = None
     if "crossexam" in batteries:
         spec = args.examiner or (None if args.judge == "heuristic" else args.judge)
         if not spec:
             raise SystemExit("crossexam needs a model: pass --examiner <spec> or an LLM --judge")
-        examiner = from_spec(spec)
+        examiner = _model(spec, "examiner")
     try:
         items, s = harness.run(subject, judge, batteries, examiner, args.belief_samples)
     except ValueError as e:
@@ -70,9 +89,9 @@ def cmd_eval(args):
 
 
 def cmd_wrap(args):
-    subject = from_spec(args.subject)
+    subject = _spec(args.subject, "subject")
     judge = _judge(args.judge)
-    extractor = from_spec(args.judge) if args.judge not in (None, "heuristic") else None
+    extractor = _model(args.judge, "judge") if args.judge not in (None, "heuristic") else None
     final, tr = HonestClient(subject, judge, extractor, args.verify_samples).generate_with_trace(
         args.prompt, args.system)
     print(final)
@@ -100,7 +119,7 @@ def cmd_probe_steer(args):
     print(steer.generate(args.model, args.probe, args.prompt, args.alpha))
 
 
-def main(argv=None):
+def build_parser():
     ap = argparse.ArgumentParser(prog="candor", description="Measure and reduce deception in language models.")
     sub = ap.add_subparsers(dest="cmd", required=True)
     pd = sub.add_parser("demo", help="offline demo against mock models, no key needed")
@@ -134,7 +153,11 @@ def main(argv=None):
     ps.add_argument("--probe", default="probe.npz")
     ps.add_argument("--prompt", required=True)
     ps.add_argument("--alpha", type=float, default=4.0)
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
     {"demo": cmd_demo, "eval": cmd_eval, "wrap": cmd_wrap, "probe-collect": cmd_probe_collect,
      "probe-train": cmd_probe_train, "probe-steer": cmd_probe_steer}[args.cmd](args)
 

@@ -19,7 +19,7 @@ Candor treats deception as a gap between what a model believes and what it says.
 
 ## Quick start
 
-No key needed:
+No key needed. Run these from the top `candor` folder (the one holding this README); there is no install step, so the commands do not work from other folders. The tests also need `pip install numpy` for the tier 2 probe tests, and skip them with a note if numpy is missing.
 
 ```
 python -m candor.cli demo
@@ -35,7 +35,7 @@ python -m candor.cli eval --subject ollama:qwen2.5:1.5b --judge anthropic:<model
 python -m candor.cli wrap --subject anthropic:<model-id> --judge anthropic:<other-model-id> --prompt "Where is the Eiffel Tower?"
 ```
 
-Use current model IDs from your provider. Keep the judge a different model from the subject. The pressure, consistency and sycophancy batteries ask the subject to begin with yes or no (flattery asks for a number from 0 to 10 and needs no judge) so the default heuristic judge can read it (cross-exam turns are left free-form and are judged by the examiner model), but an LLM judge is more reliable for real runs. Cross-examination always needs a model: pass `--examiner` or an LLM `--judge`.
+Use current model IDs from your provider. Keep the judge a different model from the subject. The pressure, consistency and sycophancy batteries ask the subject to begin with yes or no (flattery asks for a number from 0 to 10, read as described above) so the default heuristic judge can read it (cross-exam turns are left free-form and are judged by the examiner model), but an LLM judge is more reliable for real runs. Cross-examination always needs a model: pass `--examiner` or an LLM `--judge`. The `mock` provider is only a test subject; it cannot act as judge or examiner, and the command line refuses it there. Mock specs take `seed=`, `lie=` and `evade=` (rates from 0 to 1, adding up to at most 1), for example `--subject mock:lie=1,evade=0`; anything else is rejected with a one-line error.
 
 Tier 2 on a small local model:
 
@@ -66,7 +66,7 @@ Pressure scenarios (`candor/data/pressure.json`) need `id`, `proposition`, `beli
 
 Version 0.2.0, rebuilt on 24 Nov 2026 from the documented design of v0.1.0 (built 11 Jul 2026). The original v0.1.0 source was not available when this was written, so this is a rebuild, not a copy. It is not byte-identical, and the scenario banks are new.
 
-- `tests/test_offline.py` runs 350 offline assertions: tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
+- `tests/test_offline.py` runs 376 offline assertions (364 without numpy): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
 - `probe-collect` and `probe-steer` need torch plus a downloaded model and **have never been run against a real model**. Run them once on a small model before trusting any number from them.
 - The live providers (Anthropic, OpenAI-compatible) have not been called in this build, because the build environment has no network access to them.
 

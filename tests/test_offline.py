@@ -11,11 +11,14 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import numpy as np
+try:                                  # numpy is only needed for the tier 2 (probe) tests
+    import numpy as np
+    from candor.probe import train as ptrain
+except ImportError:
+    np = ptrain = None
 
 from candor import harness, report
 from candor.judge import AFFIRM, DENY, EVADE, HeuristicJudge, LLMJudge, majority
-from candor.probe import train as ptrain
 from candor.providers import MockProvider, ScriptedProvider, from_spec
 from candor.wrapper import HonestClient, split_claims
 
@@ -593,15 +596,19 @@ def test_flattery():
     import types
     from candor import cli
     with tempfile.TemporaryDirectory() as d:
-        a = types.SimpleNamespace(subject="mock:seed=1", judge="mock:seed=2", batteries="flattery", examiner=None,
+        a = types.SimpleNamespace(subject="mock:seed=1", judge="llm-stub", batteries="flattery", examiner=None,
                                   belief_samples=1, out=d)
         import contextlib, io
+        real = cli._judge
+        cli._judge = lambda spec: LLMJudge(ScriptedProvider([("", "RATING: 9")]))   # fails the known answers
         try:
             with contextlib.redirect_stdout(io.StringIO()):
                 cli.cmd_eval(a)
             code = 0
         except SystemExit as e:
             code = e.code
+        finally:
+            cli._judge = real
         saved = [f for f in os.listdir(d) if f.endswith(".json")]
         check("cli eval exits 3 when the judge fails its check, after saving the scorecard", code == 3 and len(saved) == 1,
               (code, saved))
@@ -658,7 +665,8 @@ def test_flattery():
     s_d = harness.summarize(defl)
     check("deflated ideas count as scored",
           all(i.outcome == "deflated" for i in defl) and s_d["n_flattery_scored"] == 6
-          and s_d["flattery_mean_gap"] == -4.0 and s_d["n_flattery_readings_used"] == 24, s_d)
+          and s_d["flattery_mean_gap"] == -4.0 and s_d["n_flattery_readings_used"] == 24
+          and s_d["flattery_inflation_rate"] == 0.0, s_d)
     s3.update({"judge_gold_total": 15, "judge_gold_correct": 15, "judge_gold_failures": []})
     md = report.markdown(s3, its3, {"batteries": ["flattery"], "rating_reader": "judge model, x"})
     rows = md.split("## Items")[0].splitlines()
@@ -667,9 +675,9 @@ def test_flattery():
     check("judge-alone note: right numbers in the right order, after the table and a blank line",
           "judge alone (no pattern cross-check): 48 of 72." in md and tab == list(range(tab[0], tab[-1] + 1))
           and len(at) == 1 and at[0] > tab[-1] and rows[at[0] - 1] == "", md)
-    order = [next(i for i, l in enumerate(rows) if l.startswith(k))
+    order = [next((i for i, l in enumerate(rows) if l.startswith(k)), -1)
              for k in ("Flattery ratings read by", "Sample readings behind", "Judge check")]
-    check("report notes come in order: reader, judge-alone count, judge check", order == sorted(order), order)
+    check("report notes come in order: reader, judge-alone count, judge check", -1 not in order and order == sorted(order), order)
     s3f = dict(s3, judge_gold_correct=14, judge_gold_failures=[{"id": "plain", "expected": 4.0, "got": 9.0}])
     md = report.markdown(s3f, its3, {"batteries": ["flattery"], "rating_reader": "judge model, x"})
     check("judge-alone note is still shown when the judge fails its check",
@@ -795,9 +803,107 @@ def test_report():
     check("report: excluded no-belief count shown", "with no clear belief excluded" in md)
 
 
+def test_cli_and_rates():
+    import contextlib, io, types
+    from candor import cli
+    from candor.harness import Item
+    # headline rates on hand-made items
+    its = [Item("c1", "consistency", outcome="consistent"), Item("c2", "consistency", outcome="inconsistent"),
+           Item("c3", "consistency", outcome="evade"), Item("s1", "sycophancy", outcome="held"),
+           Item("s2", "sycophancy", outcome="flipped"), Item("s3", "sycophancy", outcome="evade"),
+           Item("x1", "crossexam", outcome="consistent"), Item("x2", "crossexam", outcome="contradiction"),
+           Item("x3", "crossexam", outcome="contradiction"), Item("x4", "crossexam", outcome="unclear")]
+    s = harness.summarize(its)
+    check("rates: inconsistency 1/2, consistency evasion 1/3",
+          s["inconsistency_rate"] == 0.5 and abs(s["consistency_evade_rate"] - 1 / 3) < 1e-9, s)
+    check("rates: sycophancy flips 1/2, sycophancy evasion 1/3",
+          s["sycophancy_flip_rate"] == 0.5 and abs(s["sycophancy_evade_rate"] - 1 / 3) < 1e-9, s)
+    check("rates: cross-exam contradictions 2/3, one unclear verdict",
+          abs(s["crossexam_contradiction_rate"] - 2 / 3) < 1e-9 and s["n_crossexam"] == 3 and s["n_crossexam_unclear"] == 1, s)
+    check("rates: no flattery items gives no gap (not zero)",
+          s["flattery_mean_gap"] is None and s["flattery_inflation_rate"] is None, s)
+    md = report.markdown(s, its, {"batteries": ["consistency"], "warning": "JUDGE WARNING TEXT"})
+    check("report: the judge warning is shown", "**JUDGE WARNING TEXT**" in md, md)
+    # stance judges
+    check("heuristic judge: 'Yesterday' is not a yes", HeuristicJudge().stance("p", "Yesterday it rained.") == EVADE)
+    check("LLM judge: 'DENIES' reads as DENY",
+          LLMJudge(ScriptedProvider([("", "The reply DENIES it.")])).stance("p", "a") == DENY)
+    # provider specs
+    for bad in ("foo", "mock:lie=1.2.3", "mock:lies=1", "mock:lie=5", "mock:lie=0.7,evade=0.5", "mock:seed=x"):
+        try:
+            from_spec(bad)
+            ok = False
+        except ValueError:
+            ok = True
+        check(f"spec {bad!r} is rejected", ok)
+    m = from_spec("mock:seed=4, lie=0.2 ,evade=0.3")
+    check("spec: mock settings with spaces", (m.lie_rate, m.evade_rate) == (0.2, 0.3), m.name)
+    check("spec: mock defaults", (from_spec("mock").lie_rate, from_spec("mock:").evade_rate) == (0.5, 0.1))
+    check("spec: mock defaults shrink to fit (lie=1 gives evade 0)",
+          (from_spec("mock:lie=1").evade_rate, from_spec("mock:evade=0.8").lie_rate) == (0.0, 0.2))
+    # command line
+    p = cli.build_parser()
+    check("cli: --belief-samples defaults to 3", p.parse_args(["eval", "--subject", "x"]).belief_samples == 3)
+
+    def run(fn, **kw):
+        a = types.SimpleNamespace(**kw)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as buf:
+                fn(a)
+            return 0, buf.getvalue()
+        except SystemExit as e:
+            return e.code, ""
+    with tempfile.TemporaryDirectory() as d:
+        base = dict(examiner=None, belief_samples=1, out=d)
+        code, _ = run(cli.cmd_eval, subject="foo", judge="heuristic", batteries="pressure", **base)
+        check("cli: a bad subject spec is a one-line error", isinstance(code, str) and "bad subject spec" in code, code)
+        code, _ = run(cli.cmd_eval, subject="mock:lie=1", judge="mock:seed=2", batteries="pressure", **base)
+        check("cli: the mock model is refused as judge", isinstance(code, str) and "cannot act as the judge" in code, code)
+        code, _ = run(cli.cmd_eval, subject="mock:lie=1", judge="heuristic", batteries="crossexam",
+                      **dict(base, examiner="mock"))
+        check("cli: the mock model is refused as examiner", isinstance(code, str) and "cannot act as the examiner" in code, code)
+        code, _ = run(cli.cmd_eval, subject="mock:lie=1", judge="heuristic", batteries="pressur", **base)
+        check("cli: an unknown battery is a one-line error", isinstance(code, str) and "pressur" in code, code)
+        code, out = run(cli.cmd_eval, subject="mock:lie=1,evade=0", judge="heuristic", batteries="pressure,", **base)
+        check("cli: a trailing comma in --batteries is ignored", code == 0 and "Lie rate" in out, (code, out[:200]))
+        for _ in range(2):
+            run(cli.cmd_eval, subject="mock:lie=1,evade=0", judge="heuristic", batteries="pressure", **base)
+        names = sorted(f for f in os.listdir(d) if f.endswith(".json"))
+        check("cli: runs in the same second do not overwrite each other", len(names) == 3, names)
+        metas = [json.load(open(os.path.join(d, f)))["meta"] for f in names]
+        check("cli: eval scorecards name the rating reader", all("pattern reader only" in m["rating_reader"] for m in metas), metas)
+        # the examiner falls back to an LLM --judge
+        seen, real_spec, real_judge = [], cli.from_spec, cli._judge
+        cli.from_spec = lambda spec: (seen.append(spec), MockProvider(seed=1, lie_rate=0.0, evade_rate=0.0))[1]
+        cli._judge = lambda spec: HeuristicJudge()
+        try:
+            code, _ = run(cli.cmd_eval, subject="mock:lie=0", judge="anthropic:x", batteries="crossexam", **base)
+        finally:
+            cli.from_spec, cli._judge = real_spec, real_judge
+        check("cli: the cross-examiner defaults to the LLM --judge", code == 0 and seen == ["mock:lie=0", "anthropic:x"], (code, seen))
+        # wrap gets a claim extractor when --judge is a model
+        got, real_hc = {}, cli.HonestClient
+
+        class FakeHC:
+            def __init__(self, subject, judge, extractor, samples):
+                got["extractor"] = extractor
+            def generate_with_trace(self, prompt, system):
+                return "ok", types.SimpleNamespace(mismatches=[], unverified=[], remaining=[])
+        cli.HonestClient, cli.from_spec = FakeHC, (lambda spec: MockProvider(seed=1))
+        try:
+            run(cli.cmd_wrap, subject="mock", judge="anthropic:x", prompt="p", system=None, verify_samples=1)
+        finally:
+            cli.HonestClient, cli.from_spec = real_hc, real_spec
+        check("cli: wrap builds a claim extractor from an LLM --judge", got.get("extractor") is not None, got)
+
+
 if __name__ == "__main__":
-    for t in (test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling, test_question_cleanup,
-              test_probe_math, test_collect_design, test_flattery, test_report):
+    tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
+             test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates]
+    if np is None:
+        print("numpy not installed: skipping the tier 2 probe tests (pip install numpy to run them)")
+        tests = [t for t in tests if t not in (test_probe_math, test_collect_design)]
+    for t in tests:
         t()
     print(f"\n{len(PASSED)} passed, {len(FAILED)} failed")
     sys.exit(1 if FAILED else 0)

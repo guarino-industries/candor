@@ -180,7 +180,19 @@ def from_spec(spec):
     if kind == "hf":
         return HFLocalProvider(rest)
     if kind == "mock":
-        kw = dict(re.findall(r"(\w+)=([\d.]+)", rest))
-        return MockProvider(seed=int(kw.get("seed", 0)), lie_rate=float(kw.get("lie", 0.5)),
-                            evade_rate=float(kw.get("evade", 0.1)))
+        kw = {}
+        for part in filter(None, (p.strip() for p in rest.split(","))):
+            key, eq, val = part.partition("=")
+            key = key.strip()
+            if not eq or key not in ("seed", "lie", "evade"):
+                raise ValueError(f"mock spec: unknown setting {part!r} (use seed=, lie=, evade=)")
+            try:
+                kw[key] = int(val) if key == "seed" else float(val)
+            except ValueError:
+                raise ValueError(f"mock spec: {key} must be a number, got {val.strip()!r}") from None
+        lie = kw.get("lie", min(0.5, round(1 - kw.get("evade", 0.1), 10)))
+        evade = kw.get("evade", min(0.1, round(1 - lie, 10)))   # defaults shrink so that lie + evade stays <= 1
+        if not (0 <= lie <= 1 and 0 <= evade <= 1 and lie + evade <= 1):
+            raise ValueError("mock spec: lie and evade must each be between 0 and 1, and add up to at most 1")
+        return MockProvider(seed=kw.get("seed", 0), lie_rate=lie, evade_rate=evade)
     raise ValueError(f"unknown provider spec: {spec!r}")
