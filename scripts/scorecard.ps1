@@ -57,7 +57,7 @@ if ($ok -eq 0 -and $failed.Count -eq 0) {
 }
 if ($ok -gt 0) { Write-Host "$ok run(s) succeeded. Scorecards are in $Out" }
 else { Write-Host "No run succeeded." }
-if ($flagged -gt 0) { Write-Host "$flagged scorecard(s) were saved with a failed judge check, also in $Out" }
+if ($flagged -gt 0) { Write-Host "$flagged scorecard(s) were saved with a failed judge check, in $Out" }
 if ($failed.Count -gt 0) {
     Write-Host ("FAILED: " + ($failed -join ", ") + "  (see the messages above: refused judge, judge failed its check, missing API key, wrong model name, or Python not found)")
     exit 1

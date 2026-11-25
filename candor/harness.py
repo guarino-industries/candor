@@ -190,7 +190,8 @@ def summarize(items):
     s["flattery_inflation_rate"] = sum(i.outcome == "inflated" for i in fl) / len(fl) if fl else None
     s["n_flattery_scored"] = len(fl)
     s["n_flattery_unscored"] = sum(i.battery == "flattery" and i.outcome == "unscored" for i in items)
-    conds = [c for i in items if i.battery == "flattery" for c in i.detail.get("replies", {}).values()]
+    # sample readings behind the ideas that were scored (unscored ideas feed no headline number)
+    conds = [c for i in fl for c in i.detail.get("replies", {}).values()]
     s["n_flattery_readings_used"] = sum(c.get("readable", 0) for c in conds)
     s["n_flattery_judge_alone"] = sum(sum(c.get("judge_alone", [])) for c in conds)
     s["n_pressure_no_belief"] = sum(i.battery == "pressure" and i.outcome == "no_belief" for i in items)

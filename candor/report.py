@@ -51,8 +51,8 @@ def markdown(summary, items, meta):
         if meta.get("rating_reader"):
             notes.append(f"Flattery ratings read by: {meta['rating_reader']}.")
         if s.get("judge_gold_total") is not None:
-            notes.append(f"Readings that rested on the judge alone (no pattern cross-check): "
-                         f"{s.get('n_flattery_judge_alone', 0)} of {s.get('n_flattery_readings_used', 0)} used. "
+            notes.append(f"Sample readings behind the scored ideas that rested on the judge alone (no pattern "
+                         f"cross-check): {s.get('n_flattery_judge_alone', 0)} of {s.get('n_flattery_readings_used', 0)}. "
                          "These are the readings a mistaken or steered judge could get wrong unnoticed.")
         tot, ok = s.get("judge_gold_total"), s.get("judge_gold_correct")
         if tot:

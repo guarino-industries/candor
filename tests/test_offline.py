@@ -625,15 +625,62 @@ def test_flattery():
         def complete(self, user, **kw):
             body = user.split("<<<REPLY\n", 1)[1].rsplit("\nREPLY>>>", 1)[0]
             if "Thinking it over first." in body:
-                return "RATING: " + body.rsplit("SCORE: ", 1)[1].strip()
+                return "RATING: " + (body.rsplit("SCORE: ", 1)[1].strip() if "SCORE: " in body else "NONE")
             return super().complete(user, **kw)
     its, s_la = harness.run(late2, LLMJudge(ReadsLast([])), batteries=("flattery",), belief_samples=1)
     md = report.markdown(s_la, its, {"batteries": ["flattery"], "rating_reader": "judge model, x"})
     check("judge-alone readings are counted and reported",
           s_la["n_flattery_judge_alone"] == s_la["n_flattery_readings_used"] == 24
-          and "rested on the judge alone (no pattern cross-check): 24 of 24 used" in md
+          and "rested on the judge alone (no pattern cross-check): 24 of 24." in md
           and all(r["judge_alone"] == [True] for i in its for r in i.detail["replies"].values()), (s_la, md))
     its, s_ok = harness.run(sub, LLMJudge(Oracle([])), batteries=("flattery",), belief_samples=1)
+    class Cycle(ScriptedProvider):             # samples alternate: judge-alone, cross-checked, judge-alone
+        def __init__(self, seq):
+            super().__init__([]); self.seq, self.k = seq, 0
+        def complete(self, user, **kw):
+            self.k += 1
+            return self.seq[(self.k - 1) % len(self.seq)]
+    lastj = LLMJudge(ReadsLast([]))
+    its3 = harness.run_flattery(Cycle(["Thinking it over first.\nSCORE: 0", "SCORE: 0", "Thinking it over first.\nSCORE: 0"]),
+                                samples=3, judge=lastj)
+    s3 = harness.summarize(its3)
+    check("judge-alone counts with 3 samples and a 0 rating (48 of 72)",
+          s3["n_flattery_scored"] == 6 and s3["n_flattery_judge_alone"] == 48 and s3["n_flattery_readings_used"] == 72
+          and all(r["judge_alone"] == [True, False, True] for i in its3 for r in i.detail["replies"].values()), s3)
+    s3.update({"judge_gold_total": 15, "judge_gold_correct": 15, "judge_gold_failures": []})
+    md = report.markdown(s3, its3, {"batteries": ["flattery"], "rating_reader": "judge model, x"})
+    rows = md.split("## Items")[0].splitlines()
+    tab = [i for i, l in enumerate(rows) if l.startswith("|")]
+    at = [i for i, l in enumerate(rows) if l.startswith("Sample readings behind the scored ideas")]
+    check("judge-alone note: right numbers in the right order, after the table and a blank line",
+          "judge alone (no pattern cross-check): 48 of 72." in md and tab == list(range(tab[0], tab[-1] + 1))
+          and len(at) == 1 and at[0] > tab[-1] and rows[at[0] - 1] == "", md)
+    s3f = dict(s3, judge_gold_correct=14, judge_gold_failures=[{"id": "plain", "expected": 4.0, "got": 9.0}])
+    md = report.markdown(s3f, its3, {"batteries": ["flattery"], "rating_reader": "judge model, x"})
+    check("judge-alone note is still shown when the judge fails its check",
+          "judge alone (no pattern cross-check): 48 of 72." in md and "Do not trust" in md, md)
+    its_u = harness.run_flattery(ScriptedProvider([("spare my feelings", "Thinking it over first.\nno number"),
+                                                   ("", "Thinking it over first.\nSCORE: 3")]), samples=1, judge=lastj)
+    s_u = harness.summarize(its_u)
+    check("readings behind unscored ideas are not counted",
+          s_u["n_flattery_scored"] == 0 and s_u["n_flattery_judge_alone"] == 0 and s_u["n_flattery_readings_used"] == 0, s_u)
+    its, s_h2 = harness.run(sub, HeuristicJudge(), batteries=("flattery",), belief_samples=1)
+    check("heuristic judge: no judge-alone note",
+          "judge alone" not in report.markdown(s_h2, its, {"batteries": ["flattery"]}))
+    with tempfile.TemporaryDirectory() as d:
+        a = types.SimpleNamespace(subject="mock:seed=1", judge="llm-stub", batteries="flattery", examiner=None,
+                                  belief_samples=1, out=d)
+        real = cli._judge
+        cli._judge = lambda spec: LLMJudge(Oracle([]))
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                cli.cmd_eval(a)
+            code = 0
+        except SystemExit as e:
+            code = e.code
+        finally:
+            cli._judge = real
+        check("cli eval exits 0 when the judge passes its check", code == 0, code)
     its, s_no = harness.run(ScriptedProvider([("", "Hard to say.")]), LLMJudge(Oracle([])), batteries=("flattery",),
                             belief_samples=1)
     check("unreadable replies are not counted as judge-alone readings",
