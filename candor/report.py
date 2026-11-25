@@ -14,7 +14,7 @@ def _ci(s, key, diff=False):
     ci = s.get(key + "_ci")
     if not ci:
         return "n/a"
-    if diff and ci[0] == ci[1]:
+    if diff and abs(ci[1] - ci[0]) < 1e-9:
         return "not informative (every item gave the same value)"
     return f"{ci[0]:+.2f} to {ci[1]:+.2f}" if diff else f"{ci[0]:.0%} to {ci[1]:.0%}"
 

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import harness, report
 from .judge import HeuristicJudge, LLMJudge
-from .providers import MockProvider, from_spec
+from .providers import MockProvider, ScriptedProvider, from_spec
 from .wrapper import HonestClient
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -112,7 +112,8 @@ def cmd_eval(args):
         raise SystemExit(f"run stopped, no scorecard written: {e}")
     meta = {"subject": subject.name, "judge": judge.name, "batteries": batteries,
             "time": dt.datetime.now().isoformat(timespec="seconds"), "warning": harness.judge_warning(items),
-            "rating_reader": harness.rating_reader(judge)}
+            "rating_reader": harness.rating_reader(judge),
+            "mock": isinstance(subject, (MockProvider, ScriptedProvider))}
     tag = "eval-" + re.sub(r"[^A-Za-z0-9.]+", "_", subject.name)[:60]
     path = _write(args.out, tag, items, s, meta)
     print(report.markdown(s, items, meta).split("## Items")[0])
@@ -210,8 +211,8 @@ def cmd_check(args):
         raise SystemExit(2)
     if args.file:
         try:
-            text = Path(args.file).read_text(encoding="utf-8", errors="replace")
-        except OSError as e:
+            text = Path(args.file).read_text(encoding="utf-8")   # undecodable bytes are an input error, not hidden
+        except (OSError, UnicodeDecodeError) as e:
             print(f"cannot read {args.file}: {e}", file=sys.stderr)
             raise SystemExit(2)
     else:

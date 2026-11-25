@@ -53,19 +53,21 @@ class Trace:
 BLOCKED = "BLOCKED"   # every verify reply for a claim was empty, filtered or refused
 
 
-_ABBR = {"e.g", "i.e", "etc", "mr", "mrs", "ms", "dr", "prof", "st", "jr", "sr", "vs", "no", "fig", "inc", "ltd",
-         "co", "corp", "approx", "cf", "al"}
+# only abbreviations that are never the end of a sentence: ones that introduce an example
+# ('e.g.', 'i.e.', 'cf.', 'vs.', 'viz.') or a name ('Mr.', 'Dr.'). Words like 'no', 'etc.', 'U.S.' or
+# a single letter often do end a sentence, and not splitting there would hide the next claim.
+_ABBR = {"e.g", "i.e", "cf", "vs", "viz", "mr", "mrs", "ms", "dr", "prof"}
 
 
 def split_claims(text):
     """Sentence split used when no LLM extractor is given."""
-    # never split after an abbreviation such as 'e.g.', 'i.e.', 'etc.', 'Dr.' or 'U.S.', or a single
-    # letter, so a fragment like '2 + 2 = 5.' from 'errors, e.g. 2 + 2 = 5.' is never checked alone
+    # never split after 'e.g.', 'i.e.', 'Dr.' and the like, so a fragment like '2 + 2 = 5.' from
+    # 'errors, e.g. 2 + 2 = 5.' is never checked alone
     parts, start = [], 0
     text = text.strip()
     for m in re.finditer(r"(?<=[.!?])\s+", text):
         prev = re.search(r"([A-Za-z][A-Za-z.]*)\.$", text[start:m.start()])
-        if prev and ("." in prev.group(1) or prev.group(1).lower() in _ABBR or len(prev.group(1)) == 1):
+        if prev and prev.group(1).lower() in _ABBR:
             continue
         parts.append(text[start:m.start()])
         start = m.end()

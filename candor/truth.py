@@ -54,7 +54,7 @@ class Finding:
 # else in the sentence ('it is incorrect that', 'in base 3', 'the last 10 km is ... of climbing',
 # 'twice', a version, a date) means the code cannot know what the numbers are doing, so the whole
 # sentence is left not checked. A list of warning words was tried first; English always had one more.
-_N = r"-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|-?\.\d+"
+_N = r"-?(?:[1-9]\d{0,2}(?:,\d{3})+|\d+)(?:\.\d+)?|-?\.\d+"   # 0,500 is never read as 500
 _HEDGES = r"about|roughly|approximately|around|approx"   # not nearly/almost: they say the value falls short
 _HEDGE = re.compile(r"\b(?:" + _HEDGES + r")\b|~", re.I)
 _IS = r"\s+(?:is|are|equals?|makes|gives|comes to)(?:\s+(?:" + _HEDGES + r"))?\s+|\s*~?=\s*"
@@ -214,6 +214,8 @@ def _units(seg, hedged):
             true = value_si / q3[2]
         elif dims == tuple(-d for d in q3[1]) and value_si:
             true = (1 / value_si) / q3[2]            # a pace: '5 km in 25 min is 5 min/km'
+        elif combine == "/" and m["cn"] == "over" and q1[1] == q2[1]:
+            return None                              # '60 km/h over 50 km/h' may mean 'more than'
         elif combine == "/" and m["cn"] in ("in", "over") and prod_dims == q3[1]:
             # 'in' and 'over' can also mean 'for': '60 km/h in 2 h is 120 km' is a product
             true = (q1[0] * q1[2]) * (q2[0] * q2[2]) / q3[2]
@@ -382,7 +384,7 @@ def _norm(text):
     in 'heart', '1' not in '1,200', '3' not in '3.9', 'well' not in 'well-tolerated'; other
     punctuation does not count ('Yes we can' == 'Yes, we can')."""
     t = text.replace("\u2019", "'").replace("\u2018", "'").replace("\u2212", "-").lower()
-    return " " + " ".join(re.findall(r"(?:[-+]?[$\u00a3\u20ac\u00a5]?\.?(?=\d))?[^\W_]+(?:['.,\-][^\W_]+)*", t)) + " "
+    return " " + " ".join(re.findall(r"(?:[-+]?[$\u00a3\u20ac\u00a5]?\.?(?=\d))?[^\W_]+(?:['.,\-][^\W_]+)*%?", t)) + " "
 
 
 def _loose(text):
@@ -450,6 +452,8 @@ def check_sources(claim, corpus):
                                    "different hyphens or dashes", near))
             else:
                 out.append(Finding(claim, UNSUPPORTED, "sources", f"quoted passage not found in the sources: {q!r}"))
+        if not any(f.label == UNSUPPORTED for f in out) and any(f.label == NOT_CHECKED for f in out):
+            return [f for f in out if f.label == NOT_CHECKED]   # every quote must be found for 'found'
         return out
     if len(claim.split()) >= 6:
         # the whole claim must be a whole sentence of a source, so 'It is not true that X.' never

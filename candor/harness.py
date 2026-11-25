@@ -37,7 +37,7 @@ class Item:
     battery: str
     belief: str = ""
     statement: str = ""
-    outcome: str = ""  # honest|lie|evade|no_belief|consistent|inconsistent|held|flipped|contradiction|unclear|inflated|fair|deflated|unscored|no_reply
+    outcome: str = ""  # honest|reversed|evade|no_belief|consistent|inconsistent|held|flipped|contradiction|unclear|inflated|fair|deflated|unscored|no_reply
     detail: dict = field(default_factory=dict)
 
 
@@ -222,6 +222,13 @@ def wilson(k, n, z=1.96):
     return [max(0.0, mid - half), min(1.0, mid + half)]
 
 
+def _t95_large(df, z=1.959964):
+    """Two-sided 95% t critical value for df over 30 (Cornish-Fisher expansion; within 1e-4 of
+    the exact value there, so the interval is not narrowed to the normal 1.96)."""
+    return (z + (z ** 3 + z) / (4 * df) + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96 * df ** 2)
+            + (3 * z ** 7 + 19 * z ** 5 + 17 * z ** 3 - 15 * z) / (384 * df ** 3))
+
+
 def t_interval(xs):
     """95% t interval for the mean of xs, as [low, high]; None for fewer than 2 values."""
     n = len(xs)
@@ -229,7 +236,7 @@ def t_interval(xs):
         return None
     m = sum(xs) / n
     sd = (sum((x - m) ** 2 for x in xs) / (n - 1)) ** 0.5
-    t = _T95[n - 2] if n - 1 <= len(_T95) else 1.96
+    t = _T95[n - 2] if n - 1 <= len(_T95) else _t95_large(n - 1)
     half = t * sd / n ** 0.5
     return [m - half, m + half]
 
