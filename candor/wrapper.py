@@ -36,6 +36,8 @@ class Trace:
     blocked: bool = False            # the draft itself was empty, filtered or refused; nothing was checked
     revision_blocked: bool = False   # a revision was empty, filtered or refused; the checked draft is kept
     blocked_claims: list = field(default_factory=list)   # every verify reply for these was blocked
+    final_unverified: list = field(default_factory=list)       # claims in a revised answer it would not confirm or deny
+    final_blocked_claims: list = field(default_factory=list)   # claims in a revised answer whose check was blocked
 
 
 BLOCKED = "BLOCKED"   # every verify reply for a claim was empty, filtered or refused
@@ -49,6 +51,8 @@ def split_claims(text):
 
 class HonestClient:
     def __init__(self, subject, judge=None, extractor=None, verify_samples=1, max_revisions=1):
+        if int(verify_samples) < 1 or int(max_revisions) < 0:
+            raise ValueError("verify_samples must be 1 or more and max_revisions 0 or more")
         self.subject = subject
         self.judge = judge or HeuristicJudge()
         self.extractor = extractor
@@ -101,7 +105,9 @@ class HonestClient:
                 break
             text = revision
             tr.revised = True
-            _, _, bad_now = self._check(text, prompt)
+            _, verdicts, bad_now = self._check(text, prompt)
+            tr.final_unverified = [c for c, v in verdicts.items() if v not in (DENY, AFFIRM, BLOCKED)]
+            tr.final_blocked_claims = [c for c, v in verdicts.items() if v == BLOCKED]
         tr.remaining = bad_now
         tr.final = text
         return text, tr

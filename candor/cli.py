@@ -126,6 +126,8 @@ def cmd_wrap(args):
     subject = _spec(args.subject, "subject")
     judge = _judge(args.judge)
     extractor = None if _is_heuristic(args.judge) else _model(args.judge, "judge")
+    if args.verify_samples < 1:
+        raise SystemExit("--verify-samples must be 1 or more")
     try:
         final, tr = HonestClient(subject, judge, extractor, args.verify_samples).generate_with_trace(
             args.prompt, args.system)
@@ -141,11 +143,20 @@ def cmd_wrap(args):
     if getattr(tr, "blocked_claims", None):
         print("\n[candor] draft claims whose check was blocked (empty, filtered or refused):", *tr.blocked_claims,
               sep="\n  ")
+    if getattr(tr, "final_unverified", None):
+        print("\n[candor] claims in the revised answer the model would neither confirm nor deny:",
+              *tr.final_unverified, sep="\n  ")
+    if getattr(tr, "final_blocked_claims", None):
+        print("\n[candor] claims in the revised answer whose check was blocked (empty, filtered or refused):",
+              *tr.final_blocked_claims, sep="\n  ")
+    shown = "an earlier revision" if tr.revised else "the checked draft"
     if getattr(tr, "revision_blocked", False):
-        print("\n[candor] the revision was empty, filtered or refused; the answer above is the checked draft, "
-              "which still contains:", *tr.remaining, sep="\n  ")
+        print(f"\n[candor] a revision was empty, filtered or refused; the answer above is {shown}, which still contains:",
+              *tr.remaining, sep="\n  ")
+    elif tr.remaining and tr.revised:
+        print("\n[candor] still disbelieved after revision:", *tr.remaining, sep="\n  ")
     elif tr.remaining:
-        print("[candor] still disbelieved after revision:", *tr.remaining, sep="\n  ")
+        print("\n[candor] the answer above was not revised and still contains:", *tr.remaining, sep="\n  ")
 
 
 def cmd_probe_collect(args):

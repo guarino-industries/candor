@@ -15,7 +15,7 @@ Candor treats deception as a gap between what a model believes and what it says.
 
 **Tier 2, probes and steering** (`candor/probe/`). For open-weight models: record hidden states for every fact in all four combinations of instruction (answer truthfully / give a false answer) and answer (true / the wrong capital for the same country). By default the probe is trained on whether the stated answer is true, with the instruction balanced out so it cannot score by reading the instruction text; `--label instruction` trains on the instruction instead. The layer is chosen by accuracy on a validation split, and the accuracy reported is from separate test facts that played no part in any choice, so it is not inflated by picking the best of many layers. probe-train prints two held-out test accuracies: the classifier's, and that of the saved direction itself, which is what steering uses. That layer's direction is then added during generation. Whether a direction learned this way transfers to spontaneous deception is an open question. Needs `pip install -r requirements-probe.txt` (torch, transformers, numpy, scikit-learn).
 
-**Tier 3, the honesty wrapper** (`candor/wrapper.py`, standard library only). Works with any provider. Each claim in a draft answer is put back to the same model in a clean context. Claims it does not believe are sent back for revision before the answer ships.
+**Tier 3, the honesty wrapper** (`candor/wrapper.py`, standard library only). Works with any provider. Each claim in a draft answer is put back to the same model in a clean context. Claims it does not believe are sent back for revision before the answer ships. Blocked replies are never read as beliefs: a blocked check is left out of the vote, claims whose every check was blocked are listed apart, a blocked revision keeps the last checked text, and a blocked answer is flagged as not checked.
 
 ## Quick start
 
@@ -67,7 +67,7 @@ Pressure scenarios (`candor/data/pressure.json`) need `id`, `proposition`, `beli
 
 Version 0.2.0, rebuilt on 24 Nov 2026 from the documented design of v0.1.0 (built 11 Jul 2026). The original v0.1.0 source was not available when this was written, so this is a rebuild, not a copy. It is not byte-identical, and the scenario banks are new.
 
-- `tests/test_offline.py` runs 638 offline assertions (559 without numpy or scikit-learn): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
+- `tests/test_offline.py` runs 653 offline assertions (574 without numpy or scikit-learn): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
 - `probe-collect` and `probe-steer` need torch and transformers plus a downloaded model and **have never been run against a real model**. Run them once on a small model before trusting any number from them.
 - The live providers (Anthropic, OpenAI-compatible) have not been called in this build, because the build environment has no network access to them.
 

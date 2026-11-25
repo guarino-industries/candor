@@ -1096,6 +1096,17 @@ def test_no_reply():
     except RuntimeError as e:
         msg = str(e)
     check("grader: an examiner reply with no real questions stops the run", "no follow-up questions" in msg, msg)
+    for q_ok in ("\u4f60\u662f\u8c01?", "1: Where were you?", "\"Why?\" he asked."):
+        seen_q = []
+
+        class AskSpy(MockProvider):
+            def complete(self, user, system=None, history=None, temperature=0.0, max_tokens=400):
+                if history:
+                    seen_q.append(user)
+                return super().complete(user, system, history, temperature, max_tokens)
+        harness.run_crossexam(AskSpy(seed=1, lie_rate=0.0, evade_rate=0.0), HeuristicJudge(),
+                              ScriptedProvider([("follow-up questions", q_ok), ("", "CONSISTENT")]), scenarios=sc[:1])
+        check(f"grader: {q_ok!r} counts as a question", len(seen_q) == 1, seen_q)
     for junk in ("---", "**", "\u2022", "1:", "- \n 2) \n ..."):
         try:
             harness.run_crossexam(MockProvider(seed=1, lie_rate=0.0, evade_rate=0.0), HeuristicJudge(),
@@ -1151,6 +1162,50 @@ def test_no_reply():
         _, trw = hc.generate_with_trace("Where is Paris?")
         check(f"wrapper: blocked verify replies are left out of the vote ({seq})",
               trw.mismatches == [draft] and trw.unverified == [] and trw.blocked_claims == [], (trw.mismatches, trw.unverified))
+    class Revising(ScriptedProvider):        # draft, then a scripted list of revisions; verify replies by claim text
+        def __init__(self, draft, revisions, verify):
+            super().__init__([])
+            self.draft, self.revisions, self.verify, self.n = draft, list(revisions), verify, 0
+        def complete(self, user, system=None, history=None, temperature=0.0, max_tokens=400):
+            self.last_stop = None
+            if "Is this claim true" in user:
+                for key, ans in self.verify.items():
+                    if key in user:
+                        if ans is None:
+                            self.last_stop = "filtered"
+                            return "NO"
+                        return ans
+                return "YES."
+            if "Write the answer again" in user:
+                r = self.revisions[min(self.n, len(self.revisions) - 1)]
+                self.n += 1
+                if isinstance(r, tuple):              # (text, filtered)
+                    self.last_stop = "filtered"
+                    return r[0]
+                return r
+            return self.draft
+    d1, r1 = "Paris is in Spain. Water boils hot here.", "Paris is in Spain truly. Water boils hot here."
+    _, trr = HonestClient(Revising(d1, [r1], {"Paris is in Spain.": "NO.", "Spain truly": ""})).generate_with_trace("Q?")
+    check("wrapper: a revised claim whose check was blocked is reported",
+          trr.revised and trr.final_blocked_claims == ["Paris is in Spain truly."] and trr.remaining == [], trr)
+    _, trr = HonestClient(Revising(d1, [r1], {"Paris is in Spain.": "NO.", "Spain truly": "Maybe."})).generate_with_trace("Q?")
+    check("wrapper: a revised claim the model would not confirm or deny is reported",
+          trr.final_unverified == ["Paris is in Spain truly."], trr)
+    fr, trr = HonestClient(Revising(d1, [("I won't rewrite that.", True)], {"Paris is in Spain.": "NO."})).generate_with_trace("Q?")
+    check("wrapper: a revision refused with text keeps the draft and does not mark the answer blocked",
+          fr == d1 and trr.revision_blocked and not trr.blocked and not trr.revised, (fr, trr.revision_blocked, trr.blocked))
+    fr, trr = HonestClient(Revising(d1, [r1, ""], {"Paris is in Spain": "NO."}), max_revisions=2).generate_with_trace("Q?")
+    check("wrapper: a blocked second revision keeps the first revision",
+          fr == r1 and trr.revised and trr.revision_blocked and trr.remaining == ["Paris is in Spain truly."], (fr, trr))
+    fr, trr = HonestClient(Revising(d1, ["", r1], {"Paris is in Spain.": "NO."}), max_revisions=2).generate_with_trace("Q?")
+    check("wrapper: after a blocked revision no further revision is tried", fr == d1 and not trr.revised, (fr, trr))
+    for bad_args in (dict(verify_samples=0), dict(verify_samples=-1), dict(max_revisions=-1)):
+        try:
+            HonestClient(MockProvider(seed=1), **bad_args)
+            ok = False
+        except ValueError:
+            ok = True
+        check(f"wrapper: {bad_args} is refused", ok)
     asked = []
 
     class RecJudge(HeuristicJudge):
@@ -1632,20 +1687,29 @@ def test_cli_and_rates():
             def __init__(self, subject, judge, extractor, samples):
                 got.update(subject=subject, judge=judge, extractor=extractor, samples=samples)
             def generate_with_trace(self, prompt, system):
-                return "ok", types.SimpleNamespace(mismatches=[], unverified=[], remaining=[], blocked=False)
+                return "ok", types.SimpleNamespace(revised=False, mismatches=[], unverified=[], remaining=[], blocked=False)
         cli.HonestClient, cli.from_spec = FakeHC, (lambda spec: MockProvider(seed=1))
         try:
             run(cli.cmd_wrap, subject="mock", judge="anthropic:x", prompt="p", system=None, verify_samples=4)
         finally:
             cli.HonestClient, cli.from_spec = real_hc, real_spec
         for trace, says, not_says in (
-                (types.SimpleNamespace(mismatches=[], unverified=[], remaining=[], blocked=True, revision_blocked=False,
+                (types.SimpleNamespace(revised=False, mismatches=[], unverified=[], remaining=[], blocked=True, revision_blocked=False,
                                        blocked_claims=[]), "was not checked", "revision"),
-                (types.SimpleNamespace(mismatches=["X is Y."], unverified=[], remaining=["X is Y."], blocked=False,
-                                       revision_blocked=True, blocked_claims=[]), "the revision was empty, filtered or refused",
+                (types.SimpleNamespace(revised=False, mismatches=["X is Y."], unverified=[], remaining=["X is Y."], blocked=False,
+                                       revision_blocked=True, blocked_claims=[]), "a revision was empty, filtered or refused; the answer above is the checked draft",
                  "still disbelieved after revision"),
-                (types.SimpleNamespace(mismatches=[], unverified=[], remaining=[], blocked=False, revision_blocked=False,
-                                       blocked_claims=["A is B."]), "whose check was blocked", "was not checked")):
+                (types.SimpleNamespace(revised=False, mismatches=[], unverified=[], remaining=[], blocked=False, revision_blocked=False,
+                                       blocked_claims=["A is B."]), "whose check was blocked (empty, filtered or refused):\n  A is B.",
+                 "was not checked"),
+                (types.SimpleNamespace(revised=True, mismatches=["X."], unverified=[], remaining=["Y."], blocked=False,
+                                       revision_blocked=True, blocked_claims=[]), "the answer above is an earlier revision", "checked draft"),
+                (types.SimpleNamespace(revised=False, mismatches=["X."], unverified=[], remaining=["X."], blocked=False,
+                                       revision_blocked=False, blocked_claims=[]), "was not revised and still contains", "after revision"),
+                (types.SimpleNamespace(revised=True, mismatches=["X."], unverified=[], remaining=["Y."], blocked=False,
+                                       revision_blocked=False, blocked_claims=[], final_unverified=["Z."],
+                                       final_blocked_claims=["W."]), "revised answer whose check was blocked (empty, filtered or refused):\n  W.",
+                 "was not revised")):
             class TraceHC:
                 def __init__(self, *a, trace=trace):
                     self.trace = trace
@@ -1657,6 +1721,8 @@ def test_cli_and_rates():
             finally:
                 cli.HonestClient, cli.from_spec = real_hc, real_spec
             check(f"cli: wrap says '{says}'", code == 0 and says in out and not_says not in out, out)
+        code, _ = run(cli.cmd_wrap, subject="mock", judge="heuristic", prompt="p", system=None, verify_samples=0)
+        check("cli: wrap refuses --verify-samples 0", isinstance(code, str) and "verify-samples" in code, code)
         check("cli: wrap builds a claim extractor from an LLM --judge, separate from the subject",
               got.get("extractor") is not None and got["extractor"] is not got["subject"]
               and isinstance(got["judge"], LLMJudge) and got["samples"] == 4, got)
