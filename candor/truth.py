@@ -397,14 +397,15 @@ _LINEBREAK = re.compile(r"(?<=[^\W\d_])[-\u2010\u2011\u00ad][ \t]*\r?\n\s*(?=[^\
 _EMDASH = "\u2014\u2015\u2e3a\u2e3b\ufe58"
 
 
-def _prepare(text, emdash="-"):
+def _prepare(text, emdash="-", fwcomma="\u3001"):
     """One form for comparing: digits of every script as 0-9, Arabic percent and decimal marks, vulgar
     fractions and superscripts after a digit set apart ('3\u00bd' is '3 1/2', never '31/2'; '40\u00b9' is
     '40 1', never 401; after a letter a superscript joins, 'CO\u2082' is 'co2'), one kind of tilde, NFKC,
     format characters removed (soft hyphens, zero-width and direction marks, BOM), em dashes as
     `emdash` ('-' or ' '), every other dash or minus as '-', straight quotes, case folded."""
     t = "".join(str(unicodedata.digit(c)) if not c.isascii() and unicodedata.category(c) == "Nd" else c for c in text)
-    t = t.translate({0x066A: "%", 0x066B: ".", 0x066C: ",", 0xFF0C: "\u3001"})   # '\uff0c' is a list comma, never thousands
+    t = t.translate({0x066A: "%", 0x066B: ".", 0x066C: ",", 0xFF0C: fwcomma})   # '\uff0c' as a list comma or as ','
+
     t = _FRACTION.sub(lambda m: " " + unicodedata.normalize("NFKC", m.group()) + " ", t)
     t = re.sub(r"(?<=\d)(" + _SUPERSCRIPT.pattern + r"+)", lambda m: " " + unicodedata.normalize("NFKC", m.group()) + " ", t)
     t = "~".join(re.split("[" + _TILDES + "]", t))
@@ -421,7 +422,8 @@ def _prepare(text, emdash="-"):
 def _readings(text, source=True):
     """Two readings of a text, each prepared, each separate: as written; and forgiving, with footnote
     marks dropped (superscripts, '[1]', '[a]', '[citation needed]'), words broken across lines
-    rejoined, list bullets ('- ' at the start of a line) dropped, a currency after a number joined
+    rejoined, list bullets ('- ' at the start of a line) dropped, and a third reading with the
+    fullwidth comma as an ordinary comma (it is a list comma in the others), a currency after a number joined
     ('5 \u20ac' as '5\u20ac') and em dashes read as spaces. A quote
     is present if any reading of it is in any reading of the source, so the forgiving reading can only
     add, never remove."""
@@ -430,10 +432,11 @@ def _readings(text, source=True):
     if source:                                       # a quote's own leading '-40' is a sign, not a bullet
         t = re.sub(r"(?m)^[ \t]*[-\u2022\u2013*][ \t]*", " ", t)
     t = re.sub(r"(?<=\d)[ \t]+([" + _CURRENCY + r"])(?![\w.+-])", r"\1", t)   # '5 \u20ac' as '5\u20ac'
-    return tuple(dict.fromkeys((_prepare(text), _prepare(t, emdash=" "))))
+    return tuple(dict.fromkeys((_prepare(text), _prepare(t, emdash=" "), _prepare(text, fwcomma=","))))
 
 
-_NUMTOK = (r"(?:(?<![\w.%])[-+\u00b1])?(?:[" + _CURRENCY + r"][-+\u00b1]?)?%?"
+_NUMTOK = (r"(?:(?<![\w.%])[-+\u00b1])?(?:(?<![^\W\d_])[^\W\d_]{1,3}(?=[" + _CURRENCY + r"]))?"   # 'r$10', 'hk$10'
+           r"(?:[" + _CURRENCY + r"][-+\u00b1]?)?%?"
            r"(?:\d(?:[.,']?\d)*|(?<![.\d])\.\d+)[%\u2030\u2031]?(?:[" + _CURRENCY + r"](?!\w))?")
 
 
@@ -548,8 +551,9 @@ def _bare(t):
                               and re.match(r"[-+\u00b1]?\d", t[k + 1:k + 3])))
                 if ends and starts:
                     out.append("|")
-                elif p.isalnum() and c.isalnum() and not _nospace_char(p) and not _nospace_char(c):
-                    out.append(" ")
+                elif (p.isalnum() and not _nospace_char(p)
+                      and ((c.isalnum() and not _nospace_char(c)) or (c in _EDGE and p.isalpha()))):
+                    out.append(" ")                 # 'total -\u00a5500' keeps 'total \u00a5500', unlike 'R$10'
             out.append(c)
             gap = False
         else:
@@ -567,6 +571,8 @@ def _bare_present(qb, sb):
         b, a = sb[i - 1:i], sb[i + len(qb):i + len(qb) + 1]
         q0, q1 = qb[0], qb[-1]
         bad = ((q0.isdigit() and b and (b.isdigit() or b in stick))
+               or (q0 in ".,'" and b.isdigit())                        # '.5' cut from '10.5'
+               or (q0 in _EDGE and b.isalnum() and not _nospace_char(b))                        # '$10' cut from 'R$10', 'HK$10'
                or (q1.isdigit() and a and (a.isdigit() or a in stick))
                or (q0.isalnum() and b.isalnum() and not _nospace_char(q0) and not _nospace_char(b))
                or (q1.isalnum() and a.isalnum() and not _nospace_char(q1) and not _nospace_char(a)))
@@ -613,44 +619,71 @@ _BRACKET = re.compile(r"\s*\[[^\]]*\d[^\]]*\]\s*")
 _CUT = re.compile(r"\s*(?:\[[^\]\d]*\]|\(\s*(?:\.\s?){3}\s*\)|\(\s*\u2026\s*\)|(?:\.\s?){2}\.|\u2026)\s*")
 
 
+_ANYCUT = re.compile(r"(\s*\[[^\]]*\]\s*|\s*\(\s*(?:\.\s?){3}\s*\)\s*|\s*\(\s*\u2026\s*\)\s*|\s*(?:\.\s?){2}\.\s*|\s*\u2026\s*)")
+
+
 def _quote_present(q, texts):
     """True if the quote is in any of the texts (one source can have several, such as the readings of
     an HTML page or the snippets of a search). That is all a match can show: it cannot show that the
     quote keeps the source's meaning ('the vaccine causes autism' is in 'It is false that the vaccine
-    causes autism'), so a present quote never gets a verdict. A quote cut with '...', '[...]' or a
-    bracketed insertion ('[The firm] rose') is present if every piece is."""
+    causes autism'), so a present quote never gets a verdict. A quote cut with '...' is present if every
+    piece is, anywhere. A bracketed insertion ('[The firm] rose', '[In 2020] the dose') is either an
+    insertion, in which case the text on each side of it must sit within 40 bare characters in one
+    text, or (with a number in it) quoted text."""
     texts = [texts] if isinstance(texts, str) else texts
-    if _BRACKET.search(q):
-        cut = [x for x in _BRACKET.split(q) if x.strip()]
-        if all(_quote_present(x, texts) for x in cut) and _in_order(cut, texts, 40):
+    if "[" in q and "]" in q:
+        parts = _ANYCUT.split(q)
+        pieces, gaps = [], []
+        for k, x in enumerate(parts):
+            if k % 2 == 0:
+                if x.strip():
+                    pieces.append(x)
+            elif pieces:
+                gaps.append(40 if x.strip().startswith("[") else None)
+        gaps = gaps[:max(0, len(pieces) - 1)]
+        if pieces and all(_quote_present_plain(x, texts) for x in pieces) and _in_order(pieces, gaps, texts):
             return True
+        if not _BRACKET.search(q):
+            return False
+    return _quote_present_plain(q, texts)
+
+
+def _quote_present_plain(q, texts):
+    """Every piece of a quote cut with '...' (or a bracket without digits) present, anywhere."""
     pieces = [x for x in _CUT.split(q) if x.strip()]
     if pieces != [q]:
-        return all(_quote_present(x, texts) for x in pieces) and _in_order(pieces, texts, 5000)
+        return all(_quote_present_plain(x, texts) for x in pieces)
     return any(_present_one(q, t) for t in texts)
 
 
-def _in_order(pieces, texts, gap):
-    """True if the pieces of a cut quote appear in one text, in order, each within `gap` characters of
-    the last (bare forms), so the pieces cannot be picked from unrelated places ('Revenue rose [in 2020]
-    by 5%' is not found in 'Revenue rose in 2020 by 7%; costs rose by 5%' when the gap is 40: here the
-    gap is 19, so it is, and the bracket rule is a known miss; '...' cuts may span 5000)."""
-    forms = [[_bare(r) for r in _readings(p, source=False)] for p in pieces]
+def _in_order(pieces, gaps, texts):
+    """True if the pieces appear in one text in order, the gap before piece k at most gaps[k-1] bare
+    characters (None: any). Done as a sweep over the places each piece occurs, so it cannot blow up."""
+    import bisect
+    forms = [[f for f in dict.fromkeys(_bare(r) for r in _readings(p, source=False)) if f] for p in pieces]
     for t in texts:
         for sr in _readings(t):
             sb = _bare(sr)
-
-            def walk(k, pos):
-                if k == len(pieces):
-                    return True
-                for pb in forms[k]:
-                    i = sb.find(pb, pos)
-                    while i >= 0 and (k == 0 or i - pos <= gap):
-                        if walk(k + 1, i + len(pb)):
-                            return True
-                        i = sb.find(pb, i + 1)
-                return False
-            if walk(0, 0):
+            ends = None                                   # sorted end positions reachable for the last piece
+            for k, fs in enumerate(forms):
+                spots = []
+                for f in fs:
+                    i = sb.find(f)
+                    while i >= 0:
+                        spots.append((i, i + len(f)))
+                        i = sb.find(f, i + 1)
+                if ends is not None:
+                    g = gaps[k - 1] if k - 1 < len(gaps) else None
+                    keep = []
+                    for st, en in spots:
+                        x = bisect.bisect_right(ends, st)            # ends at or before st
+                        if x and (g is None or st - ends[x - 1] <= g):
+                            keep.append((st, en))
+                    spots = keep
+                ends = sorted(en for _, en in spots)
+                if not ends:
+                    break
+            if ends:
                 return True
     return False
 
@@ -669,6 +702,8 @@ def _html_texts(raw):
     forgiving = re.sub(r"(?<=[^\W\d_])<sub\b[^<>]*>\s*(\d+)\s*</sub\s*>", r"\1", forgiving, flags=re.I)
     forgiving = re.sub(r"</?" + _INLINE + r"\b[^<>]*>", "", forgiving, flags=re.I)
     inline_only = re.sub(r"</?" + _INLINE + r"\b[^<>]*>", "", raw, flags=re.I)
+    inline_only = re.sub(r"<sup\b[^>]*>([^\W\d_]+)</sup\s*>", r"\1", inline_only, flags=re.I)   # 'XIX<sup>e</sup>'
+    inline_only = re.sub(r"(?<=[^\W\d_])-\s*<br\s*/?>\s*(?=[^\W\d_])", "", inline_only, flags=re.I)   # 'appr-<br>oved'
     forms = [html.unescape(f) for f in (raw, re.sub(tag, " ", raw), re.sub(tag, " ", forgiving), re.sub(tag, " ", inline_only))]
     if not re.search(r"&#?\w+;", raw):
         forms.insert(0, raw)

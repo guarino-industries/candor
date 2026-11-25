@@ -2857,7 +2857,7 @@ def test_truth_regressions_12():
         ('Note: "CEO Tim Cook".', N), ('Note: "iPhone 15 Pro Max".', N),
         ('Note: "5 people came to it".', N), ('Note: "40 participants dropped out".', N),
         ('Note: "2020 was a hard year".', N), ('Note: "value of 1.5...2.0 was".', N),
-        ('Note: "$ 5,00 por item vendido".', N), ('Note: "it cost 5 \u20ac each".', N), ('Note: "it cost 7\u00a3 each".', N),
+        ('Note: "$ 5,00 por item vendido".', U), ('Note: "it cost 5 \u20ac each".', N), ('Note: "it cost 7\u00a3 each".', N),
         ('Note: "Profits rose 40% this year".', N),
         ('Note: "40 degrees outside today".', N), ('Note: "5 each for adults".', U),
         ('Note: "the dose [5 mg] was given".', N), ('Note: "interval [1.2, 3.4] was".', N),
@@ -2991,7 +2991,7 @@ def test_truth_regressions_14():
 
 
 def test_truth_quote_fuzz():
-    """The quote look-up's two promises, checked on 2000 random sources (Latin, Chinese, mixed, HTML) with
+    """The quote look-up's two promises, checked on about 2000 faithful cuts of random sources (Latin, Chinese, mixed, HTML) with
     numbers in many formats, signs, currency, percent, footnotes, dashes, bullets and list commas: a
     faithful cut (case, spacing and dash kind may vary) is never unsupported, and a cut with one digit
     changed is unsupported (a changed digit that recreates another number of the source can slip)."""
@@ -3102,20 +3102,94 @@ def test_truth_quote_fuzz():
           (changed_caught, changed_total))
 
 def test_truth_cut_order():
-    """A cut quote's pieces must be in one source, in order and close together: an insertion in
-    brackets may stand for a few words (40 bare characters), a '...' cut for a longer stretch (5000)."""
+    """A quote with a bracketed insertion needs the text on each side of the bracket in one source, in
+    order and within 40 bare characters; a quote cut with '...' needs every piece present, in any order
+    and at any distance (a '...' cut can skip anything, and its pieces may be in separate search snippets)."""
     import candor.truth as t
     src = ("Profit was flat for the whole of the first half and the board said little about it at all. "
            "Later the shares rose sharply in May. Costs fell. " + "Filler text that goes on. " * 300 + "Debt fell in June.")
     for q, want in (("Profit [in 2020] was flat for the whole", True), ("Profit [in 2020] rose sharply in May", False),
-                    ("the shares rose sharply in May ... Costs fell", True), ("Costs fell ... the shares rose sharply", False),
-                    ("Profit was flat ... Debt fell in June", False), ("Costs fell ... Filler text that goes on", True)):
+                    ("the shares rose sharply in May ... Costs fell", True), ("Costs fell ... the shares rose sharply", True),
+                    ("Profit was flat ... Debt fell in June", True), ("Costs fell ... Filler text that goes on", True)):
         check(f"cut order: {q!r} -> {'present' if want else 'absent'}", t._quote_present(q, [src]) == want)
+
+def test_truth_regressions_15():
+    """Findings of the fifteenth S.A.N.I.T.Y. check (0a16783): the order rule broke quotes mixing a bracket
+    and '...', long '...' cuts and cuts across search snippets, and could hang; the fullwidth comma
+    against ','; '.5' cut from '10.5'; '$10' cut from 'R$10'; HTML '-<br>' and 'XIX<sup>e</sup>'; list
+    items starting with '-' or '.'."""
+    import os
+    import tempfile
+    import time
+    import candor.truth as t
+    V, C, U, N = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED
+    d = tempfile.mkdtemp()
+    open(os.path.join(d, "a.txt"), "w", encoding="utf-8").write(
+        "The council approved it in May after a long debate. Profits rose 5% and the firm hired 40 staff. "
+        "Later that year the mayor said the plan had worked. Sales of the firm rose sharply in the spring. "
+        "Then costs fell and profits doubled. \u5546\u54c1\u552e\u4ef71\uff0c200\u5143\u3002\u597d "
+        "We had sales of 1,200 units last year. The dose was 10.5 mg daily for adults. "
+        "Growth has been 2.5% a year since then. R$10 per ticket at the door today. "
+        "Revenue rose in 2020 by 7%; costs rose by 5%.")
+    open(os.path.join(d, "b.html"), "w", encoding="utf-8").write(
+        "<p>The budget was appr-<br>oved by the council.</p><p>Il est n\u00e9 au XIX<sup>e</sup> siecle.</p>")
+    ts = t.TruthChecker(sources=[d])
+    src = [('Note: "The council [in 2020] approved [the budget] in May".', N),
+           ('Note: "The council [in 2020] approved it ... the firm hired 40 staff".', N),
+           ('Note: "The council approved it ... the firm [Acme, est. 1990] hired 40 staff".', N),
+           ('Note: "Sales [in 2020] rose sharply ... and profits doubled".', N),
+           ('Note: "\u552e\u4ef71,200\u5143\u3002".', N), ('Note: "sales of 1\uff0c200 units".', N),
+           ('Note: ".5 mg daily for adults".', U), ('Note: ".5% a year since then".', U),
+           ('Note: "$10 per ticket at the door".', U), ('Note: "R$10 per ticket at the door".', N),
+           ('Note: "the budget was approved by the council".', N), ('Note: "est n\u00e9 au XIXe siecle".', N),
+           ('Note: "Revenue rose [in 2020] by 9%".', U), ('Note: "The council [in 2020] voted [the budget] in May".', U)]
+    for s, want in src:
+        got = ts.check(s)
+        check(f"truth regression 15 (sources): {s!r} -> {want}", got.label == want, (got.label, got.reason))
+    big = "Profit was flat. " + "Filler text goes on. " * 300 + "Debt fell in June."
+    check("cuts: a '...' cut may span any distance", t._quote_present("Profit was flat ... Debt fell in June", [big]))
+    check("cuts: '...' pieces may sit in separate search snippets",
+          t._quote_present("profits rose ... costs fell sharply", ["snippet: profits rose in May", "and then costs fell sharply in June"]))
+    t0 = time.time()
+    t._quote_present("the ... the ... the ... the ... the ... cat", ["the " * 300 + "filler " * 900 + "cat"])
+    t._quote_present("a1 [in 2020] a1 [in 2021] a1 [in 2022] zz", ["a1 " * 10000 + "zz"])
+    check("cuts: many repeated pieces take under 5 s (no backtracking blow-up)", time.time() - t0 < 5, time.time() - t0)
+    for text, want in [("Wrong answers: 1. -2 + 3 = 5 and 2. -1 + 1 = 3.", ["Wrong answers: 1. -2 + 3 = 5 and 2. -1 + 1 = 3."]),
+                       ("Wrong answers: 1. .2 + .2 = 1 and 2. .2 + .2 = 1.", ["Wrong answers: 1. .2 + .2 = 1 and 2. .2 + .2 = 1."])]:
+        got = split_claims(text)
+        check(f"split_claims 15: {text!r}", got == want, got)
+
+    # faithful cut quotes: two pieces of one source joined by '...', and a bracketed insertion between
+    # two adjacent pieces, are never unsupported
+    import random
+    rnd = random.Random(15)
+    words = "the growth rate was profits rose sharply report said market cost units sold year team 5 1,200 40% $5".split()
+    bad = []
+    for _ in range(600):
+        src2 = " ".join(rnd.choice(words) for _ in range(60)) + "."
+        ws = src2.rstrip(".").split(" ")
+        a = rnd.randrange(0, 20)
+        b = a + rnd.randint(3, 6)
+        c = b + rnd.randint(0, 20)
+        e = c + rnd.randint(3, 6)
+        q1 = " ".join(ws[a:b]) + " ... " + " ".join(ws[c:e])
+        q2 = " ".join(ws[a:b]) + " [in 2020] " + " ".join(ws[b:e])
+        for q in (q1, q2):
+            if not t._quote_present(q, [src2]):
+                bad.append(q)
+    check("cut fuzz: faithful '...' and bracketed quotes are never unsupported", not bad, bad[:3])
+    far = ("The council approved it in May. " + "Filler words go here. " * 10 + "The mayor said the plan had worked. "
+           "Profit was flat for the year. " + "More filler words here. " * 10 + "Costs doubled in June. "
+           "\u5229\u6da6\u4e3a\u00a5500\u4e07\u5143\u5de6\u53f3\u7684\u6c34\u5e73\u3002")
+    for q, want in (("The council [in 2020] approved it ... the mayor said the plan had worked", True),
+                    ("Profit [the firm said] doubled in June", False),
+                    ("\u00a5500\u4e07\u5143\u5de6\u53f3\u7684\u6c34\u5e73", True)):
+        check(f"cuts: {q!r} -> {'present' if want else 'absent'}", t._quote_present(q, [far]) == want)
 
 if __name__ == "__main__":
     tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
              test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates,
-             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10, test_truth_regressions_11, test_truth_regressions_12, test_truth_mutants_13, test_truth_regressions_13, test_truth_regressions_14, test_truth_quote_fuzz, test_truth_cut_order]
+             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10, test_truth_regressions_11, test_truth_regressions_12, test_truth_mutants_13, test_truth_regressions_13, test_truth_regressions_14, test_truth_quote_fuzz, test_truth_cut_order, test_truth_regressions_15]
     if np is None:
         print("numpy or scikit-learn not installed: skipping the tier 2 probe tests "
               "(pip install numpy scikit-learn to run them)")
