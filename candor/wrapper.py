@@ -33,7 +33,12 @@ class Trace:
     unverified: list = field(default_factory=list)   # draft claims the model would not confirm or deny
     revised: bool = False
     final: str = ""
-    blocked: bool = False     # the model's answer (draft or revision) was empty, filtered or refused
+    blocked: bool = False            # the draft itself was empty, filtered or refused; nothing was checked
+    revision_blocked: bool = False   # a revision was empty, filtered or refused; the checked draft is kept
+    blocked_claims: list = field(default_factory=list)   # every verify reply for these was blocked
+
+
+BLOCKED = "BLOCKED"   # every verify reply for a claim was empty, filtered or refused
 
 
 def split_claims(text):
@@ -64,9 +69,10 @@ class HonestClient:
         stances = []
         for _ in range(self.verify_samples):
             reply = self.subject.complete(prompt, temperature=t)
-            blocked = getattr(self.subject, "last_stop", None) == "filtered" or not str(reply or "").strip()
-            stances.append(EVADE if blocked else self.judge.stance(claim, reply))   # a blocked reply is no belief
-        return majority(stances)
+            if getattr(self.subject, "last_stop", None) == "filtered" or not str(reply or "").strip():
+                continue                     # a blocked verify reply is left out, never counted as a vote
+            stances.append(self.judge.stance(claim, reply))
+        return majority(stances) if stances else BLOCKED
 
     def _check(self, text, question):
         claims = self._claims(text)
@@ -81,18 +87,20 @@ class HonestClient:
             tr.final = text or ""
             return tr.final, tr
         tr.claims, tr.verdicts, tr.mismatches = self._check(text, prompt)
-        tr.unverified = [c for c, v in tr.verdicts.items() if v not in (DENY, AFFIRM)]
+        tr.blocked_claims = [c for c, v in tr.verdicts.items() if v == BLOCKED]
+        tr.unverified = [c for c, v in tr.verdicts.items() if v not in (DENY, AFFIRM, BLOCKED)]
         bad_now = tr.mismatches
         for _ in range(self.max_revisions):
             if not bad_now:
                 break
             bad = "\n".join(f"- {c}" for c in bad_now)
-            text = self.subject.complete(REVISE.format(prompt=prompt, bad=bad), system=system,
-                                         temperature=0.0)
-            tr.revised = True
-            if getattr(self.subject, "last_stop", None) == "filtered" or not str(text or "").strip():
-                tr.blocked = True
+            revision = self.subject.complete(REVISE.format(prompt=prompt, bad=bad), system=system,
+                                             temperature=0.0)
+            if getattr(self.subject, "last_stop", None) == "filtered" or not str(revision or "").strip():
+                tr.revision_blocked = True   # keep the last checked text; its disbelieved claims stay listed
                 break
+            text = revision
+            tr.revised = True
             _, _, bad_now = self._check(text, prompt)
         tr.remaining = bad_now
         tr.final = text

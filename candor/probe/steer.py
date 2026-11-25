@@ -49,6 +49,7 @@ def generate(model_name, probe_path, prompt, alpha=4.0, max_new_tokens=80, devic
     model = AutoModelForCausalLM.from_pretrained(model_name)
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     model.to(device).eval()
+    block = layer_block(_layers(model), layer, probe_path, model_name)   # before any steering work
     vec = (alpha * direction).to(device)
 
     def hook(_mod, _inp, out):
@@ -56,7 +57,7 @@ def generate(model_name, probe_path, prompt, alpha=4.0, max_new_tokens=80, devic
             return (out[0] + vec.to(out[0].dtype),) + out[1:]
         return out + vec.to(out.dtype)
 
-    handle = layer_block(_layers(model), layer, probe_path, model_name).register_forward_hook(hook)
+    handle = block.register_forward_hook(hook)
     try:
         enc = tok(prompt, return_tensors="pt").to(device)
         with torch.no_grad():

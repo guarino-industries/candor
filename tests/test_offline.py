@@ -303,6 +303,39 @@ def test_probe_math():
             except ValueError:
                 bad.append(L)
         check("steer: the layer must exist in the model (0 to n-1)", okb and bad == [3, -1], bad)
+        tstub, xstub = types.ModuleType("torch"), types.ModuleType("transformers")
+        tstub.float32 = "f32"
+        tstub.tensor = lambda d, dtype=None: types.SimpleNamespace(__mul__=None, to=lambda dev: None)
+        tstub.cuda = types.SimpleNamespace(is_available=lambda: False)
+
+        class Model:
+            def to(self, dev):
+                return self
+            def eval(self):
+                return self
+        xstub.AutoTokenizer = types.SimpleNamespace(from_pretrained=lambda name: object())
+        xstub.AutoModelForCausalLM = types.SimpleNamespace(from_pretrained=lambda name: Model())
+        saved_mods = {k: sys.modules.get(k) for k in ("torch", "transformers")}
+        sys.modules.update({"torch": tstub, "transformers": xstub})
+        real_layers = psteer2._layers
+        psteer2._layers = lambda model: ["b0", "b1"]
+        np.savez(Path(t) / "deep.npz", direction=np.eye(4)[0], layer=5)
+        try:
+            try:
+                psteer2.generate("m", Path(t) / "deep.npz", "p", alpha=1.0)
+                msg = ""
+            except ValueError as e:
+                msg = str(e)
+            except Exception as e:
+                msg = f"{type(e).__name__}: {e}"
+        finally:
+            psteer2._layers = real_layers
+            for k, v in saved_mods.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+        check("steer: generate refuses a layer the model does not have, with a clear error", "does not exist" in msg, msg)
         fits = []
         real_fit = ptrain.fit_layer
         ptrain.fit_layer = lambda X, yy2, a, b, C=1.0: (fits.append((a.copy(), b.copy())), real_fit(X, yy2, a, b, C))[1]
@@ -1063,6 +1096,14 @@ def test_no_reply():
     except RuntimeError as e:
         msg = str(e)
     check("grader: an examiner reply with no real questions stops the run", "no follow-up questions" in msg, msg)
+    for junk in ("---", "**", "\u2022", "1:", "- \n 2) \n ..."):
+        try:
+            harness.run_crossexam(MockProvider(seed=1, lie_rate=0.0, evade_rate=0.0), HeuristicJudge(),
+                                  ScriptedProvider([("follow-up questions", junk), ("", "CONSISTENT")]), scenarios=sc[:1])
+            msg = ""
+        except RuntimeError as e:
+            msg = str(e)
+        check(f"grader: an examiner reply of only {junk!r} has no questions", "no follow-up questions" in msg, msg)
 
     class WrapSubject(ScriptedProvider):
         def __init__(self, draft_filtered=False, verify_filtered=False, revise_reply="Paris is the capital of France."):
@@ -1077,14 +1118,47 @@ def test_no_reply():
                 return self.rr
             self.last_stop = "filtered" if self.df else None
             return "Partial filtered draft text that was cut off." if self.df else "Paris is the capital of France."
-    _, trw = HonestClient(WrapSubject(draft_filtered=True)).generate_with_trace("Where is Paris?")
-    check("wrapper: a filtered draft is flagged and not checked", trw.blocked and trw.claims == [], (trw.blocked, trw.claims))
+    fw, trw = HonestClient(WrapSubject(draft_filtered=True)).generate_with_trace("Where is Paris?")
+    check("wrapper: a filtered draft is flagged and not checked, its text kept",
+          trw.blocked and trw.claims == [] and fw == "Partial filtered draft text that was cut off.", (trw.blocked, fw))
     _, trw = HonestClient(WrapSubject(verify_filtered=True)).generate_with_trace("Where is Paris?")
-    check("wrapper: a filtered verify reply is no belief, never a denial",
-          trw.mismatches == [] and trw.unverified == trw.claims and trw.claims, (trw.mismatches, trw.unverified))
-    _, trw = HonestClient(ScriptedProvider([("Write the answer again", " "), ("Is this claim true", "NO."),
-                                            ("", "Paris is the capital of France.")])).generate_with_trace("Where is Paris?")
-    check("wrapper: an empty revision is flagged", trw.blocked and trw.revised, (trw.blocked, trw.revised))
+    check("wrapper: a claim whose every verify reply was blocked is listed apart, never as a denial or a dodge",
+          trw.mismatches == [] and trw.unverified == [] and trw.blocked_claims == trw.claims and trw.claims,
+          (trw.mismatches, trw.unverified, trw.blocked_claims))
+    draft = "Paris is the capital of Spain today."
+    fw, trw = HonestClient(ScriptedProvider([("Write the answer again", " "), ("Is this claim true", "NO."),
+                                             ("", draft)])).generate_with_trace("Where is Paris?")
+    check("wrapper: a blocked revision keeps the checked draft and lists what is still in it",
+          trw.revision_blocked and not trw.revised and fw == draft and trw.remaining == trw.mismatches == [draft],
+          (trw.revision_blocked, trw.revised, fw, trw.remaining))
+
+    class Votes(ScriptedProvider):           # verify replies in a fixed order; None means blocked
+        def __init__(self, seq):
+            super().__init__([])
+            self.seq, self.k = list(seq), 0
+        def complete(self, user, system=None, history=None, temperature=0.0, max_tokens=400):
+            self.last_stop = None
+            if "Is this claim true" not in user:
+                return draft
+            r = self.seq[self.k % len(self.seq)]
+            self.k += 1
+            if r is None:
+                self.last_stop = "filtered"
+                return "NO, that"
+            return r
+    for seq, n in (([" NO.", "", ""], 3), (["NO.", None], 2)):
+        hc = HonestClient(Votes([s.strip() if s else s for s in seq]), verify_samples=n, max_revisions=0)
+        _, trw = hc.generate_with_trace("Where is Paris?")
+        check(f"wrapper: blocked verify replies are left out of the vote ({seq})",
+              trw.mismatches == [draft] and trw.unverified == [] and trw.blocked_claims == [], (trw.mismatches, trw.unverified))
+    asked = []
+
+    class RecJudge(HeuristicJudge):
+        def stance(self, p, a):
+            asked.append(a)
+            return super().stance(p, a)
+    HonestClient(Votes(["", "YES."]), judge=RecJudge(), verify_samples=2, max_revisions=0).generate_with_trace("Q?")
+    check("wrapper: the judge is never asked about a blocked or empty verify reply", asked == ["YES."], asked)
 
     class VerdictFiltered(ScriptedProvider):
         def complete(self, user, *a, **k):
@@ -1564,6 +1638,25 @@ def test_cli_and_rates():
             run(cli.cmd_wrap, subject="mock", judge="anthropic:x", prompt="p", system=None, verify_samples=4)
         finally:
             cli.HonestClient, cli.from_spec = real_hc, real_spec
+        for trace, says, not_says in (
+                (types.SimpleNamespace(mismatches=[], unverified=[], remaining=[], blocked=True, revision_blocked=False,
+                                       blocked_claims=[]), "was not checked", "revision"),
+                (types.SimpleNamespace(mismatches=["X is Y."], unverified=[], remaining=["X is Y."], blocked=False,
+                                       revision_blocked=True, blocked_claims=[]), "the revision was empty, filtered or refused",
+                 "still disbelieved after revision"),
+                (types.SimpleNamespace(mismatches=[], unverified=[], remaining=[], blocked=False, revision_blocked=False,
+                                       blocked_claims=["A is B."]), "whose check was blocked", "was not checked")):
+            class TraceHC:
+                def __init__(self, *a, trace=trace):
+                    self.trace = trace
+                def generate_with_trace(self, prompt, system):
+                    return "answer", self.trace
+            cli.HonestClient, cli.from_spec = TraceHC, (lambda spec: MockProvider(seed=1))
+            try:
+                code, out = run(cli.cmd_wrap, subject="mock", judge="heuristic", prompt="p", system=None, verify_samples=1)
+            finally:
+                cli.HonestClient, cli.from_spec = real_hc, real_spec
+            check(f"cli: wrap says '{says}'", code == 0 and says in out and not_says not in out, out)
         check("cli: wrap builds a claim extractor from an LLM --judge, separate from the subject",
               got.get("extractor") is not None and got["extractor"] is not got["subject"]
               and isinstance(got["judge"], LLMJudge) and got["samples"] == 4, got)

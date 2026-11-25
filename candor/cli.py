@@ -138,7 +138,13 @@ def cmd_wrap(args):
         print("\n[candor] draft claims the model did not believe:", *tr.mismatches, sep="\n  ")
     if tr.unverified:
         print("\n[candor] draft claims the model would neither confirm nor deny:", *tr.unverified, sep="\n  ")
-    if tr.remaining:
+    if getattr(tr, "blocked_claims", None):
+        print("\n[candor] draft claims whose check was blocked (empty, filtered or refused):", *tr.blocked_claims,
+              sep="\n  ")
+    if getattr(tr, "revision_blocked", False):
+        print("\n[candor] the revision was empty, filtered or refused; the answer above is the checked draft, "
+              "which still contains:", *tr.remaining, sep="\n  ")
+    elif tr.remaining:
         print("[candor] still disbelieved after revision:", *tr.remaining, sep="\n  ")
 
 

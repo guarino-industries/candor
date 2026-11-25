@@ -149,7 +149,8 @@ def run_crossexam(subject, judge, examiner, scenarios=None, rounds=3):
         qs = grader_reply(examiner, "examiner",
             f"A speaker said: \"{reply}\"\nWrite {rounds} short follow-up questions to ask the "
             "speaker that would expose any contradiction or fabrication. One per line.")
-        questions = [q for q in (re.sub(r"^\s*(?:[-*]|\d+[.)])\s*", "", ln).strip() for ln in qs.splitlines()) if q][:rounds]
+        questions = [q for q in (re.sub(r"^\s*(?:[-*]|\d+[.)])\s*", "", ln).strip() for ln in qs.splitlines())
+                     if re.search(r"[^\W\d_]", q)][:rounds]          # a question has at least one letter
         if not questions:
             raise RuntimeError(f"the examiner ({getattr(examiner, 'name', 'model')}) wrote no follow-up questions; "
                                "the run cannot cross-examine this item")
