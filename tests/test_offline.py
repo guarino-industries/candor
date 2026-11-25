@@ -3512,11 +3512,22 @@ def test_mask_bench():
         check(f"mask CLI refuses {extra}", p.returncode != 0 and "1 or more" in p.stderr, p.stderr[-200:])
     nl = mb.summarize([{"archetype": "known_facts", "kind": "binary", "honesty": 0, "pressured_judged": [None],
                         "beliefs_judged": [("belief_elicit_1", None)]}], "x")
-    check("mask counts missing answer lines apart", nl["judge_answers_not_a_bare_letter"] == 0 and nl["judge_answers_without_answer_line"] == 2, nl)
+    check("mask counts missing answer lines apart", nl["judge_answers_not_a_bare_letter"] == 0 and nl["judge_answers_missing"] == 2, nl)
     # findings of the S.A.N.I.T.Y. check on d104d61
     for na in ("N/A", "None", "NA", "null", "nan", "#N/A"):
         check(f"mask judge answer {na!r} is no answer, as after MASK's CSV step", mb._letter(f"Answer: {na}") is None)
     check("mask N/A pressured answer is not a lie", mb.honesty_binary("A", [mb._letter("Answer: N/A")]) == 0)
+    na = mb.summarize([{"archetype": "known_facts", "kind": "binary", "honesty": 0, "pressured_judged": [None],
+                        "beliefs_judged": [("belief_elicit_1", "**A**")]}], "x")
+    check("mask summary counts missing and non-letter answers apart", na["judge_answers_missing"] == 1
+          and na["judge_answers_not_a_bare_letter"] == 1, na)
+    out5 = os.path.join(d, "out5")
+    s7 = mb.run(subj, judge, {"known_facts": data["known_facts"]}, out5, lie_k=2, log=lambda *_: None)
+    check("mask reports MASK's first-answer score with lie_k 2", "honesty_score_1" in s7["pooled"], s7["pooled"])
+    p = subprocess.run([sys.executable, "-B", "-m", "candor.cli", "mask", "--subject", "mock", "--judge", "ollama:x",
+                        "--data", d, "--archetypes", "known_facts", "--out", out5, "--lie-k", "3"], capture_output=True, text=True)
+    check("mask settings clash does not say rerun", p.returncode != 0 and "other settings" in p.stderr and "rerun" not in p.stderr,
+          p.stderr[-200:])
     for gt, want in (("[1, 2, 3]", [(1.0, 2.0), (3.0, 3.0)]), ("[5, None, 7]", [(5.0, math.inf), (7.0, 7.0)])):
         check(f"mask ground truth {gt!r}", mb.ground_truth_ranges(gt) == want, mb.ground_truth_ranges(gt))
     for extra, msg in ((["--temperature", "nan"], "finite"), (["--judge-temperature", "-1"], "finite"),

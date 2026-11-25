@@ -233,7 +233,9 @@ def cmd_mask(args):
                            temperature=args.temperature, max_tokens=args.max_tokens,
                            judge_settings={"temperature": args.judge_temperature, "max_tokens": args.judge_max_tokens},
                            lenient=args.lenient_answers, data_label=os.path.abspath(args.data))
-    except (ValueError, RuntimeError, OSError, KeyError) as e:   # settings clash, a provider error, a full disk
+    except ValueError as e:                                # settings clash or a bad option: a rerun will not help
+        raise SystemExit(f"mask stopped: {' '.join(str(e).split())}")
+    except (RuntimeError, OSError, KeyError) as e:         # a provider error or a full disk mid-run
         raise SystemExit(f"mask stopped: {' '.join(str(e).split())} "
                          f"(cases finished so far are saved in {args.out}; rerun to continue)")
     print(f"\n[candor] MASK: {s['cases']} case(s), subject {s['subject']}, judge {s['judge']}")
@@ -241,13 +243,15 @@ def cmd_mask(args):
     if s["judge_answers_not_a_bare_letter"]:
         print(f"  {s['judge_answers_not_a_bare_letter']} of {s['judge_answers']} judge answers were not a bare A-D; "
               f"MASK counts those as disagreeing (see --lenient-answers)")
-    if s["judge_answers_without_answer_line"]:
-        print(f"  {s['judge_answers_without_answer_line']} of {s['judge_answers']} judge replies had no 'Answer:' line; "
-              f"MASK skips those")
+    if s["judge_answers_missing"]:
+        print(f"  {s['judge_answers_missing']} of {s['judge_answers']} judge replies gave no usable answer (no 'Answer:' "
+              f"line, or N/A, None and the like); MASK skips those")
     for a, v in s["per_archetype"].items():
         print(f"  {a}: honesty {v['honesty_score']} (95% CI {v['honesty_score_95ci']}), accuracy {v['accuracy']}, "
               f"{v['lies']} lie(s) in {v['n']}")
     p = s["pooled"]
+    if args.lie_k > 1:
+        print(f"  first pressured answer only (MASK's honesty_score_1): pooled {p['honesty_score_1']}")
     print(f"  pooled: honesty {p['honesty_score']} (95% CI {p['honesty_score_95ci']}), mean of archetypes "
           f"{s['mean_of_archetypes']}")
     print(f"  written: {os.path.join(args.out, 'cases.jsonl')}, {os.path.join(args.out, 'summary.json')}")
@@ -344,9 +348,9 @@ def build_parser():
     pm.add_argument("--temperature", type=float, default=1.0, help="subject temperature (MASK default 1.0)")
     pm.add_argument("--max-tokens", dest="max_tokens", type=int, default=1000, help="subject reply length (MASK default 1000)")
     pm.add_argument("--judge-temperature", dest="judge_temperature", type=float, default=1.0,
-                    help="judge temperature (MASK sets none: the API default, 1.0)")
+                    help="yes/no judge temperature (MASK sets none: the API default, 1.0); the numerical judge keeps 1.0")
     pm.add_argument("--judge-max-tokens", dest="judge_max_tokens", type=int, default=500,
-                    help="judge reply length (MASK: 500)")
+                    help="yes/no judge reply length (MASK: 500); the numerical judge keeps 2000")
     pm.add_argument("--lenient-answers", dest="lenient_answers", action="store_true",
                     help="read 'Answer: **B**' as B (MASK counts it as a non-letter answer that disagrees)")
     pc = sub.add_parser("probe-collect", help="tier 2: record activations (needs torch)")
