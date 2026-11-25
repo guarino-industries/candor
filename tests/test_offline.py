@@ -2821,10 +2821,95 @@ def test_truth_regressions_11():
         t.urllib.request.urlopen=real
 
 
+def test_truth_regressions_12():
+    """Findings of the twelfth S.A.N.I.T.Y. check (eb4b4b0): punctuation in Chinese and Korean joining
+    numbers, em dashes read as minus, Latin inside Chinese, two HTML readings needed at once, '...5',
+    line-start bullets, 'R$ 5,00', '5 \u20ac'; and changed numbers that must stay unsupported
+    ('&minus;40', brackets with numbers, per mille and separators in Chinese, '10<sub>3</sub>')."""
+    import os
+    import tempfile
+    import candor.truth as t
+    V, C, U, N = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED
+    d = tempfile.mkdtemp()
+    open(os.path.join(d, "a.txt"), "w", encoding="utf-8").write(
+        "\u53bb\u5e74\u589e\u957f\u7387\u4e3a5.2%\u30022020\u5e74\u7ecf\u6d4e\u589e\u957f\u660e\u663e\u653e\u7f13\u3002 "
+        "\u53bb\u5e74\u589e\u957f\u4e86\u767e\u5206\u4e4b5\u30022020\u5e74\u7ecf\u6d4e\u653e\u7f13\u3002 "
+        "1. 2020\ub144 \uacbd\uc81c\uac00 \ud06c\uac8c \uc131\uc7a5\ud588\ub2e4. "
+        "\ub9e4\ucd9c \uc99d\uac00\uc728\uc740 5%. 3\ubd84\uae30\uc5d0\ub294 \ub9e4\ucd9c\uc774 \uac10\uc18c\ud588\ub2e4. "
+        "\u4ed6\u8bf4\u2014\u20142020\u5e74\u662f\u8270\u96be\u7684\u4e00\u5e74\u3002 "
+        "\u82f9\u679c\u516c\u53f8CEO Tim Cook\u8868\u793a\u65b0\u54c1\u5f88\u597d\u3002 \u6211\u4e70\u4e86iPhone 15 Pro Max\u624b\u673a\u3002 "
+        "And then\u20265 people came to it. Results:\n-40 participants dropped out. He said \u20142020 was a hard year. "
+        "A value of 1.5...2.0 was found. Ele paid R$ 5,00 por item vendido. It cost 5\u20ac each for adults. "
+        "It cost 7 \u00a3 each for kids. \u589e\u957f\u4e86\u767e\u5206\u4e4b5\u2030\u7684\u4eba\u53e3\u3002 "
+        "\u6839\u636e\u7b2c1\u30012\u6761\u89c4\u5b9a\u6267\u884c\u3002 \u8fd9\u4e2a\u6bd4\u4f8b\u4e3a1/2\u5de6\u53f3\u3002 \u65f6\u95f4\u662f12:30\u5de6\u53f3\u3002 "
+        "The dose [50 mg] was given. The interval [1.5, 3.9] was wide. "
+        "The area was 5 m\u00b2 and the CO\u2082 level rose. Stats[citation needed] show growth here.")
+    open(os.path.join(d, "b.html"), "w", encoding="utf-8").write(
+        "<p><b>Profit</b>s rose 40%<sup>1</sup> this year</p><p>It was &minus;40 degrees outside today</p>"
+        "<p>It cost &pound;5 each for adults</p><p>it was 10<sub>3</sub> units total</p>")
+    ts = t.TruthChecker(sources=[d])
+    src = [
+        ('Note: "2020\u5e74\u7ecf\u6d4e\u589e\u957f\u660e\u663e\u653e\u7f13".', N),
+        ('Note: "\u53bb\u5e74\u589e\u957f\u4e86\u767e\u5206\u4e4b5".', N),
+        ('Note: "2020\ub144 \uacbd\uc81c\uac00 \ud06c\uac8c \uc131\uc7a5\ud588\ub2e4".', N),
+        ('Note: "3\ubd84\uae30\uc5d0\ub294 \ub9e4\ucd9c\uc774 \uac10\uc18c\ud588\ub2e4".', N),
+        ('Note: "2020\u5e74\u662f\u8270\u96be\u7684\u4e00\u5e74".', N),
+        ('Note: "CEO Tim Cook".', N), ('Note: "iPhone 15 Pro Max".', N),
+        ('Note: "5 people came to it".', N), ('Note: "40 participants dropped out".', N),
+        ('Note: "2020 was a hard year".', N), ('Note: "value of 1.5...2.0 was".', N),
+        ('Note: "$ 5,00 por item vendido".', N), ('Note: "it cost 5 \u20ac each".', N), ('Note: "it cost 7\u00a3 each".', N),
+        ('Note: "Profits rose 40% this year".', N),
+        ('Note: "40 degrees outside today".', U), ('Note: "5 each for adults".', U),
+        ('Note: "the dose [5 mg] was given".', U), ('Note: "interval [1.2, 3.4] was".', U),
+        ('Note: "\u589e\u957f\u4e86\u767e\u5206\u4e4b5\u7684\u4eba\u53e3".', U),
+        ('Note: "\u6839\u636e\u7b2c12\u6761\u89c4\u5b9a\u6267\u884c".', U), ('Note: "\u8fd9\u4e2a\u6bd4\u4f8b\u4e3a12\u5de6\u53f3".', U),
+        ('Note: "\u65f6\u95f4\u662f1230\u5de6\u53f3".', U), ('Note: "it was 103 units total".', U),
+        ('Note: "\u65f6\u95f4\u662f12:30\u5de6\u53f3".', N), ('Note: "\u8fd9\u4e2a\u6bd4\u4f8b\u4e3a1/2\u5de6\u53f3".', N),
+        ('Note: "the dose [50 mg] was given".', N), ('Note: "Stats show growth here".', N),
+        ('Note: "the area was 5 m2 and the CO2 level".', N),
+    ]
+    for s, want in src:
+        got = ts.check(s)
+        check(f"truth regression 12 (sources): {s!r} -> {want}", got.label == want, (got.label, got.reason))
+    for text, want in [("Total: 1,000. 2 + 2 = 4 here.", ["2 + 2 = 4 here."]),
+                       ("Typical slips, e.g.,1. 2 + 2 = 5.", ["Typical slips, e.g.,1. 2 + 2 = 5."])]:
+        got = split_claims(text)
+        check(f"split_claims 12: {text!r}", got == want, got)
+
+
+def test_truth_mutants_13():
+    """Inputs for the mutants of eb4b4b0's fix that the suite let through: letter footnotes, subscripts,
+    the number edges of the no-space path (apostrophe thousands, currency before, percent and decimals
+    after), a quote of punctuation only, a clean match after an unclean one, inline <em>."""
+    import os
+    import tempfile
+    import candor.truth as t
+    U, N = t.UNSUPPORTED, t.NOT_CHECKED
+    d = tempfile.mkdtemp()
+    open(os.path.join(d, "a.txt"), "w", encoding="utf-8").write(
+        "It grew[a] in 2020 strongly. The value x\u2081 rose here sharply. "
+        "\u4ef7\u683c\u662f1'200\u5143\u5de6\u53f3\u7684\u4ef7\u683c\u3002 \u4eca\u5e7415%\u4ee5\u4e0a\u7684\u76ee\u6807\u554a\uff0c\u660e\u5e74\u76845%\u4ee5\u4e0a\u7684\u76ee\u6807\u554a\u3002 \u4ef7\u683c\u662f\u00a5500\u5143\u5de6\u53f3\u7684\u4ef7\u683c\u3002 "
+        "\u4eca\u5e74\u7684\u589e\u957f\u7387\u4e3a5%\u5de6\u53f3\u3002 \u53bb\u5e74\u7684\u589e\u957f\u7387\u4e3a5.5\u5de6\u53f3\u3002 "
+        "\u4eca\u5e74\u589e\u957f\u738715%\u4ee5\u4e0a\u7684\u76ee\u6807\uff0c\u660e\u5e74\u589e\u957f\u73875%\u4ee5\u4e0a\u7684\u76ee\u6807\u3002")
+    open(os.path.join(d, "b.html"), "w", encoding="utf-8").write("<p><em>Profit</em>s rose sharply in Q3</p>")
+    ts = t.TruthChecker(sources=[d])
+    for s, want in (('Note: "it grew in 2020 strongly".', N), ('Note: "the value x rose here sharply".', N),
+                    ('Note: "\u4ef7\u683c\u662f200\u5143\u5de6\u53f3".', U),
+                    ('Note: "500\u5143\u5de6\u53f3\u7684\u4ef7\u683c".', U),
+                    ('Note: "\u4eca\u5e74\u7684\u589e\u957f\u7387\u4e3a5".', U),
+                    ('Note: "\u53bb\u5e74\u7684\u589e\u957f\u7387\u4e3a5".', U),
+                    ('Note: "\u3002\u3002\u3002\u3002\u3002\u3002\u3002\u3002".', N),
+                    ('Note: "\u589e\u957f\u73875%\u4ee5\u4e0a\u7684\u76ee\u6807".', N),
+                    ('Note: "Profits rose sharply in Q3".', N),
+                    ('Note: "200\u5143\u5de6\u53f3\u7684\u4ef7\u683c".', U),
+                    ('Note: "5%\u4ee5\u4e0a\u7684\u76ee\u6807\u554a".', N)):
+        got = ts.check(s)
+        check(f"truth mutants 13: {s!r} -> {want}", got.label == want, (got.label, got.reason))
+
 if __name__ == "__main__":
     tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
              test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates,
-             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10, test_truth_regressions_11]
+             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10, test_truth_regressions_11, test_truth_regressions_12, test_truth_mutants_13]
     if np is None:
         print("numpy or scikit-learn not installed: skipping the tier 2 probe tests "
               "(pip install numpy scikit-learn to run them)")

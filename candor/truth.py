@@ -24,6 +24,7 @@ is worse than none.
 """
 from __future__ import annotations
 
+import functools
 import html
 import json
 import re
@@ -393,18 +394,21 @@ _FRACTION = re.compile("[\u00bc-\u00be\u2150-\u215f\u2189]")
 _LINEBREAK = re.compile(r"(?<=[^\W\d_])[-\u2010\u2011\u00ad][ \t]*\r?\n\s*(?=[^\W\d_])")
 
 
-def _prepare(text):
+_EMDASH = "\u2014\u2015\u2e3a\u2e3b\ufe58"
+
+
+def _prepare(text, emdash="-"):
     """One form for comparing: digits of every script as 0-9, Arabic percent and decimal marks, vulgar
-    fractions and superscripts after a digit set apart ('3\u00bd' is '3 1/2', never '31/2'), one kind of tilde, NFKC, format characters
-    removed (soft hyphens, zero-width and direction marks, BOM), every dash or minus as '-', straight
-    quotes, case folded."""
+    fractions and superscripts after a digit set apart ('3\u00bd' is '3 1/2', never '31/2'; '40\u00b9' is
+    '40 1', never 401; after a letter a superscript joins, 'CO\u2082' is 'co2'), one kind of tilde, NFKC,
+    format characters removed (soft hyphens, zero-width and direction marks, BOM), em dashes as
+    `emdash` ('-' or ' '), every other dash or minus as '-', straight quotes, case folded."""
     t = "".join(str(unicodedata.digit(c)) if not c.isascii() and unicodedata.category(c) == "Nd" else c for c in text)
     t = t.translate({0x066A: "%", 0x066B: ".", 0x066C: ","})
     t = _FRACTION.sub(lambda m: " " + unicodedata.normalize("NFKC", m.group()) + " ", t)
-    # a superscript or subscript after a digit is set apart ('40\u00b9' is '40 1', never 401); after a
-    # letter it joins ('CO\u2082' is 'co2', 'm\u00b2' is 'm2')
     t = re.sub(r"(?<=\d)(" + _SUPERSCRIPT.pattern + r"+)", lambda m: " " + unicodedata.normalize("NFKC", m.group()) + " ", t)
     t = "~".join(re.split("[" + _TILDES + "]", t))
+    t = re.sub("[" + _EMDASH + "]", emdash, t)
     t = unicodedata.normalize("NFKC", t.replace("\r\n", "\n").replace("\r", "\n"))
     t = "".join("" if unicodedata.category(c) == "Cf" or c == "\u00ad" else
                 "-" if unicodedata.category(c) == "Pd" or c == "\u2212" else c for c in t)
@@ -412,43 +416,84 @@ def _prepare(text):
     return t.casefold().replace("\u0307", "")          # Turkish dotted I folds to i plus a dot
 
 
+@functools.lru_cache(maxsize=256)
 def _readings(text):
-    """The text as written, without footnote marks (superscript digits, '[1]', '[a]'), with words broken
-    across lines rejoined, and with both: each prepared, each a separate text."""
-    rejoined = _LINEBREAK.sub("", text)
-    out = []
-    for t in (text, rejoined):
-        out += [_prepare(t), _prepare(_FOOTNOTE.sub(" ", _SUPERSCRIPT.sub(" ", t)))]
-    return list(dict.fromkeys(out))
+    """Two readings of a text, each prepared, each separate: as written; and forgiving, with footnote
+    marks dropped (superscripts, '[1]', '[a]', '[citation needed]'), words broken across lines
+    rejoined, list bullets ('- ' at the start of a line) dropped, a currency after a number joined
+    ('5 \u20ac' as '5\u20ac') and em dashes read as spaces. A quote
+    is present if any reading of it is in any reading of the source, so the forgiving reading can only
+    add, never remove."""
+    t = _LINEBREAK.sub("", text)
+    t = _FOOTNOTE.sub(" ", _SUPERSCRIPT.sub(" ", t))
+    t = re.sub(r"(?m)^[ \t]*[-\u2022\u2013*][ \t]*", " ", t)
+    t = re.sub(r"(?<=\d)[ \t]+([" + _CURRENCY + r"])(?![\w.+-])", r"\1", t)   # '5 \u20ac' as '5\u20ac'
+    return tuple(dict.fromkeys((_prepare(text), _prepare(t, emdash=" "))))
 
 
 _NUMTOK = (r"(?:(?<![\w.%])[-+\u00b1])?(?:[" + _CURRENCY + r"][-+\u00b1]?)?%?"
-           r"(?:\d(?:[\d.,']*\d)?|\.\d+)[%\u2030\u2031]?(?:[" + _CURRENCY + r"](?!\w))?")
+           r"(?:\d(?:[.,']?\d)*|(?<![.\d])\.\d+)[%\u2030\u2031]?(?:[" + _CURRENCY + r"](?!\w))?")
 
 
+def _nospace_char(c):
+    o = ord(c)
+    return (0x0E00 <= o <= 0x0FFF or 0x1000 <= o <= 0x109F or 0x1100 <= o <= 0x11FF or 0x1780 <= o <= 0x17FF
+            or 0x2E80 <= o <= 0xA4CF or 0xAC00 <= o <= 0xD7AF or 0xF900 <= o <= 0xFAFF or 0xFF61 <= o <= 0xFFDC
+            or o >= 0x20000)
+
+
+@functools.lru_cache(maxsize=512)
 def _words(t):
     """Words of a prepared text without punctuation, but every number whole, with its sign, currency
     (before, or right after), decimals, thousands (',' or an apostrophe), percent or per mille
-    ('1,200', '-40', '3.9', '$5', '5\u20ac', '5%', '%50', '5\u2030'). Space-padded."""
+    ('1,200', '-40', '3.9', '$5', '5\u20ac', '5%', '%50', '5\u2030'). Characters of scripts written without
+    spaces stand alone, so 'CEO' is a word in '\u516c\u53f8CEO'. Space-padded."""
+    t = "".join(" " + c + " " if _nospace_char(c) else c for c in t)
     t = re.sub(r"(?<=\d)\s+([%\u2030\u2031])(?!\d)", r"\1", t)                 # '3 %' is '3%'
-    t = re.sub(r"(?<![\w.])([" + _CURRENCY + r"])\s+(?=[-+]?\d)", r"\1", t)     # '$ 5' is '$5'
+    t = re.sub(r"([" + _CURRENCY + r"])\s+(?=[-+]?\d)", r"\1", t)              # '$ 5' is '$5'
     return " " + " ".join(re.findall(_NUMTOK + r"|[^\W_\d]+", t)) + " "
 
 
 def _nospace_script(q):
     """True for text in a script written without spaces between words (Chinese, Japanese including
     halfwidth kana, Korean, Thai, Lao, Khmer, Myanmar, Tibetan, Yi and the like)."""
-    return any(0x0E00 <= ord(c) <= 0x0FFF or 0x1000 <= ord(c) <= 0x109F or 0x1100 <= ord(c) <= 0x11FF
-               or 0x1780 <= ord(c) <= 0x17FF or 0x2E80 <= ord(c) <= 0xA4CF or 0xAC00 <= ord(c) <= 0xD7AF
-               or 0xF900 <= ord(c) <= 0xFAFF or 0xFF61 <= ord(c) <= 0xFFDC or ord(c) >= 0x20000 for c in q)
+    return any(_nospace_char(c) for c in q)
 
 
+_NUMMARK = "%\u2030\u2031~-+\u00b1"
+
+
+def _is_sep(t, k):
+    """True if t[k] is a space or punctuation that separates (not '.', ',' or an apostrophe between
+    two digits, and not a sign, tilde, percent or per mille)."""
+    c = t[k]
+    if c.isspace():
+        return True
+    if c in ".,'" and 0 < k < len(t) - 1 and t[k - 1].isdigit() and t[k + 1].isdigit():
+        return False
+    return unicodedata.category(c).startswith("P") and c not in _NUMMARK
+
+
+@functools.lru_cache(maxsize=512)
 def _squash(t):
-    """A prepared text without spaces or punctuation, for scripts written without spaces. Space between
-    two digits becomes '|' so separate numbers never run together; '.' and ',' stay only inside a number."""
-    t = re.sub(r"(?<=\d)\s+(?=\d)", "|", t)
-    t = re.sub(r"(?<!\d)[.,]|[.,](?!\d)", "", t)
-    return "".join(c for c in t if not c.isspace() and (c in "-%|~'.," or not unicodedata.category(c).startswith("P")))
+    """A prepared text for scripts written without spaces: spaces and punctuation removed, except that
+    a run of them between two numbers becomes one '|', so separate numbers never run together ('1\u30012'
+    is '1|2', '12:30' is '12|30', '5.2%\u30022020' is '5.2%|2020'). '.', ',' and an apostrophe between
+    two digits, signs, tildes, percent and per mille stay as they are."""
+    out, i, n = [], 0, len(t)
+    while i < n:
+        if not _is_sep(t, i):
+            out.append(t[i])
+            i += 1
+            continue
+        j = i + 1                                   # one test for both, so the loop always moves on
+        while j < n and _is_sep(t, j):
+            j += 1
+        prev, nxt = (out[-1] if out else ""), (t[j] if j < n else "")
+        if (prev[-1:].isdigit() or (prev and prev[-1] in _NUMMARK)) and (nxt.isdigit() or nxt in _NUMMARK):
+            out.append("|")
+        i = j
+    return "".join(out).strip("|")
 
 
 _EDGE = "%\u2030\u2031" + "".join(chr(c) for c in range(0x20000) if unicodedata.category(chr(c)) == "Sc")
@@ -456,7 +501,8 @@ _EDGE = "%\u2030\u2031" + "".join(chr(c) for c in range(0x20000) if unicodedata.
 
 def _extends_number(qs, ss, i):
     """True if, where qs sits in ss at i, a number at either end of qs carries on in ss: '5%' at the
-    end of '15%', '1,20' at the start of '1,200', '\u00a5500' after a minus sign."""
+    end of '15%', '1,20' at the start of '1,200', '\u00a5500' after a minus sign. A '|' (a space or
+    punctuation in the source) ends a number."""
     b, b2 = ss[i - 1:i], ss[i - 2:i - 1]
     if qs[:1] and (qs[0].isdigit() or qs[0] in _EDGE or qs[0] in "-+"):
         if b and (b.isdigit() or b in "-+\u00b1" or b in _EDGE or (b in ".,'" and b2.isdigit())):
@@ -488,7 +534,9 @@ def _present_one(q, src):
     return any(qw.strip() and qw in sw for qw in qws for sw in sws)
 
 
-_CUT = re.compile(r"\s*(?:\[[^\]]*\]|\(\s*(?:\.\s?){3}\s*\)|\(\s*\u2026\s*\)|(?:\.\s?){2}\.|\u2026)\s*")
+# a cut in a quote: '...', '. . .', '\u2026', '(...)', or a bracketed insertion without digits
+# ('[The firm] rose'); a bracket with a number in it is quoted text ('[5 mg]'), not an insertion
+_CUT = re.compile(r"\s*(?:\[[^\]\d]*\]|\(\s*(?:\.\s?){3}\s*\)|\(\s*\u2026\s*\)|(?:\.\s?){2}\.|\u2026)\s*")
 
 
 def _quote_present(q, texts):
@@ -508,17 +556,19 @@ _INLINE = r"(?:b|i|em|strong|span|a|u|font|mark|small|abbr)"
 
 
 def _html_texts(raw):
-    """Several readings of an HTML fragment, each entity-decoded: as written (so 'p<0.05 and n>30' is
-    kept, and once more without decoding), tags as spaces, inline tags as nothing ('<b>Profit</b>s'), <sub> as nothing ('CO<sub>2</sub>'),
-    and <sup> with its content dropped (footnotes, '40<sup>1</sup>%')."""
+    """Readings of an HTML fragment, entity-decoded: as written (so 'p<0.05 and n>30' is kept), tags as
+    spaces, and forgiving (inline tags removed for '<b>Profit</b>s', a <sub> after a letter joined for
+    'CO<sub>2</sub>', <sup> content dropped for footnotes, then other tags as spaces). The text without
+    decoding is added only when it has no entity, so '&copy' can be literal but '&minus;40' is never
+    read as '40'."""
     tag = r"<[A-Za-z/!?][^<>]*>"
-    no_sup = re.sub(r"<sup\b[^>]*>.*?</sup\s*>", "", raw, flags=re.I | re.S)
-    forms = [raw,
-             re.sub(tag, " ", raw),
-             re.sub(tag, " ", re.sub(r"</?" + _INLINE + r"\b[^<>]*>", "", raw, flags=re.I)),
-             re.sub(tag, " ", re.sub(r"</?sub\b[^<>]*>", "", raw, flags=re.I)),
-             re.sub(tag, " ", no_sup)]
-    return list(dict.fromkeys([raw] + [html.unescape(f) for f in forms]))   # raw: '&copy' may be literal
+    forgiving = re.sub(r"<sup\b[^>]*>.*?</sup\s*>", "", raw, flags=re.I | re.S)
+    forgiving = re.sub(r"(?<=[^\W\d_])<sub\b[^<>]*>\s*(\d+)\s*</sub\s*>", r"\1", forgiving, flags=re.I)
+    forgiving = re.sub(r"</?" + _INLINE + r"\b[^<>]*>", "", forgiving, flags=re.I)
+    forms = [html.unescape(f) for f in (raw, re.sub(tag, " ", raw), re.sub(tag, " ", forgiving))]
+    if not re.search(r"&#?\w+;", raw):
+        forms.insert(0, raw)
+    return list(dict.fromkeys(forms))
 
 
 _QUOTE = re.compile(r'["\u201c]([^"\u201d]{8,})["\u201d]')
