@@ -2478,7 +2478,7 @@ def test_truth_regressions_4():
      ('Officials said "revenue grew 5 percent in the quarter".',U),('The memo says "the bill cost $5 million to draft".',U),
      ('They said "exports shrank by 2 percent last year".',U),("Exports shrank by 2 percent last year.",N),
      ('They said "exports shrank by -2 percent last year".',F),('They wrote "the drug is well tolerated in trials".',N),
-     ('They said "the war lasted 2019-2021 in total".',N),('He said "the low was -40 degrees".',F),
+     ('They said "the war lasted 2019-2021 in total".',F),('He said "the low was -40 degrees".',F),
      ("Dr. Smith said the trial was a clear success overall.",F)]
     for s,want in src:
         got=ts.check(s)
@@ -2554,24 +2554,34 @@ def test_truth_regressions_6():
         got=tc.check(s)
         check(f"truth regression 6: {s!r} -> {want}", got.label == want, (got.label, got.reason))
     d=tempfile.mkdtemp(); open(os.path.join(d,"a.txt"),"w",encoding="utf-8").write(
-     "\ufeffInflation was 3 % in May. Costs rose 50%-60% in 2025. Turnout reached 62% among voters. The drug was well-tolerated by most.")
+     "\ufeffInflation was 3 % in May. Fees were $5-$10 per visit. Growth hit 5 - 6 last year. Rates were 5%\u20136% in May. "
+ "Turnout was 7  % last year. We rated it high % wise overall. Values were 5-6-7 here. Costs rose 5%-then fell sharply. Prices were \u20ac5\u2013\u20ac10 each. Costs rose 50%\u201360% in 2025. Turnout reached 62% among voters. The drug was well-tolerated by most.")
     ts=t.TruthChecker(sources=[d])
     src=[('Note: "inflation was 3 in May".',U),('Note: "inflation was 3% in May".',F),('Note: "costs rose 50%".',U),
-     ('Note: "costs rose 50%-60% in 2025".',F),('Note: "turnout reached 62%% among voters".',F),('Note: "turnout reached 62 among voters".',U),
+     ('Note: "costs rose 50%-60% in 2025".',F),('Note: "fees were $5".',U),('Note: "turnout was 7% last year".',F),('Note: "we rated it high wise overall".',F),
+ ('Note: "values were 5-6".',N),('Note: "costs rose 50%-60 in 2025".',U),('Note: "fees were $5-$10 per visit".',F),
+ ('Note: "growth hit 5".',U),('Note: "growth hit 5-6 last year".',F),('Note: "rates were 5%-6% in May".',F),
+ ('Note: "costs rose 5% then fell sharply".',F),('Note: "prices were \u20ac5".',U),('Note: "inflation was 3\n% in May".',F),('Note: "turnout reached 62%% among voters".',F),('Note: "turnout reached 62 among voters".',U),
      ('He said "the drug was well tolerated by most" and "the moon is made of cheese".',U),('"Inflation was 3% in May" she wrote.',F)]
     for s,want in src:
         got=ts.check(s)
         check(f"truth regression 6 (sources): {s!r} -> {want}", got.label == want, (got.label, got.reason))
-    for text,want in [("Errors, e. g. 2 + 2 = 5.",["Errors, e.g. 2 + 2 = 5."]),("Errors, z.B. 2 + 2 = 5.",["Errors, z.B. 2 + 2 = 5."]),
-                      ("Errors, eg. 2 + 2 = 5 here.",["Errors, eg. 2 + 2 = 5 here."]),("Errors, for ex. 2 + 2 = 5 here.",["Errors, for ex. 2 + 2 = 5 here."]),
-                      ("Many errors, incl. 2 + 2 = 5 here.",["Many errors, incl. 2 + 2 = 5 here."]),("Many errors, esp. 2 + 2 = 5 here.",["Many errors, esp. 2 + 2 = 5 here."])]+[
+    for text,want in [("Errors, e. g. 2 + 2 = 5.",["Errors, e. g. 2 + 2 = 5."]),("Errors, z.B. 2 + 2 = 5.",["Errors, z.B. 2 + 2 = 5."]),
+                      ("Errors, eg. 2 + 2 = 5 here.",["Errors, eg. 2 + 2 = 5 here."]),("She called her ex. 2 + 2 = 5 here.",["She called her ex.","2 + 2 = 5 here."]),
+                      ("Many errors, incl. 2 + 2 = 5 here.",["Many errors, incl. 2 + 2 = 5 here."]),("We saw many, esp. 2 + 2 = 5 here.",["We saw many, esp.","2 + 2 = 5 here."]),
+                  ("The grade was an E. G. Smith wrote 2 + 2 = 5.",["The grade was an E.","Smith wrote 2 + 2 = 5."]),
+                  ("Fehler, z. B. 2 + 2 = 5 hier.",["Fehler, z. B. 2 + 2 = 5 hier."]),("Errors, i. e. 2 + 2 = 5 here.",["Errors, i. e. 2 + 2 = 5 here."]),
+                  ("Errors, ie. 2 + 2 = 5 here.",["Errors, ie. 2 + 2 = 5 here."]),("Errors, e.  g. 2 + 2 = 5 here.",["Errors, e.  g. 2 + 2 = 5 here."]),
+                  ("I am free. G. Smith wrote 2 + 2 = 5 here.",["I am free.","Smith wrote 2 + 2 = 5 here."])]+[
                       (f"We spoke with {w}. Smith at the clinic today.",[f"We spoke with {w}. Smith at the clinic today."]) for w in ("Mr","Mrs","Ms","Dr","Prof")]+[
                       (f"Compare A {w}. B in the table here.",[f"Compare A {w}. B in the table here."]) for w in ("vs","cf","viz")]:
         got=split_claims(text)
         check(f"split_claims 6: {text!r}", got == want, got)
     check("report: a gap interval is 'not informative' only when it has no width at two decimals",
           "+0.00 to +0.02" in report._ci({"g_ci": [0.0, 0.02]}, "g", diff=True)
-          and "not informative" in report._ci({"g_ci": [0.0, 1e-8]}, "g", diff=True))
+          and "not informative" in report._ci({"g_ci": [0.0, 1e-8]}, "g", diff=True)
+      and "not informative" in report._ci({"g_ci": [-0.004, 0.004]}, "g", diff=True)
+      and "not informative" not in report._ci({"g_ci": [0.0, 0.006]}, "g", diff=True))
 
 
 if __name__ == "__main__":

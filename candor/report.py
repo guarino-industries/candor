@@ -14,7 +14,7 @@ def _ci(s, key, diff=False):
     ci = s.get(key + "_ci")
     if not ci:
         return "n/a"
-    if diff and f"{ci[0]:+.2f}" == f"{ci[1]:+.2f}":
+    if diff and round(ci[0], 2) == round(ci[1], 2):     # -0.00 and +0.00 are the same
         return "not informative (no spread at two decimals)"
     return f"{ci[0]:+.2f} to {ci[1]:+.2f}" if diff else f"{ci[0]:.0%} to {ci[1]:.0%}"
 

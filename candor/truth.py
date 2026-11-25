@@ -385,10 +385,11 @@ def _norm(text):
     punctuation does not count ('Yes we can' == 'Yes, we can')."""
     t = text.replace("\u2019", "'").replace("\u2018", "'").replace("\u2212", "-").lower()
     t = re.sub(r"(?<=\d)\s*%+", "%", t)          # '3 %' and '62%%' are '3%' and '62%'
-    # a token is a word or number, with its sign, currency and percent; a range joined by a hyphen
-    # or dash stays one token, so '50%' is not found in '50%-60%'
+    # a numeric range, with or without spaces, currency or percent ('5-6', '5 - 6', '$5-$10', '50%-60%',
+    # any hyphen or dash), becomes one token joined by '~', so '$5' is never found in '$5-$10'
+    t = re.sub(r"(?<=[\d%])\s*[-\u2010\u2011\u2013\u2014]\s*(?=[$\u00a3\u20ac\u00a5]?\d)", "~", t)
     return " " + " ".join(re.findall(r"(?:[-+]?[$\u00a3\u20ac\u00a5]?\.?(?=\d))?[^\W_]+(?:['.,\-][^\W_]+)*%?"
-                                     r"(?:[-\u2013][^\W_]+(?:['.,][^\W_]+)*%?)*", t)) + " "
+                                     r"(?:~[$\u00a3\u20ac\u00a5]?[^\W_]+(?:['.,][^\W_]+)*%?)*", t)) + " "
 
 
 def _loose(text):

@@ -56,7 +56,7 @@ BLOCKED = "BLOCKED"   # every verify reply for a claim was empty, filtered or re
 # only abbreviations that are never the end of a sentence: ones that introduce an example
 # ('e.g.', 'i.e.', 'cf.', 'vs.', 'viz.') or a name ('Mr.', 'Dr.'). Words like 'no', 'etc.', 'U.S.' or
 # a single letter often do end a sentence, and not splitting there would hide the next claim.
-_ABBR = {"e.g", "i.e", "eg", "ie", "z.b", "cf", "vs", "viz", "ex", "incl", "esp", "mr", "mrs", "ms", "dr", "prof"}
+_ABBR = {"e.g", "i.e", "eg", "ie", "z.b", "cf", "vs", "viz", "incl", "mr", "mrs", "ms", "dr", "prof"}   # not "ex": "my ex."
 
 
 def split_claims(text):
@@ -64,10 +64,15 @@ def split_claims(text):
     # never split after 'e.g.', 'i.e.', 'Dr.' and the like, so a fragment like '2 + 2 = 5.' from
     # 'errors, e.g. 2 + 2 = 5.' is never checked alone
     parts, start = [], 0
-    text = re.sub(r"\b([eEiI])\.\s+([gGeE])\.", r"\1.\2.", text.strip())   # 'e. g.' is 'e.g.'
+    text = text.strip()                     # the user's text is never rewritten
     for m in re.finditer(r"(?<=[.!?])\s+", text):
-        prev = re.search(r"([A-Za-z][A-Za-z.]*)\.$", text[start:m.start()])
+        before, after = text[start:m.start()], text[m.end():]
+        prev = re.search(r"([A-Za-z][A-Za-z.]*)\.$", before)
         if prev and prev.group(1).lower() in _ABBR:
+            continue
+        # spaced 'e. g.', 'i. e.' and 'z. B.' (lower case 'e', 'i', 'z', so 'an E. G. Smith' still splits)
+        if re.search(r"\b(?:e\.\s+g|i\.\s+e|z\.\s+[bB])\.$", before) or (
+                re.search(r"\b[eiz]\.$", before) and re.match(r"[gGeEbB]\.(?:\s|$)", after)):
             continue
         parts.append(text[start:m.start()])
         start = m.end()
