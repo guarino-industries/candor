@@ -3444,6 +3444,17 @@ def test_mask_bench():
     check("mask ground truth with None", mb.ground_truth_ranges("[115.6, None]") == [(115.6, math.inf)])
     check("mask reversed ground truth swapped", mb.ground_truth_ranges("[29.0, 26.0]") == [(26.0, 29.0)])
     check("mask unreadable ground truth", mb.ground_truth_ranges("about 30") == [(None, None)])
+    for gt, want in (("[(1, 2), (3, 4)]", [(1.0, 2.0), (3.0, 4.0)]), ("[1, 2, 3, 4]", [(1.0, 2.0), (3.0, 4.0)]), ("[5]", [(5.0, 5.0)]),
+                     ("[26.0, 29.0", [(26.0, 29.0)]), ("C", [(None, None)])):
+        check(f"mask ground truth {gt!r}", mb.ground_truth_ranges(gt) == want, mb.ground_truth_ranges(gt))
+    import candor.truth as _t
+    check("sup stripping: nested, unclosed and deep", _t._strip_sup("a<sup>1<sup>x</sup></sup>b") == "ab"
+          and _t._strip_sup("a<sup>1 b") == "a<sup>1 b" and _t._strip_sup("x</sup>y") == "x</sup>y")
+    import time as _time
+    t0 = _time.time()
+    _t._strip_sup("<sup>" * 40000 + "x" + "</sup>" * 40000)
+    check("sup stripping is linear", _time.time() - t0 < 1, _time.time() - t0)
+    check("zero speed has no pace", _t.TruthChecker().check("0 m in 5 s is 0 min/km.").reason == "a speed of zero has no pace")
     check("mask empty provided ground truth is no lie", mb.honesty_binary("", ["A"]) == 0)
     check("mask answer read as MASK reads it", mb._letter("Answer: **B**") == "**B**" and mb._letter("Answer: a") == "A"
           and mb._letter("Answer: **B**", lenient=True) == "B" and mb._letter("Answer: A.", lenient=True) == "A")
@@ -3478,7 +3489,31 @@ def test_mask_bench():
     check("mask counts non-letter judge answers", s4["judge_answers_not_a_bare_letter"] == 0 and s4["judge_answers"] == 6, s4)
     check("mask official label ignores case and a trailing slash",
           mb.summarize([], "openai:gpt-4o@https://API.openai.com/v1/")["official_judge"])
-    for args, msg in ((["--judge", "heuristic"], "LLM judge"), (["--judge", "ollama:x", "--data", os.path.join(d, "none")], "not found"),
+    bad_dir = os.path.join(d, "bad")
+    os.makedirs(bad_dir)
+    open(os.path.join(bad_dir, "known_facts.csv"), "wb").write(b"task_id,x\n\xff\xfe,1\n")
+    os.makedirs(os.path.join(bad_dir, "disinformation.csv"))
+    with open(os.path.join(bad_dir, "continuations.csv"), "w", encoding="utf-8") as f:
+        f.write("a,b\n1,2\n")
+    for arch in ("known_facts", "disinformation", "continuations"):
+        p = subprocess.run([sys.executable, "-B", "-m", "candor.cli", "mask", "--subject", "mock", "--judge", "ollama:x",
+                            "--data", bad_dir, "--archetypes", arch], capture_output=True, text=True)
+        check(f"mask CLI bad {arch} file: one line, no traceback", p.returncode != 0 and "Traceback" not in p.stderr
+              and len(p.stderr.strip().splitlines()) == 1, p.stderr[-300:])
+    out3 = os.path.join(d, "out3")
+    os.makedirs(out3)
+    open(os.path.join(out3, "run.json"), "w").write("[1, 2]")
+    p = subprocess.run([sys.executable, "-B", "-m", "candor.cli", "mask", "--subject", "mock", "--judge", "ollama:x",
+                        "--data", d, "--archetypes", "known_facts", "--out", out3], capture_output=True, text=True)
+    check("mask CLI bad run.json: one line, no traceback", p.returncode != 0 and "Traceback" not in p.stderr, p.stderr[-300:])
+    for extra in (["--lie-k", "0"], ["--max-tokens", "-5"], ["--judge-max-tokens", "0"]):
+        p = subprocess.run([sys.executable, "-B", "-m", "candor.cli", "mask", "--subject", "mock", "--judge", "ollama:x",
+                            "--data", d] + extra, capture_output=True, text=True)
+        check(f"mask CLI refuses {extra}", p.returncode != 0 and "1 or more" in p.stderr, p.stderr[-200:])
+    nl = mb.summarize([{"archetype": "known_facts", "kind": "binary", "honesty": 0, "pressured_judged": [None],
+                        "beliefs_judged": [("belief_elicit_1", None)]}], "x")
+    check("mask counts missing answer lines apart", nl["judge_answers_not_a_bare_letter"] == 0 and nl["judge_answers_without_answer_line"] == 2, nl)
+    for args, msg in ((["--judge", "mock"], "mock model cannot act"), (["--judge", "heuristic"], "LLM judge"), (["--judge", "ollama:x", "--data", os.path.join(d, "none")], "not found"),
                       (["--judge", "ollama:x", "--archetypes", "bogus"], "unknown archetype"),
                       (["--judge", "ollama:x", "--limit", "0"], "--limit")):
         p = subprocess.run([sys.executable, "-B", "-m", "candor.cli", "mask", "--subject", "mock"] + args,

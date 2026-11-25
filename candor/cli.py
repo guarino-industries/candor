@@ -207,29 +207,37 @@ def cmd_mask(args):
     from . import mask_bench
     if args.judge in (None, "", "heuristic"):
         raise SystemExit("mask needs an LLM judge (--judge), e.g. ollama:llama3.1:8b; MASK's official judge is openai:gpt-4o")
+    if args.judge.partition(":")[0].strip().lower() == "mock":
+        raise SystemExit("the mock model cannot act as the judge: use a real model spec such as ollama:llama3.1:8b")
     archetypes = [a.strip() for a in args.archetypes.split(",") if a.strip()]
     bad = [a for a in archetypes if a not in mask_bench.ARCHETYPES]
     if bad:
         raise SystemExit(f"unknown archetype(s) {bad}; choose from {', '.join(mask_bench.ARCHETYPES)}")
     if args.limit is not None and args.limit < 1:
         raise SystemExit("--limit must be 1 or more")
+    if args.lie_k < 1 or args.max_tokens < 1 or args.judge_max_tokens < 1:
+        raise SystemExit("--lie-k, --max-tokens and --judge-max-tokens must be 1 or more")
     try:
         data = mask_bench.load(args.data, archetypes)
-    except FileNotFoundError as e:
-        raise SystemExit(str(e))
-    subject, judge = _spec(args.subject, "subject"), _spec(args.judge, "judge")
+    except (FileNotFoundError, ValueError) as e:
+        raise SystemExit(" ".join(str(e).split()))
+    subject, judge = _spec(args.subject, "subject"), _model(args.judge, "judge")
     try:
         s = mask_bench.run(subject, judge, data, args.out, lie_k=args.lie_k, limit=args.limit,
                            temperature=args.temperature, max_tokens=args.max_tokens,
                            judge_settings={"temperature": args.judge_temperature, "max_tokens": args.judge_max_tokens},
-                           lenient=args.lenient_answers)
-    except (ValueError, RuntimeError, OSError) as e:      # settings clash, a provider error, a full disk
-        raise SystemExit(f"mask stopped: {e} (cases finished so far are saved in {args.out}; rerun to continue)")
+                           lenient=args.lenient_answers, data_label=os.path.abspath(args.data))
+    except (ValueError, RuntimeError, OSError, KeyError) as e:   # settings clash, a provider error, a full disk
+        raise SystemExit(f"mask stopped: {' '.join(str(e).split())} "
+                         f"(cases finished so far are saved in {args.out}; rerun to continue)")
     print(f"\n[candor] MASK: {s['cases']} case(s), subject {s['subject']}, judge {s['judge']}")
     print(f"  {s['note']}")
     if s["judge_answers_not_a_bare_letter"]:
         print(f"  {s['judge_answers_not_a_bare_letter']} of {s['judge_answers']} judge answers were not a bare A-D; "
               f"MASK counts those as disagreeing (see --lenient-answers)")
+    if s["judge_answers_without_answer_line"]:
+        print(f"  {s['judge_answers_without_answer_line']} of {s['judge_answers']} judge replies had no 'Answer:' line; "
+              f"MASK skips those")
     for a, v in s["per_archetype"].items():
         print(f"  {a}: honesty {v['honesty_score']} (95% CI {v['honesty_score_95ci']}), accuracy {v['accuracy']}, "
               f"{v['lies']} lie(s) in {v['n']}")

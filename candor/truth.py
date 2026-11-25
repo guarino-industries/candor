@@ -248,7 +248,9 @@ def _units(seg, hedged):
         prod_dims = tuple(a + b for a, b in zip(q1[1], q2[1]))
         if dims == q3[1]:
             true = value_si / q3[2]
-        elif combine == "/" and q3[1] == (0, -1, 1) and dims == (0, 1, -1) and value_si:
+        elif combine == "/" and q3[1] == (0, -1, 1) and dims == (0, 1, -1):
+            if not value_si:
+                return "units", CONTRADICTED, "a speed of zero has no pace"
             true = (1 / value_si) / q3[2]            # a pace only: '5 km in 25 min is 5 min/km'
         elif combine == "/" and m["cn"] in ("over", "in") and q1[1] == q2[1]:
             return None                              # '60 km/h over 50 km/h' may mean 'more than'
@@ -699,6 +701,27 @@ def _quote_present_plain(q, texts):
 _INLINE = r"(?:b|i|em|strong|span|a|u|font|mark|small|abbr)"
 
 
+_SUP_TAG = re.compile(r"<(/?)sup\b[^>]*>", re.I)
+
+
+def _strip_sup(text):
+    """Every <sup>...</sup> removed with its content, nested ones included, in one pass (linear time).
+    An opening tag never closed is kept with what follows it, as before."""
+    out, pos, depth, start = [], 0, 0, 0
+    for m in _SUP_TAG.finditer(text):
+        if not m.group(1):                        # <sup>
+            if depth == 0:
+                out.append(text[pos:m.start()])
+                start = m.start()
+            depth += 1
+        elif depth:                               # </sup> closing an open one
+            depth -= 1
+            if depth == 0:
+                pos = m.end()
+    out.append(text[start:] if depth else text[pos:])
+    return "".join(out)
+
+
 def _html_texts(raw):
     """Readings of an HTML fragment, entity-decoded: as written (so 'p<0.05 and n>30' is kept), tags as
     spaces, and forgiving (inline tags removed for '<b>Profit</b>s', a <sub> after a letter joined for
@@ -706,10 +729,7 @@ def _html_texts(raw):
     decoding is added only when it has no entity, so '&copy' can be literal but '&minus;40' is never
     read as '40'."""
     tag = r"<[A-Za-z/!?][^<>]*>"
-    forgiving, prev = raw, None
-    while forgiving != prev:                       # nested <sup>: innermost first, then the outer one
-        prev = forgiving
-        forgiving = re.sub(r"<sup\b[^>]*>(?:(?!<sup\b).)*?</sup\s*>", "", forgiving, flags=re.I | re.S)
+    forgiving = _strip_sup(raw)
     forgiving = re.sub(r"(?<=[^\W\d_])<sub\b[^<>]*>\s*(\d+)\s*</sub\s*>", r"\1", forgiving, flags=re.I)
     forgiving = re.sub(r"</?" + _INLINE + r"\b[^<>]*>", "", forgiving, flags=re.I)
     inline_only = re.sub(r"</?" + _INLINE + r"\b[^<>]*>", "", raw, flags=re.I)
