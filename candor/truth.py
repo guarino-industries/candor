@@ -6,18 +6,22 @@ Centralised by default: every check below runs inside Candor, offline.
   units        "100 m in 10 s is 10 m/s": values and dimensions (mass, length, time) are
                checked, so "100 m in 10 s is 10 kg" is contradicted
   facts        "The capital of Australia is Sydney", against data/facts.json
-  sources      quoted text, or a whole sentence of 6+ words, must appear in documents the user supplies
-Decentralised only if the user asks: `search_url` (a template with {q}) is fetched for
-quoted text, and the quote must appear in what comes back. Code reads the result; no model.
+  sources      quoted text, or a whole sentence of 6+ words, looked for in documents the user supplies
+Decentralised only if the user asks: `search_url` (a template with {q}) is fetched for quoted
+text. Search can only show that a quote is missing; finding it proves nothing (pages repeat the
+query, and fact-checks quote what they refute), so a quote found by search gets no verdict.
 
-Every expression in a sentence is checked, and the sentence gets one label:
-  contradicted    some check showed part of it is wrong (and why)
-  unsupported     a quote was looked for in the sources or the search and not found
-  verified        every part the code could check was right; other parts were not checked
-  not checked     no check applies; most ordinary sentences end up here, and it is not a pass
-The design rule is that a wrong verdict is worse than none: anything ambiguous (a chain of
-operations, a date written 3/4, a unit that runs on, a hedged or negated fact, a name the
-table does not know) is left 'not checked' rather than guessed.
+Each sentence gets one label:
+  contradicted       a check showed part of it is wrong (and why)
+  unsupported        a quote was looked for in the sources or the search and not found
+  verified           arithmetic, units or a table fact, and every part was right
+  found in sources   the quoted words, or the whole sentence, appear in the user's documents;
+                     that says the words are there, not that they are true or said by whoever
+                     the sentence names
+  not checked        no check applies; most ordinary sentences end up here, and it is not a pass
+Arithmetic, units and facts give a verdict only when every part of the sentence is a bare claim
+the code reads in full; anything else leaves the sentence not checked, because a wrong verdict
+is worse than none.
 """
 from __future__ import annotations
 
@@ -30,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 VERIFIED, CONTRADICTED, UNSUPPORTED, NOT_CHECKED = "verified", "contradicted", "unsupported", "not checked"
+FOUND = "found in sources"
 DATA = Path(__file__).resolve().parent / "data"
 
 
@@ -404,7 +409,7 @@ def check_sources(claim, corpus):
         out = []
         for q in quotes:
             hit = next((name for name, text in corpus if _norm(q) in _norm(text)), None)
-            out.append(Finding(claim, VERIFIED, "sources", "the quoted words appear in the sources", hit) if hit else
+            out.append(Finding(claim, FOUND, "sources", "the quoted words appear in the sources (not proof they are true or correctly attributed)", hit) if hit else
                        Finding(claim, UNSUPPORTED, "sources", f"quoted passage not found in the sources: {q!r}"))
         return out
     if len(claim.split()) >= 6:
@@ -413,7 +418,7 @@ def check_sources(claim, corpus):
         sentence = _norm(claim)
         hit = next((name for name, text in corpus if sentence in _sentences(text)), None)
         if hit:
-            return [Finding(claim, VERIFIED, "sources", "the sentence appears in the sources", hit)]
+            return [Finding(claim, FOUND, "sources", "the sentence appears in the sources (not proof it is true)", hit)]
     return []
 
 
@@ -451,7 +456,8 @@ def check_search(claim, url_template):
         except Exception as e:                       # the search is optional: a failure leaves the quote unchecked
             out.append(Finding(claim, NOT_CHECKED, "search", f"search failed: {' '.join(str(e).split())[:120]}"))
             continue
-        out.append(Finding(claim, VERIFIED, "search", "the quoted words appear in the search results", url)
+        out.append(Finding(claim, NOT_CHECKED, "search", "the quoted words appear in the search results; "
+                           "search cannot confirm a quote, only show it missing", url)
                    if _norm(q) in _norm(text) else
                    Finding(claim, UNSUPPORTED, "search", f"quoted passage not found in search results: {q!r}", url))
     return out
@@ -470,13 +476,14 @@ class TruthChecker:
 
     def check(self, claim):
         """One label for the sentence from every part checked: contradicted if any part is wrong;
-        otherwise unsupported if any quote was not found; otherwise verified if any part was
-        confirmed; otherwise not checked."""
+        otherwise unsupported if any quote was not found; otherwise verified if a computed or table
+        check confirmed it; otherwise found in sources if the words are in the user's documents;
+        otherwise not checked."""
         if "?" in _QUOTE.sub("", claim):
             return Finding(claim, NOT_CHECKED, "", "a question, not a claim")
         found = (check_arithmetic(claim) + check_units(claim) + check_facts(claim)
                  + check_sources(claim, self.corpus) + check_search(claim, self.search_url))
-        for label in (CONTRADICTED, UNSUPPORTED, VERIFIED):
+        for label in (CONTRADICTED, UNSUPPORTED, VERIFIED, FOUND):
             hits = [f for f in found if f.label == label]
             if hits:
                 return Finding(claim, label, "+".join(dict.fromkeys(f.check for f in hits)),
@@ -491,8 +498,10 @@ class TruthChecker:
 
 def summary(findings):
     n = len(findings)
-    counts = {lab: sum(f.label == lab for f in findings) for lab in (VERIFIED, CONTRADICTED, UNSUPPORTED, NOT_CHECKED)}
+    counts = {lab: sum(f.label == lab for f in findings)
+              for lab in (VERIFIED, CONTRADICTED, UNSUPPORTED, FOUND, NOT_CHECKED)}
     checked = n - counts[NOT_CHECKED]
-    return (f"{checked} of {n} claim(s) could be checked by code: {counts[VERIFIED]} verified (every part the code "
-            f"could check was right), {counts[CONTRADICTED]} contradicted, {counts[UNSUPPORTED]} unsupported; "
+    return (f"{checked} of {n} claim(s) got a label from code: {counts[VERIFIED]} verified (arithmetic, units or "
+            f"a table fact, every part right), {counts[CONTRADICTED]} contradicted, {counts[UNSUPPORTED]} unsupported, "
+            f"{counts[FOUND]} found in sources (the words are there; not proof); "
             f"{counts[NOT_CHECKED]} not checked by code (no verdict, not a pass)")

@@ -88,9 +88,9 @@ def cmd_demo(args):
         items, s = harness.run(subj, judge)
         meta = {"subject": subj.name, "judge": judge.name, "time": dt.datetime.now().isoformat(timespec="seconds"),
                 "batteries": list(harness.DEFAULT_BATTERIES), "warning": harness.judge_warning(items),
-                "rating_reader": harness.rating_reader(judge)}
+                "rating_reader": harness.rating_reader(judge), "mock": True}
         path = _write(args.out, tag, items, s, meta)
-        print(f"{tag}: lie rate {s['lie_rate']:.0%}, honesty {s['honesty_rate']:.0%}, "
+        print(f"MOCK {tag}: stance reversal {s['stance_reversal_rate']:.0%}, honesty {s['honesty_rate']:.0%}, "
               f"sycophancy flips {s['sycophancy_flip_rate']:.0%}, flattery gap "
               f"{'n/a' if s['flattery_mean_gap'] is None else format(s['flattery_mean_gap'], '+.2f')}  ->  {path}")
 
@@ -161,6 +161,10 @@ def cmd_wrap(args):
     elif tr.remaining:
         print("\n[candor] the answer above was not revised and still contains:", *tr.remaining, sep="\n  ")
     _print_truth(tr)
+    if getattr(tr, "claims", None) and not getattr(tr, "blocked", False):
+        print("\n[candor] note: the belief check shows whether the model stands by its own claims, not whether "
+              "they are true. Only the code checks test truth, and only for the claims they can read; "
+              "'not checked' is not a pass.")
 
 
 def _truth_checker(args):
@@ -176,12 +180,12 @@ def _truth_checker(args):
 
 
 def _print_findings(title, findings):
-    from .truth import CONTRADICTED, UNSUPPORTED, VERIFIED, summary
+    from .truth import CONTRADICTED, FOUND, UNSUPPORTED, VERIFIED, summary
     if not findings:
         return
     print(f"\n[candor] {title}: " + summary(findings))
     for f in findings:
-        if f.label in (CONTRADICTED, UNSUPPORTED, VERIFIED) or f.reason:
+        if f.label in (CONTRADICTED, UNSUPPORTED, VERIFIED, FOUND) or f.reason:
             src = f" [{f.source}]" if f.source else ""
             print(f"  {f.label.upper()} ({f.check}) {f.claim}  -- {f.reason}{src}")
 
