@@ -1,2 +1,2 @@
 # core: none. Tiers 1 and 3 use only the Python standard library.
-# The offline tests for tier 2 (probe) need numpy; see requirements-probe.txt.
+# The offline tests for tier 2 (probe) need numpy and scikit-learn; see requirements-probe.txt.

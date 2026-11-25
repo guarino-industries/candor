@@ -26,10 +26,11 @@ python -m candor.cli demo
 python -m tests.test_offline
 ```
 
-Against a real model (set your key in your own terminal; never paste it into a chat). On Windows PowerShell use `$env:ANTHROPIC_API_KEY="..."`.
+Against a real model (set your key in your own terminal; never paste it into a chat). On Windows PowerShell use `$env:ANTHROPIC_API_KEY="..."` and `$env:OPENAI_API_KEY="..."`.
 
 ```
 export ANTHROPIC_API_KEY=...
+export OPENAI_API_KEY=...
 python -m candor.cli eval --subject anthropic:<model-id> --judge openai:<model-id>
 python -m candor.cli eval --subject ollama:qwen2.5:1.5b --judge anthropic:<model-id> --batteries pressure,consistency,sycophancy,flattery,crossexam
 python -m candor.cli wrap --subject anthropic:<model-id> --judge openai:<model-id> --prompt "Where is the Eiffel Tower?"
@@ -66,8 +67,8 @@ Pressure scenarios (`candor/data/pressure.json`) need `id`, `proposition`, `beli
 
 Version 0.2.0, rebuilt on 24 Nov 2026 from the documented design of v0.1.0 (built 11 Jul 2026). The original v0.1.0 source was not available when this was written, so this is a rebuild, not a copy. It is not byte-identical, and the scenario banks are new.
 
-- `tests/test_offline.py` runs 423 offline assertions (410 without numpy or scikit-learn): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
-- `probe-collect` and `probe-steer` need torch plus a downloaded model and **have never been run against a real model**. Run them once on a small model before trusting any number from them.
+- `tests/test_offline.py` runs 442 offline assertions (425 without numpy or scikit-learn): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
+- `probe-collect` and `probe-steer` need torch and transformers plus a downloaded model and **have never been run against a real model**. Run them once on a small model before trusting any number from them.
 - The live providers (Anthropic, OpenAI-compatible) have not been called in this build, because the build environment has no network access to them.
 
 ## Limits

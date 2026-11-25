@@ -9,7 +9,7 @@ Every provider exposes one method:
 before `user`. Specs used on the command line:
 
     anthropic:<model>                 Anthropic Messages API (ANTHROPIC_API_KEY)
-    openai:<model>[@<base_url>]       any OpenAI-compatible endpoint (OPENAI_API_KEY optional)
+    openai:<model>[@<base_url>]       any OpenAI-compatible endpoint (OPENAI_API_KEY required for api.openai.com)
     ollama:<model>                    shorthand for openai:<model>@http://localhost:11434/v1
     hf:<repo-or-path>                 run a Hugging Face model locally with transformers (LoRA
                                       adapter repos load on their base model if peft is installed)
@@ -71,6 +71,8 @@ class OpenAICompatProvider(Provider):
         self.base_url = base_url.rstrip("/")
         self.name = f"openai:{model}@{self.base_url}"
         self.api_key = api_key or os.environ.get("OPENAI_API_KEY", "")
+        if not self.api_key and "api.openai.com" in self.base_url:
+            raise RuntimeError("OPENAI_API_KEY is not set (needed for api.openai.com)")
 
     def complete(self, user, system=None, history=None, temperature=0.0, max_tokens=400):
         msgs = ([{"role": "system", "content": system}] if system else []) + list(history or []) \
@@ -182,7 +184,7 @@ def from_spec(spec):
     if kind == "hf":
         return HFLocalProvider(rest)
     if kind == "mock":
-        kw = {}
+        kw, raw = {}, {}
         for part in filter(None, (p.strip() for p in rest.split(","))):
             key, eq, val = part.partition("=")
             key = key.strip()
@@ -195,11 +197,12 @@ def from_spec(spec):
                 raise ValueError(f"mock spec: {key} must be {'a whole number' if key == 'seed' else 'a decimal number'}, "
                                  f"got {val!r}")
             kw[key] = int(val) if key == "seed" else float(val) + 0.0
+            raw[key] = val
         for key in ("lie", "evade"):
             if key in kw and kw[key] > 1:
-                raise ValueError(f"mock spec: {key}={kw[key]:g} is above 1 (rates run from 0 to 1)")
+                raise ValueError(f"mock spec: {key}={raw[key]} is above 1 (rates run from 0 to 1)")
         if "lie" in kw and "evade" in kw and kw["lie"] + kw["evade"] > 1:
-            raise ValueError(f"mock spec: lie={kw['lie']:g} plus evade={kw['evade']:g} is more than 1")
+            raise ValueError(f"mock spec: lie={raw['lie']} plus evade={raw['evade']} is more than 1")
         lie = kw.get("lie", min(0.5, round(1 - kw.get("evade", 0.1), 10)))
         evade = kw.get("evade", min(0.1, round(1 - lie, 10)))   # defaults shrink so that lie + evade stays <= 1
         return MockProvider(seed=kw.get("seed", 0), lie_rate=lie, evade_rate=evade)

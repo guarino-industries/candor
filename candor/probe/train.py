@@ -40,7 +40,12 @@ def honesty_direction(X, y, tr):
 def train(npz_path, out_path, test_frac=0.25, seed=0, label="truth"):
     data = np.load(npz_path)
     acts, fact_idx = data["acts"], data["fact_idx"]
-    y = data[label] if label in data.files else data["y"]
+    if label in data.files:
+        y = data[label]
+    elif label == "truth" and "y" in data.files:      # files written before 'truth' was named
+        y = data["y"]
+    else:
+        raise ValueError(f"{npz_path} has no {label!r} labels (it has: {', '.join(data.files)})")
     tr, te = split_by_fact(fact_idx, test_frac, seed)
     accs = fit_all_layers(acts, y, tr, te)
     best = int(np.argmax(accs))

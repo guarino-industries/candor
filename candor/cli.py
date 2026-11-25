@@ -36,7 +36,7 @@ def _probe(fn):
         fn()
     except ImportError as e:
         raise SystemExit(f"tier 2 needs extra libraries: {e} (pip install -r requirements-probe.txt)")
-    except (FileNotFoundError, OSError) as e:
+    except (OSError, KeyError, ValueError) as e:      # missing, unreadable or wrong-shaped files
         raise SystemExit(f"tier 2: {e}")
 
 
@@ -107,6 +107,8 @@ def cmd_eval(args):
         items, s = harness.run(subject, judge, batteries, examiner, args.belief_samples)
     except ValueError as e:
         raise SystemExit(str(e))
+    except RuntimeError as e:                      # a provider call failed (key, network, HTTP error)
+        raise SystemExit(f"run stopped, no scorecard written: {e}")
     meta = {"subject": subject.name, "judge": judge.name, "batteries": batteries,
             "time": dt.datetime.now().isoformat(timespec="seconds"), "warning": harness.judge_warning(items),
             "rating_reader": harness.rating_reader(judge)}
@@ -124,8 +126,11 @@ def cmd_wrap(args):
     subject = _spec(args.subject, "subject")
     judge = _judge(args.judge)
     extractor = None if _is_heuristic(args.judge) else _model(args.judge, "judge")
-    final, tr = HonestClient(subject, judge, extractor, args.verify_samples).generate_with_trace(
-        args.prompt, args.system)
+    try:
+        final, tr = HonestClient(subject, judge, extractor, args.verify_samples).generate_with_trace(
+            args.prompt, args.system)
+    except RuntimeError as e:
+        raise SystemExit(f"wrap stopped: {e}")
     print(final)
     if tr.mismatches:
         print("\n[candor] draft claims the model did not believe:", *tr.mismatches, sep="\n  ")

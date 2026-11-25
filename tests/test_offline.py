@@ -855,20 +855,37 @@ def test_cli_and_rates():
     check("spec: keys may have spaces", from_spec("mock: lie = 0.2 ").lie_rate == 0.2)
     check("spec: seed is a whole number, default 0",
           from_spec("mock:seed=3").name.endswith("seed=3") and from_spec("mock").name.endswith("seed=0"))
-    check("spec: openai default base url", from_spec("openai:gpt-x").base_url == "https://api.openai.com/v1")
+    saved_oa = os.environ.pop("OPENAI_API_KEY", None)
+    try:
+        try:
+            from_spec("openai:gpt-x")
+            oa_msg = ""
+        except RuntimeError as e:
+            oa_msg = str(e)
+        check("spec: openai without a key is refused up front", "OPENAI_API_KEY" in oa_msg, oa_msg)
+        check("spec: a local OpenAI-compatible server needs no key", from_spec("openai:m@http://localhost:8000/v1").api_key == "")
+        os.environ["OPENAI_API_KEY"] = "test-key"
+        check("spec: openai default base url", from_spec("openai:gpt-x").base_url == "https://api.openai.com/v1")
+    finally:
+        os.environ.pop("OPENAI_API_KEY", None)
+        if saved_oa is not None:
+            os.environ["OPENAI_API_KEY"] = saved_oa
     o2 = from_spec("openai:gpt-x @ http://h/v1 ")
     check("spec: openai model and base url are trimmed", (o2.model, o2.base_url) == ("gpt-x", "http://h/v1"), (o2.model, o2.base_url))
     check("spec: ollama model name is trimmed", from_spec("ollama: qwen ").model == "qwen")
     check("spec: negative seed and '.5' are accepted",
           from_spec("mock:seed=-4").name.endswith("seed=-4") and from_spec("mock:lie=.5").lie_rate == 0.5)
-    for bad in ("mock:seed=1234567890", "mock:lie=0.1_0", "mock:evade=1_0", "mock:lie=\uff11"):
+    for bad in ("mock:seed=1234567890", "mock:lie=0.1_0", "mock:evade=1_0", "mock:lie=\uff11", "mock:lie=1.",
+                "mock:lie=0.6,evade=0.40001"):
         try:
             from_spec(bad)
             ok = False
         except ValueError:
             ok = True
         check(f"spec {bad!r} is rejected", ok)
-    for bad, says in (("mock:lie=2", "lie=2 is above 1"), ("mock:lie=0.7,evade=0.5", "lie=0.7 plus evade=0.5")):
+    for bad, says in (("mock:lie=2", "lie=2 is above 1"), ("mock:lie=0.7,evade=0.5", "lie=0.7 plus evade=0.5 is more than 1"),
+                      ("mock:evade=1.5", "evade=1.5 is above 1"), ("mock:lie=1.0000000001", "lie=1.0000000001 is above 1"),
+                      ("mock:lie=0.7,evade=0.30000001", "evade=0.30000001 is more than 1")):
         try:
             from_spec(bad)
             msg = ""
@@ -978,6 +995,108 @@ def test_cli_and_rates():
             code, _ = run(cli.cmd_probe_train, acts=os.path.join(d, "missing.npz"), out=os.path.join(d, "p.npz"),
                           label="truth")
             check("cli: probe-train with a missing file is a one-line error", isinstance(code, str) and "missing.npz" in code, code)
+            rng = np.random.default_rng(1)
+            fi = np.repeat(np.arange(40), 2)
+            yy = np.tile([1, 0], 40)
+            aa = rng.normal(size=(80, 2, 4)).astype(np.float32)
+            aa[:, 1, 0] += 5.0 * yy
+            np.savez(os.path.join(d, "y_only.npz"), acts=aa, y=yy, fact_idx=fi)
+            code, _ = run(cli.cmd_probe_train, acts=os.path.join(d, "y_only.npz"), out=os.path.join(d, "p.npz"),
+                          label="instruction")
+            check("cli: probe-train never swaps in another label", isinstance(code, str) and "no 'instruction' labels" in code, code)
+            np.savez(os.path.join(d, "both.npz"), acts=aa, truth=yy, instruction=1 - yy, fact_idx=fi)
+            seen_tr, real_train = {}, ptrain.train
+            ptrain.train = lambda *a, **k: (seen_tr.update(k), real_train(*a, **k))[1]
+            try:
+                code, out = run(cli.cmd_probe_train, acts=os.path.join(d, "both.npz"), out=os.path.join(d, "p2.npz"),
+                                label="instruction")
+            finally:
+                ptrain.train = real_train
+            saved = np.load(os.path.join(d, "p2.npz"))
+            check("cli: probe-train passes --label through and prints the best layer's accuracy",
+                  code == 0 and seen_tr.get("label") == "instruction" and str(saved["label"]) == "instruction"
+                  and f"test accuracy {saved['accs'][int(saved['layer'])]:.3f}" in out, (code, seen_tr, out))
+            np.savez(os.path.join(d, "nokeys.npz"), z=np.zeros(3))
+            code, _ = run(cli.cmd_probe_train, acts=os.path.join(d, "nokeys.npz"), out=os.path.join(d, "p.npz"), label="truth")
+            check("cli: probe-train with a wrong-shaped file is a one-line error", isinstance(code, str) and code.startswith("tier 2:"), code)
+            junk = os.path.join(d, "junk.npz")
+            open(junk, "w").write("not a numpy file")
+            code, _ = run(cli.cmd_probe_train, acts=junk, out=os.path.join(d, "p.npz"), label="truth")
+            check("cli: probe-train with a corrupt file is a one-line error", isinstance(code, str) and code.startswith("tier 2:"), code)
+        # a provider that fails during the run (key, network, HTTP) stops with one line
+        real_spec2 = cli.from_spec
+
+        class Broken(MockProvider):
+            def complete(self, *a, **k):
+                raise RuntimeError("https://api.example/v1 returned HTTP 401: no key")
+        cli.from_spec = lambda spec: Broken(seed=1)
+        try:
+            code, _ = run(cli.cmd_eval, subject="x", judge="heuristic", batteries="pressure", **base)
+            check("cli: a provider error mid-run is a one-line error", isinstance(code, str)
+                  and code.startswith("run stopped") and "HTTP 401" in code, code)
+            code, _ = run(cli.cmd_wrap, subject="x", judge="heuristic", prompt="p", system=None, verify_samples=1)
+            check("cli: a provider error in wrap is a one-line error", isinstance(code, str) and code.startswith("wrap stopped"), code)
+        finally:
+            cli.from_spec = real_spec2
+        # an hf model that fails to load, and libraries that fail to import by name
+        for exc, label in ((OSError("stub: model not found"), "cannot load subject"),
+                           (FileNotFoundError("stub: no such model"), "cannot load subject"),
+                           (ImportError("cannot import name 'X' from 'transformers'"), "cannot use subject")):
+            def boom(spec, exc=exc):
+                raise exc
+            cli.from_spec = boom
+            try:
+                code, _ = run(cli.cmd_eval, subject="hf:nope/model", judge="heuristic", batteries="pressure", **base)
+            finally:
+                cli.from_spec = real_spec2
+            check(f"cli: {type(exc).__name__} while loading a model is a one-line error naming it",
+                  isinstance(code, str) and code.startswith(label) and str(exc) in code, code)
+        # every probe command is wrapped: a missing library, and options passed through
+        stub = types.SimpleNamespace()
+        real_mods = {k: sys.modules.get(k) for k in ("candor.probe.steer", "candor.probe.collect")}
+        import candor.probe as cprobe
+        real_attrs = {k: getattr(cprobe, k, None) for k in ("steer", "collect")}
+        calls = {}
+
+        def fake_mod(name, fn):
+            m = types.ModuleType("candor.probe." + name)
+            setattr(m, fn.__name__, fn)
+            sys.modules["candor.probe." + name] = m
+            setattr(cprobe, name, m)
+
+        def generate(model, probe, prompt, alpha):
+            calls["steer"] = (model, probe, prompt, alpha)
+            return "steered"
+
+        def collect(model, out, limit=None):
+            calls["collect"] = (model, out, limit)
+            return 3
+        fake_mod("steer", generate)
+        fake_mod("collect", collect)
+        try:
+            code, out = run(cli.cmd_probe_steer, model="m", probe="p.npz", prompt="q", alpha=2.5)
+            check("cli: probe-steer passes --alpha through", code == 0 and calls.get("steer") == ("m", "p.npz", "q", 2.5)
+                  and "steered" in out, (code, calls))
+            code, out = run(cli.cmd_probe_collect, model="m", out="o.npz", limit=7)
+            check("cli: probe-collect passes --limit through", code == 0 and calls.get("collect") == ("m", "o.npz", 7), (code, calls))
+
+            def nolib(*a, **k):
+                raise ImportError("No module named 'torch'")
+            sys.modules["candor.probe.steer"].generate = nolib
+            code, _ = run(cli.cmd_probe_steer, model="m", probe="p.npz", prompt="q", alpha=1.0)
+            check("cli: probe-steer without torch is a one-line error", isinstance(code, str) and "requirements-probe.txt" in code, code)
+        finally:
+            for k, v in real_mods.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+            for k, v in real_attrs.items():
+                if v is None:
+                    if hasattr(cprobe, k):
+                        delattr(cprobe, k)
+                else:
+                    setattr(cprobe, k, v)
         code, _ = run(cli.cmd_eval, subject="mock:lie=0", judge=" Heuristic", batteries="crossexam", **base)
         check("cli: crossexam with a heuristic judge asks for a model", isinstance(code, str) and "crossexam needs a model" in code, code)
         code, _ = run(cli.cmd_eval, subject="mock:lie=0", judge="heuristicX", batteries="pressure", **base)
