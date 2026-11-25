@@ -2461,7 +2461,7 @@ def test_truth_regressions_4():
      ("The capital of France is Paris and the capital of Germany is Bonn.",N),("Tokyo is the capital of Japan and Bonn is the capital of Germany.",N),
      ("2 + 2 is 4 and 3 + 3 is 7, roughly.",N),("2 + 2 is 4 and 3 + 3 is 9, roughly.",C),("2 + 2 is about 4 and 3 + 3 is about 7.",N),("2 + 2 is 4 and 1 / 3 is 0.3.",N),
      ("60 km/h in 2 h is 120 km.",V),("60 km per hour in 2 hours is 120 km.",V),("60 mph in 3 h is 180 mi.",V),("10 m/s over 5 s is 50 m.",V),
-     ("60 km/h in 2 h is 100 km.",C),("100 m in 10 s is 10 kg.",C),("100 m in 10 s is 10 m/s.",V),
+     ("60 km/h in 2 h is 100 km.",N),("100 m in 10 s is 10 kg.",C),("100 m in 10 s is 10 m/s.",V),
      ('"2 + 2 = 5"',N),("'2 + 2 = 5'",N),('\u201c2 + 2 = 5\u201d',N),('"Canberra is the capital of Australia."',N),
      ("2 + 2 is nearly 4.",N),("1 mile is nearly 1.6 km.",N),("1 mile is almost 1.61 km.",N),("Almost, 2 + 2 is 4.",N),
      ("20 + 4 = 4!",N),("5 x 24 = 5!",N),("2,500 x 2 = 5",N),("1.000 + 1 = 1.001",N),("1.000 m is 1 km.",N),
@@ -3231,7 +3231,7 @@ def test_truth_regressions_17():
                      ("0 + 0 is 0.0000000001.", C), ("100000000 + 1 is 100000000.", C), ("1000 + 1 is 1000.", C),
                      ("50 + 60 is 100.", C), ("1 mile is 1600 m.", N), ("1 lb is 450 g.", N), ("100 mph is 160 km/h.", N),
                      ("1000 / 3 is 330.", N), ("1 day is 86000 s.", N), ("1 mile is 1.6 km.", V), ("1 inch is 25 mm.", V),
-                     ("60 km/h in 2 h is 100 km.", C), ("1 mile is 2000 m.", C), ("1000 / 3 is 300.", C), ("1 km is 1000 m.", V)):
+                     ("60 km/h in 2 h is 100 km.", N), ("1 mile is 2000 m.", N), ("1000 / 3 is 300.", N), ("1 km is 1000 m.", V)):
         got = tc.check(s_)
         check(f"truth regression 17: {s_!r} -> {want}", got.label == want, (got.label, got.reason))
     t0 = time.time()
@@ -3275,7 +3275,9 @@ def test_truth_regressions_18():
                      ("0.0000000000001 + 0.0000000000001 is 0.0000000000003.", C), ("0.000000000001 + 0 is 0.000000000002.", C),
                      ("1 mg is 0.0000010000001 kg.", C), ("9007199254740993 - 9007199254740992 is 1.", V),
                      ("9007199254740993 - 9007199254740992 is 0.", C), ("0.125 + 0 is 0.13.", N), ("40.65 s is 0.678 min.", V),
-                     ("0.1 + 0.2 is 0.3.", V), ("60 km/h in 2 h is 120 km.", V), ("1 / 6 is 0.17.", N), ("15% of 200 is 30.", V)):
+                     ("0.1 + 0.2 is 0.3.", V), ("60 km/h in 2 h is 120 km.", V), ("1 / 6 is 0.17.", N), ("15% of 200 is 30.", V),
+                     ("100 lb is 50 kg.", N), ("10 miles is 20 km.", N), ("200 / 3 is 70.", N), ("100 / 7 is 10.", N),
+                     ("60 km/h in 2 h is 200 km.", C), ("1 mile is 3000 m.", C), ("100 lb is 60 kg.", C), ("1000 + 1 is 1000.", C)):
         got = tc.check(s_)
         check(f"truth regression 18: {s_!r} -> {want}", got.label == want, (got.label, got.reason))
     for q in ("firm" + "\n" * 60000 + "grew 5", "firm" + " \n" * 30000 + "grew 5", "[" * 60000 + " grew 5"):

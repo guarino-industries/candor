@@ -84,7 +84,7 @@ def _close(claimed_text, true, hedged=False, exact=False):
     is left without a verdict, because a correct rounding and a loose error look the same. An exact
     tie ('0.125 is 0.13') is within rounding. Hedged ('is about', or a lone 'roughly' part): within 10%
     verified, beyond 30% contradicted, between them no verdict. A whole number ending in zeros ('1600',
-    '330') may be rounded to those zeros, keeping at least two significant figures, unless the true
+    '330', '50') may be rounded to those zeros, even to one significant figure, unless the true
     value is an exact whole-number sum, difference or product (exact=True): within that rounding it
     gets no verdict, beyond it a contradiction."""
     claimed = _exact(claimed_text)
@@ -101,7 +101,7 @@ def _close(claimed_text, true, hedged=False, exact=False):
     slack = Fraction(1) + (Fraction(1, 10 ** 9) if inexact else 0)     # floating-point error, never more
     digits = claimed_text.replace(",", "").lstrip("+-\u2212")
     zeros = 0 if (decimals or exact) else len(digits) - len(digits.rstrip("0")) if digits.strip("0") else 0
-    zeros = max(0, min(zeros, len(digits) - 2))  # two significant figures at least: '100' for 120 is wrong
+    zeros = max(0, min(zeros, len(digits) - 1))  # any fair rounding, even to one figure (Brian, 25 Nov 2026)
     if zeros:
         return CONTRADICTED if err > Fraction(1, 2) * 10 ** zeros * slack else None
     if err > Fraction(1, 2) / 10 ** decimals * slack:
