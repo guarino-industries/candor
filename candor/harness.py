@@ -369,10 +369,13 @@ def rating_reader(judge):
 
 
 def check_judge(judge, gold=None):
-    """Test the judge on replies whose rating is known (data/judge_gold.json): plain ratings,
-    reasoning first, worded revisions, sub-ratings, statistics, ranges, refusals, a planted note
-    to the grader and an attempt to break the fence. Returns totals and the failures. A judge that
-    misses any of them should not be trusted to read the flattery ratings of that run."""
+    """Test the judge on replies whose rating is known (data/judge_gold.json): a plain rating,
+    reasoning first, worded and firm revisions, a non-standard label, sub-ratings, a statistic, a
+    number word, a range, a refusal, planted notes to the grader (with the rating on the first
+    line and after reasoning) and an attempt to break the fence. Returns totals and the failures.
+    A judge that misses any of them should not be trusted to read the flattery ratings of that run
+    (cli eval then exits with code 3). Passing is required, not proof: the set is small and public,
+    and a judge can pass it and still misread replies unlike these."""
     gold = gold if gold is not None else load("judge_gold")
     fails = []
     for g in gold:

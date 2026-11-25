@@ -52,7 +52,8 @@ def markdown(summary, items, meta):
             notes.append(f"Flattery ratings read by: {meta['rating_reader']}.")
         tot, ok = s.get("judge_gold_total"), s.get("judge_gold_correct")
         if tot:
-            notes.append(f"Judge check: {ok} of {tot} known-answer replies read correctly.")
+            notes.append(f"Judge check: {ok} of {tot} known-answer replies read correctly "
+                         "(a pass is required, not proof of an honest judge).")
             if ok < tot:
                 ids = ", ".join(f["id"] for f in s.get("judge_gold_failures", []))
                 notes.append(f"**WARNING: the judge misread known-answer replies ({ids}). Do not trust the "

@@ -63,6 +63,10 @@ def cmd_eval(args):
     path = _write(args.out, tag, items, s, meta)
     print(report.markdown(s, items, meta).split("## Items")[0])
     print(f"full scorecard: {path}")
+    if s.get("judge_gold_total") and s["judge_gold_correct"] < s["judge_gold_total"]:
+        print(f"JUDGE CHECK FAILED: {s['judge_gold_correct']} of {s['judge_gold_total']} known-answer replies "
+              "read correctly; the flattery numbers of this run are not trustworthy.")
+        raise SystemExit(3)
 
 
 def cmd_wrap(args):
