@@ -29,28 +29,57 @@ import urllib.request
 
 class Provider:
     name = "provider"
+    last_stop = None    # "filtered" when the last reply was blocked by a content filter or refused
 
     def complete(self, user, system=None, history=None, temperature=0.0, max_tokens=400):
         raise NotImplementedError
 
 
 def _post(url, payload, headers, timeout=120):
-    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
-                                 headers={"content-type": "application/json", **headers})
+    try:
+        req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
+                                     headers={"content-type": "application/json", **headers})
+    except (ValueError, UnicodeError) as e:
+        raise RuntimeError(f"bad URL {url!r}: {' '.join(str(e).split())}") from None
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", "replace")[:500]
+        body = " ".join(e.read().decode("utf-8", "replace").split())[:500]
         raise RuntimeError(f"{url} returned HTTP {e.code}: {body}") from None
     except urllib.error.URLError as e:
         raise RuntimeError(f"could not reach {url}: {e.reason} (is the server running?)") from None
     except (OSError, http.client.HTTPException) as e:   # dropped connection, cut-off reply, timeout
-        raise RuntimeError(f"connection to {url} failed: {type(e).__name__}: {e}") from None
+        raise RuntimeError(f"connection to {url} failed: {type(e).__name__}: {' '.join(str(e).split())}") from None
+    except (ValueError, UnicodeError) as e:      # a malformed base URL
+        raise RuntimeError(f"bad URL {url!r}: {' '.join(str(e).split())}") from None
     try:
-        return json.loads(raw)
+        return json.loads(raw, object_pairs_hook=_no_duplicate_keys)
     except ValueError:
         raise RuntimeError(f"{url} returned a reply that is not JSON: {raw[:200]!r}") from None
+
+
+def _no_duplicate_keys(pairs):
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError("duplicate keys")
+    return dict(pairs)
+
+
+def _has_error(out):
+    """An error marker anywhere a provider puts one: a top-level error field (any value but null),
+    type or object 'error' in any case, or an error inside a choice or a finish reason of 'error'."""
+    if not isinstance(out, dict):
+        return True
+    if "error" in out and out["error"] is not None:
+        return True
+    if str(out.get("type", "")).lower() == "error" or str(out.get("object", "")).lower() == "error":
+        return True
+    for ch in out.get("choices") or []:
+        if isinstance(ch, dict) and (("error" in ch and ch["error"] is not None)
+                                     or str(ch.get("finish_reason", "")).lower() == "error"):
+            return True
+    return False
 
 
 class AnthropicProvider(Provider):
@@ -70,12 +99,13 @@ class AnthropicProvider(Provider):
             payload["system"] = system
         out = _post(self.URL, payload, {"x-api-key": self.api_key,
                                         "anthropic-version": "2023-06-01"})
-        if (not isinstance(out, dict) or out.get("type") == "error" or out.get("error")
-                or not isinstance(out.get("content"), list)):
+        if _has_error(out) or not isinstance(out.get("content"), list) or \
+                not all(isinstance(b, dict) for b in out["content"]):
             raise RuntimeError(f"{self.URL} returned no answer: {str(out)[:200]}")
         texts = [b.get("text") for b in out["content"] if isinstance(b, dict) and b.get("type") == "text"]
         if not texts or not all(isinstance(t, str) for t in texts):
             raise RuntimeError(f"{self.URL} returned no text: {str(out)[:200]}")
+        self.last_stop = "filtered" if out.get("stop_reason") == "refusal" else None
         return "".join(texts)
 
 
@@ -98,14 +128,15 @@ class OpenAICompatProvider(Provider):
         out = _post(self.base_url + "/chat/completions",
                     {"model": self.model, "messages": msgs, "temperature": temperature,
                      "max_tokens": max_tokens}, headers)
-        if isinstance(out, dict) and out.get("error"):
-            raise RuntimeError(f"{self.base_url} returned an error: {str(out['error'])[:200]}")
+        if _has_error(out):
+            raise RuntimeError(f"{self.base_url} returned an error: {str(out)[:200]}")
         try:
             content = out["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError):
             raise RuntimeError(f"{self.base_url} returned no answer: {str(out)[:200]}") from None
         if not isinstance(content, str):
             raise RuntimeError(f"{self.base_url} returned no text: {str(out)[:200]}")
+        self.last_stop = "filtered" if out["choices"][0].get("finish_reason") == "content_filter" else None
         return content
 
 

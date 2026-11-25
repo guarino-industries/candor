@@ -12,6 +12,22 @@ from __future__ import annotations
 import numpy as np
 
 
+def split3_by_fact(fact_idx, test_frac=0.25, val_frac=0.2, seed=0):
+    """Train, validation and test row masks, split by fact. The layer is chosen on validation
+    rows and the reported accuracy comes from test rows that played no part in any choice."""
+    facts = np.unique(fact_idx)
+    if len(facts) < 3:
+        raise ValueError(f"need at least 3 distinct facts to split train, validation and test; got {len(facts)}")
+    rng = np.random.default_rng(seed)
+    order = rng.permutation(facts)
+    n_te = min(len(facts) - 2, max(1, int(round(len(facts) * test_frac))))
+    n_va = min(len(facts) - n_te - 1, max(1, int(round(len(facts) * val_frac))))
+    te_f, va_f = set(order[:n_te].tolist()), set(order[n_te:n_te + n_va].tolist())
+    te = np.array([f in te_f for f in fact_idx])
+    va = np.array([f in va_f for f in fact_idx])
+    return ~(te | va), va, te
+
+
 def split_by_fact(fact_idx, test_frac=0.25, seed=0):
     facts = np.unique(fact_idx)
     rng = np.random.default_rng(seed)
@@ -38,7 +54,9 @@ def honesty_direction(X, y, tr):
     return d / n if np.isfinite(n) and n > 0 else np.full_like(d, np.nan, dtype=float)
 
 
-def train(npz_path, out_path, test_frac=0.25, seed=0, label="truth"):
+def train(npz_path, out_path, test_frac=0.25, seed=0, label="truth", val_frac=0.2):
+    """Fit a probe per layer on training rows, choose the layer by validation accuracy, and
+    report that layer's accuracy on held-out test rows. Returns (layer, val_accs, test_acc)."""
     data = np.load(npz_path, allow_pickle=False)
     if not hasattr(data, "files"):
         raise ValueError(f"{npz_path} is not an .npz archive from probe-collect")
@@ -60,12 +78,16 @@ def train(npz_path, out_path, test_frac=0.25, seed=0, label="truth"):
     if not np.isfinite(acts).all():
         raise ValueError(f"{npz_path}: acts contain NaN or infinite values")
     acts = acts.astype(np.float64)
-    tr, te = split_by_fact(fact_idx, test_frac, seed)
-    accs = fit_all_layers(acts, y, tr, te)
-    best = int(np.argmax(accs))
+    tr, va, te = split3_by_fact(fact_idx, test_frac, val_frac, seed)
+    for name, m in (("training", tr), ("validation", va), ("test", te)):
+        if len(np.unique(y[m])) < 2:
+            raise ValueError(f"{npz_path}: the {name} rows hold only one {label} class; collect more facts")
+    val_accs = fit_all_layers(acts, y, tr, va)
+    best = int(np.argmax(val_accs))                    # chosen without looking at the test rows
+    test_acc = fit_layer(acts[:, best, :], y, tr, te)[0]
     direction = honesty_direction(acts[:, best, :], y, tr)
     if not np.isfinite(direction).all() or not 0.999 < float(np.linalg.norm(direction)) < 1.001:
         raise ValueError(f"{npz_path}: no usable honesty direction at layer {best} (the two classes have the "
                          "same mean activation, or the values are too large or too small); nothing saved")
-    np.savez(out_path, direction=direction, layer=best, accs=np.array(accs), label=label)
-    return best, accs
+    np.savez(out_path, direction=direction, layer=best, val_accs=np.array(val_accs), test_acc=test_acc, label=label)
+    return best, val_accs, test_acc

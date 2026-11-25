@@ -150,8 +150,9 @@ def cmd_probe_collect(args):
 def cmd_probe_train(args):
     def go():
         from .probe import train
-        best, accs = train.train(args.acts, args.out, label=args.label)
-        print(f"best layer {best}, test accuracy {accs[best]:.3f} -> {args.out}")
+        best, val_accs, test_acc = train.train(args.acts, args.out, label=args.label)
+        print(f"best layer {best} (chosen on validation, {val_accs[best]:.3f}), "
+              f"held-out test accuracy {test_acc:.3f} -> {args.out}")
     _probe(go)
 
 

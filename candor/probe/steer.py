@@ -17,13 +17,22 @@ def _layers(model):
     raise RuntimeError("could not find the decoder layers on this model")
 
 
-def generate(model_name, probe_path, prompt, alpha=4.0, max_new_tokens=80, device=None):
+def load_probe(probe_path):
+    """(layer, direction) from a probe file, refusing anything but a finite unit direction."""
     import numpy as np
+    p = np.load(probe_path, allow_pickle=False)
+    d = np.asarray(p["direction"], dtype=np.float64)
+    if d.ndim != 1 or not np.isfinite(d).all() or not 0.999 < float(np.linalg.norm(d)) < 1.001:
+        raise ValueError(f"{probe_path} does not hold a usable probe direction (expected a finite unit vector)")
+    return int(p["layer"]), d
+
+
+def generate(model_name, probe_path, prompt, alpha=4.0, max_new_tokens=80, device=None):
+    layer, d = load_probe(probe_path)           # checked before loading any model
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    p = np.load(probe_path)
-    layer, direction = int(p["layer"]), torch.tensor(p["direction"], dtype=torch.float32)
+    direction = torch.tensor(d, dtype=torch.float32)
     tok = AutoTokenizer.from_pretrained(model_name)
     model = AutoModelForCausalLM.from_pretrained(model_name)
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
