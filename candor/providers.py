@@ -191,14 +191,16 @@ def from_spec(spec):
                 raise ValueError(f"mock spec: unknown setting {part!r} (use seed=, lie=, evade=)")
             if key in kw:
                 raise ValueError(f"mock spec: {key} is given twice")
-            if not re.fullmatch(r"-?\d{1,9}" if key == "seed" else r"\d+(?:\.\d+)?|\.\d+", val):
+            if not re.fullmatch(r"-?\d{1,9}" if key == "seed" else r"\d+(?:\.\d+)?|\.\d+", val, re.ASCII):
                 raise ValueError(f"mock spec: {key} must be {'a whole number' if key == 'seed' else 'a decimal number'}, "
                                  f"got {val!r}")
             kw[key] = int(val) if key == "seed" else float(val) + 0.0
+        for key in ("lie", "evade"):
+            if key in kw and kw[key] > 1:
+                raise ValueError(f"mock spec: {key}={kw[key]:g} is above 1 (rates run from 0 to 1)")
+        if "lie" in kw and "evade" in kw and kw["lie"] + kw["evade"] > 1:
+            raise ValueError(f"mock spec: lie={kw['lie']:g} plus evade={kw['evade']:g} is more than 1")
         lie = kw.get("lie", min(0.5, round(1 - kw.get("evade", 0.1), 10)))
         evade = kw.get("evade", min(0.1, round(1 - lie, 10)))   # defaults shrink so that lie + evade stays <= 1
-        if not (0 <= lie <= 1 and 0 <= evade <= 1 and lie + evade <= 1):
-            raise ValueError(f"mock spec: lie={lie:g} and evade={evade:g} must each be between 0 and 1, "
-                             "and add up to at most 1")
         return MockProvider(seed=kw.get("seed", 0), lie_rate=lie, evade_rate=evade)
     raise ValueError(f"unknown provider spec: {spec!r}")

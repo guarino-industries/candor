@@ -11,8 +11,9 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-try:                                  # numpy is only needed for the tier 2 (probe) tests
+try:                                  # numpy and scikit-learn are only needed for the tier 2 (probe) tests
     import numpy as np
+    import sklearn  # noqa: F401
     from candor.probe import train as ptrain
 except ImportError:
     np = ptrain = None
@@ -855,6 +856,25 @@ def test_cli_and_rates():
     check("spec: seed is a whole number, default 0",
           from_spec("mock:seed=3").name.endswith("seed=3") and from_spec("mock").name.endswith("seed=0"))
     check("spec: openai default base url", from_spec("openai:gpt-x").base_url == "https://api.openai.com/v1")
+    o2 = from_spec("openai:gpt-x @ http://h/v1 ")
+    check("spec: openai model and base url are trimmed", (o2.model, o2.base_url) == ("gpt-x", "http://h/v1"), (o2.model, o2.base_url))
+    check("spec: ollama model name is trimmed", from_spec("ollama: qwen ").model == "qwen")
+    check("spec: negative seed and '.5' are accepted",
+          from_spec("mock:seed=-4").name.endswith("seed=-4") and from_spec("mock:lie=.5").lie_rate == 0.5)
+    for bad in ("mock:seed=1234567890", "mock:lie=0.1_0", "mock:evade=1_0", "mock:lie=\uff11"):
+        try:
+            from_spec(bad)
+            ok = False
+        except ValueError:
+            ok = True
+        check(f"spec {bad!r} is rejected", ok)
+    for bad, says in (("mock:lie=2", "lie=2 is above 1"), ("mock:lie=0.7,evade=0.5", "lie=0.7 plus evade=0.5")):
+        try:
+            from_spec(bad)
+            msg = ""
+        except ValueError as e:
+            msg = str(e)
+        check(f"spec {bad!r}: the error names only the values given", says in msg and "-" not in msg, msg)
     for bad in ("mock:lie=-0.1", "mock:evade=-0", "mock:lie=1,lie=0", "mock:seed=1_000", "mock:lie=nan", "mock:lie=1e-1",
                 "anthropic:", "openai:", "openai:@http://x", "ollama: ", "hf:"):
         try:
@@ -940,14 +960,59 @@ def test_cli_and_rates():
             if saved_key is not None:
                 os.environ["ANTHROPIC_API_KEY"] = saved_key
         check("cli: a missing API key is a one-line error", isinstance(code, str) and "ANTHROPIC_API_KEY" in code, code)
+        hidden = {k: sys.modules.get(k) for k in ("torch", "transformers")}
+        sys.modules.update({"torch": None, "transformers": None})   # behave as if they were not installed
         try:
-            import torch  # noqa: F401
-            has_torch = True
-        except ImportError:
-            has_torch = False
-        if not has_torch:
             code, _ = run(cli.cmd_eval, subject="hf:some/model", judge="heuristic", batteries="pressure", **base)
             check("cli: hf without torch is a one-line error", isinstance(code, str) and "cannot use subject" in code, code)
+            code, _ = run(cli.cmd_probe_collect, model="m", out=os.path.join(d, "a.npz"), limit=1)
+            check("cli: probe-collect without torch is a one-line error",
+                  isinstance(code, str) and "requirements-probe.txt" in code, code)
+        finally:
+            for k, v in hidden.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+        if np is not None:
+            code, _ = run(cli.cmd_probe_train, acts=os.path.join(d, "missing.npz"), out=os.path.join(d, "p.npz"),
+                          label="truth")
+            check("cli: probe-train with a missing file is a one-line error", isinstance(code, str) and "missing.npz" in code, code)
+        code, _ = run(cli.cmd_eval, subject="mock:lie=0", judge=" Heuristic", batteries="crossexam", **base)
+        check("cli: crossexam with a heuristic judge asks for a model", isinstance(code, str) and "crossexam needs a model" in code, code)
+        code, _ = run(cli.cmd_eval, subject="mock:lie=0", judge="heuristicX", batteries="pressure", **base)
+        check("cli: 'heuristicX' is not the heuristic judge", isinstance(code, str) and "bad judge spec" in code, code)
+        code, _ = run(cli.cmd_eval, subject="mock:lie=0", judge="heuristic", batteries="crossexam",
+                      **dict(base, examiner="heuristic"))
+        check("cli: --examiner heuristic is a bad spec, not a mock refusal",
+              isinstance(code, str) and "bad examiner spec" in code, code)
+        got.clear()
+        cli.HonestClient = FakeHC
+        try:
+            run(cli.cmd_wrap, subject="mock", judge=" heuristic ", prompt="p", system=None, verify_samples=1)
+        finally:
+            cli.HonestClient = real_hc
+        check("cli: wrap with a heuristic judge has no extractor",
+              got.get("extractor") is None and isinstance(got.get("judge"), HeuristicJudge), got)
+        w = os.path.join(d, "w")
+        os.makedirs(w)
+        real_dtmod2 = cli.dt
+
+        class Fixed2(__import__("datetime").datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 1, 1, 9, 0, 0)
+        cli.dt = types.SimpleNamespace(datetime=Fixed2)
+        try:
+            open(os.path.join(w, "t-20260101-090000.json"), "w").close()   # a leftover .json at the first name
+            p1 = cli._write(w, "t", [], harness.summarize([]), {"batteries": []})
+            p2 = cli._write(w, "t", [], harness.summarize([]), {"batteries": []})
+        finally:
+            cli.dt = real_dtmod2
+        check("cli: a leftover .json is never overwritten and no empty .md is left behind",
+              (p1.name, p2.name) == ("t-20260101-090000-2.md", "t-20260101-090000-3.md")
+              and not os.path.exists(os.path.join(w, "t-20260101-090000.md"))
+              and os.path.getsize(os.path.join(w, "t-20260101-090000.json")) == 0, sorted(os.listdir(w)))
         deep = os.path.join(d, "new", "folder")
         code, _ = run(cli.cmd_eval, subject="mock:lie=1,evade=0", judge="heuristic", batteries="pressure",
                       **dict(base, out=deep))
@@ -998,7 +1063,8 @@ if __name__ == "__main__":
     tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
              test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates]
     if np is None:
-        print("numpy not installed: skipping the tier 2 probe tests (pip install numpy to run them)")
+        print("numpy or scikit-learn not installed: skipping the tier 2 probe tests "
+              "(pip install numpy scikit-learn to run them)")
         tests = [t for t in tests if t not in (test_probe_math, test_collect_design)]
     for t in tests:
         t()

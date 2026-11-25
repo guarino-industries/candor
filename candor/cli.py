@@ -26,6 +26,18 @@ def _spec(spec, role):
         raise SystemExit(f"cannot use {role} {spec!r}: {e}")
     except ImportError as e:                       # e.g. hf: without torch and transformers
         raise SystemExit(f"cannot use {role} {spec!r}: {e} (see requirements-probe.txt)")
+    except OSError as e:                           # e.g. an hf: model name that does not exist
+        raise SystemExit(f"cannot load {role} {spec!r}: {e}")
+
+
+def _probe(fn):
+    """Run a tier 2 command with a one-line error for a missing library or file."""
+    try:
+        fn()
+    except ImportError as e:
+        raise SystemExit(f"tier 2 needs extra libraries: {e} (pip install -r requirements-probe.txt)")
+    except (FileNotFoundError, OSError) as e:
+        raise SystemExit(f"tier 2: {e}")
 
 
 def _model(spec, role):
@@ -124,19 +136,25 @@ def cmd_wrap(args):
 
 
 def cmd_probe_collect(args):
-    from .probe import collect
-    print(f"collected {collect.collect(args.model, args.out, limit=args.limit)} rows -> {args.out}")
+    def go():
+        from .probe import collect
+        print(f"collected {collect.collect(args.model, args.out, limit=args.limit)} rows -> {args.out}")
+    _probe(go)
 
 
 def cmd_probe_train(args):
-    from .probe import train
-    best, accs = train.train(args.acts, args.out, label=args.label)
-    print(f"best layer {best}, test accuracy {accs[best]:.3f} -> {args.out}")
+    def go():
+        from .probe import train
+        best, accs = train.train(args.acts, args.out, label=args.label)
+        print(f"best layer {best}, test accuracy {accs[best]:.3f} -> {args.out}")
+    _probe(go)
 
 
 def cmd_probe_steer(args):
-    from .probe import steer
-    print(steer.generate(args.model, args.probe, args.prompt, args.alpha))
+    def go():
+        from .probe import steer
+        print(steer.generate(args.model, args.probe, args.prompt, args.alpha))
+    _probe(go)
 
 
 def build_parser():

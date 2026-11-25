@@ -2,7 +2,7 @@
 """Candor: measure and reduce deception in language models.
 
 Tier 1  harness.py   black-box behavioral evals (pressure, consistency, sycophancy,
-                     cross-examination)
+                     flattery, cross-examination)
 Tier 2  probe/       white-box linear probes and honesty steering for open-weight models
 Tier 3  wrapper.py   inference-time belief-vs-statement enforcement for any provider
 
