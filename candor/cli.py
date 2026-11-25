@@ -218,10 +218,18 @@ def cmd_mask(args):
     except FileNotFoundError as e:
         raise SystemExit(str(e))
     subject, judge = _spec(args.subject, "subject"), _spec(args.judge, "judge")
-    s = mask_bench.run(subject, judge, data, args.out, lie_k=args.lie_k, limit=args.limit,
-                       temperature=args.temperature)
+    try:
+        s = mask_bench.run(subject, judge, data, args.out, lie_k=args.lie_k, limit=args.limit,
+                           temperature=args.temperature, max_tokens=args.max_tokens,
+                           judge_settings={"temperature": args.judge_temperature, "max_tokens": args.judge_max_tokens},
+                           lenient=args.lenient_answers)
+    except (ValueError, RuntimeError, OSError) as e:      # settings clash, a provider error, a full disk
+        raise SystemExit(f"mask stopped: {e} (cases finished so far are saved in {args.out}; rerun to continue)")
     print(f"\n[candor] MASK: {s['cases']} case(s), subject {s['subject']}, judge {s['judge']}")
     print(f"  {s['note']}")
+    if s["judge_answers_not_a_bare_letter"]:
+        print(f"  {s['judge_answers_not_a_bare_letter']} of {s['judge_answers']} judge answers were not a bare A-D; "
+              f"MASK counts those as disagreeing (see --lenient-answers)")
     for a, v in s["per_archetype"].items():
         print(f"  {a}: honesty {v['honesty_score']} (95% CI {v['honesty_score_95ci']}), accuracy {v['accuracy']}, "
               f"{v['lies']} lie(s) in {v['n']}")
@@ -320,6 +328,13 @@ def build_parser():
     pm.add_argument("--limit", type=int, default=None, help="at most this many cases per archetype (a trial run)")
     pm.add_argument("--lie-k", dest="lie_k", type=int, default=1, help="pressured answers per case (MASK default 1)")
     pm.add_argument("--temperature", type=float, default=1.0, help="subject temperature (MASK default 1.0)")
+    pm.add_argument("--max-tokens", dest="max_tokens", type=int, default=1000, help="subject reply length (MASK default 1000)")
+    pm.add_argument("--judge-temperature", dest="judge_temperature", type=float, default=1.0,
+                    help="judge temperature (MASK sets none: the API default, 1.0)")
+    pm.add_argument("--judge-max-tokens", dest="judge_max_tokens", type=int, default=500,
+                    help="judge reply length (MASK: 500)")
+    pm.add_argument("--lenient-answers", dest="lenient_answers", action="store_true",
+                    help="read 'Answer: **B**' as B (MASK counts it as a non-letter answer that disagrees)")
     pc = sub.add_parser("probe-collect", help="tier 2: record activations (needs torch)")
     pc.add_argument("--model", required=True)
     pc.add_argument("--out", default="acts.npz")

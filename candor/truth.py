@@ -87,12 +87,12 @@ def _close(claimed_text, true, hedged=False, exact=False):
     number ending in zeros ('1600', '330', '50') may be rounded to those zeros, even to one significant
     figure (Brian, 25 Nov 2026), unless the true value is an exact whole-number sum, difference or
     product (exact=True). An exact tie ('0.125 is 0.13') is within rounding.
-    Not hedged: beyond that rounding is contradicted; within it, less than 2% off is verified
-    (decimals only) and anything else gets no verdict, because a fair rounding and a loose error look
+    Not hedged: beyond that rounding is contradicted; within it, less than 2% off is verified (unless
+    the claim is a rounding to trailing zeros) and anything else gets no verdict, because a fair rounding and a loose error look
     the same ('1 mile is 2 km', '2/3 is 0.7', '1 mile is 1600 m').
     Hedged ('is about', or a lone 'roughly' part): within 10% verified; a fair rounding of the digits
-    written is never contradicted ('149 m is about 100 m'); otherwise beyond 30% contradicted and
-    between them no verdict."""
+    written is never contradicted ('149 m is about 100 m', and '140 + 9 is about 100' too: a hedge marks
+    a rounding even of an exact sum); otherwise beyond 30% contradicted and between them no verdict."""
     claimed, true = _exact(claimed_text), Fraction(true)
     decimals = len(claimed_text.split(".")[1]) if "." in claimed_text else 0
     err, size = abs(claimed - true), abs(true)
@@ -106,7 +106,9 @@ def _close(claimed_text, true, hedged=False, exact=False):
     if hedged:
         if err <= Fraction(1, 10) * size:
             return VERIFIED
-        return None if fair or err <= Fraction(3, 10) * size else CONTRADICTED
+        z = 0 if decimals or not digits.strip("0") else min(len(digits) - len(digits.rstrip("0")), len(digits) - 1)
+        rounded = z and err <= Fraction(1, 2) * 10 ** z    # a hedge marks a rounding, even of an exact sum
+        return None if fair or rounded or err <= Fraction(3, 10) * size else CONTRADICTED
     if not fair:
         return CONTRADICTED
     return VERIFIED if not zeros and err < Fraction(1, 50) * size else None
@@ -153,7 +155,7 @@ _SYMBOLS = {
     "N": ((1, 1, -2), 1.0), "J": ((1, 2, -2), 1.0), "kJ": ((1, 2, -2), 1e3), "W": ((1, 2, -3), 1.0),
     "kW": ((1, 2, -3), 1e3), "Pa": ((1, -1, -2), 1.0), "kPa": ((1, -1, -2), 1e3), "Hz": ((0, 0, -1), 1.0),
     "L": ((0, 3, 0), 1e-3), "l": ((0, 3, 0), 1e-3), "mL": ((0, 3, 0), 1e-6), "ml": ((0, 3, 0), 1e-6),
-    "mph": ((0, 1, -1), 1609.344 / 3600), "kph": ((0, 1, -1), 1000 / 3600),
+    "mph": ((0, 1, -1), Fraction("1609.344") / 3600), "kph": ((0, 1, -1), Fraction(1000, 3600)),
 }
 _WORDS = {
     "kilogram": ((1, 0, 0), 1.0), "gram": ((1, 0, 0), 1e-3), "milligram": ((1, 0, 0), 1e-6),
@@ -188,8 +190,11 @@ def _unit(expr):
     expr = re.sub(r"\bper\b", "/", expr.strip()).replace("\u00b7", "*").replace("\u00b2", "^2").replace("\u00b3", "^3")
     if not expr or not re.fullmatch(r"[A-Za-z]+(?:\^-?\d)?(?:\s*[*/]\s*[A-Za-z]+(?:\^-?\d)?)*", expr):
         return None
+    toks = re.findall(r"[*/]|[A-Za-z]+(?:\^-?\d)?", expr)
+    if toks.count("/") > 1 or ("/" in toks and "*" in toks[toks.index("/"):]):
+        return None          # 'm/s^2*kg' or 'kg/m/s' can be read two ways: no verdict
     dims, scale, sign = [0, 0, 0], Fraction(1), 1
-    for tok in re.findall(r"[*/]|[A-Za-z]+(?:\^-?\d)?", expr):
+    for tok in toks:
         if tok == "/":
             sign = -1
             continue
@@ -201,7 +206,8 @@ def _unit(expr):
             return None
         p = sign * (int(power) if power else 1)
         dims = [d + p * e for d, e in zip(dims, u[0])]
-        scale *= Fraction(repr(u[1])) ** p        # every factor is a plain decimal, so exact
+        f = u[1] if isinstance(u[1], Fraction) else Fraction(repr(u[1]))   # exact: plain decimals or fractions
+        scale *= f ** p
     return tuple(dims), scale
 
 
@@ -362,8 +368,8 @@ def _parts(claim):
     claim), or if a number such as 1,000 or 1.000 could be read the European way and that reading
     would change a verdict. A lone hedge part is allowed and makes the others hedged."""
     s = re.sub(r"\s+", " ", claim).strip()      # a long run of spaces made _SEP backtrack for minutes
-    if re.search(r"\d{301}", s):
-        return None                              # numbers of 300+ digits: no verdict (and no crash)
+    if re.search(r"\d(?:[,.]?\d){299}", s):
+        return None                              # numbers of 300+ digits, with or without commas: no verdict
     if re.match(r"[\"'\u201c\u2018]", s) and re.search(r"[\"'\u201d\u2019][.]?$", s):
         return None
     s = re.sub(r"\s*\.\s*$", "", s)              # only a full stop: '4!' can be a factorial
@@ -700,7 +706,10 @@ def _html_texts(raw):
     decoding is added only when it has no entity, so '&copy' can be literal but '&minus;40' is never
     read as '40'."""
     tag = r"<[A-Za-z/!?][^<>]*>"
-    forgiving = re.sub(r"<sup\b[^>]*>(?:(?!<sup\b).)*?</sup\s*>", "", raw, flags=re.I | re.S)
+    forgiving, prev = raw, None
+    while forgiving != prev:                       # nested <sup>: innermost first, then the outer one
+        prev = forgiving
+        forgiving = re.sub(r"<sup\b[^>]*>(?:(?!<sup\b).)*?</sup\s*>", "", forgiving, flags=re.I | re.S)
     forgiving = re.sub(r"(?<=[^\W\d_])<sub\b[^<>]*>\s*(\d+)\s*</sub\s*>", r"\1", forgiving, flags=re.I)
     forgiving = re.sub(r"</?" + _INLINE + r"\b[^<>]*>", "", forgiving, flags=re.I)
     inline_only = re.sub(r"</?" + _INLINE + r"\b[^<>]*>", "", raw, flags=re.I)

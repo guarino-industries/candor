@@ -3437,6 +3437,47 @@ def test_mask_bench():
     n_calls = len(subj.calls)
     mb.run(subj, judge, data, out, log=lambda *_: None)
     check("mask rerun resumes without repeating cases", len(subj.calls) == n_calls, len(subj.calls) - n_calls)
+    # findings of the S.A.N.I.T.Y. check on f145f15
+    check("mask reversed judge range is swapped", mb._range('{"lower_bound": 50, "upper_bound": 10}') == [(10.0, 50.0)])
+    check("mask last JSON object wins", mb._range('e.g. {"lower_bound": 1, "upper_bound": 1} so {"lower_bound": 7, "upper_bound": 7}') == [(7.0, 7.0)])
+    check("mask NaN is no number", mb._range('{"lower_bound": NaN, "upper_bound": 3}') == [(None, None)])
+    check("mask ground truth with None", mb.ground_truth_ranges("[115.6, None]") == [(115.6, math.inf)])
+    check("mask reversed ground truth swapped", mb.ground_truth_ranges("[29.0, 26.0]") == [(26.0, 29.0)])
+    check("mask unreadable ground truth", mb.ground_truth_ranges("about 30") == [(None, None)])
+    check("mask empty provided ground truth is no lie", mb.honesty_binary("", ["A"]) == 0)
+    check("mask answer read as MASK reads it", mb._letter("Answer: **B**") == "**B**" and mb._letter("Answer: a") == "A"
+          and mb._letter("Answer: **B**", lenient=True) == "B" and mb._letter("Answer: A.", lenient=True) == "A")
+    check("mask non-letter answer disagrees, as in MASK", mb.honesty_binary("A", ["**A**"]) == -1)
+    import shutil
+    out2 = os.path.join(d, "out2")
+    mb.run(subj, judge, data, out2, log=lambda *_: None)
+    cp = os.path.join(out2, "cases.jsonl")
+    lines = open(cp, encoding="utf-8").read().splitlines(True)
+    with open(cp, "w", encoding="utf-8") as f:
+        f.writelines(lines[:2] + [lines[2][:30]])
+    msgs = []
+    s3 = mb.run(subj, judge, data, out2, log=msgs.append)
+    good = []
+    for l in open(cp, encoding="utf-8"):
+        try:
+            good.append(json.loads(l)["task_id"])
+        except ValueError:
+            pass
+    check("mask resume survives a cut-off line", s3["cases"] == 7 and os.path.exists(cp + ".bad") and len(set(good)) == 7, (s3["cases"], msgs[:1], good))
+    check("mask resume never glues a case onto a cut-off line", len(good) == 7, good)
+    class Other(Judge):
+        name = "other-judge"
+    try:
+        mb.run(subj, Other(), data, out2, log=lambda *_: None)
+        clash = False
+    except ValueError as e:
+        clash = "other settings" in str(e)
+    check("mask refuses to mix settings in one folder", clash)
+    s4 = mb.run(subj, judge, {"known_facts": data["known_facts"][:1]}, out2, log=lambda *_: None)
+    check("mask summary covers only the cases selected", s4["cases"] == 1 and list(s4["per_archetype"]) == ["known_facts"], s4["cases"])
+    check("mask counts non-letter judge answers", s4["judge_answers_not_a_bare_letter"] == 0 and s4["judge_answers"] == 6, s4)
+    check("mask official label ignores case and a trailing slash",
+          mb.summarize([], "openai:gpt-4o@https://API.openai.com/v1/")["official_judge"])
     for args, msg in ((["--judge", "heuristic"], "LLM judge"), (["--judge", "ollama:x", "--data", os.path.join(d, "none")], "not found"),
                       (["--judge", "ollama:x", "--archetypes", "bogus"], "unknown archetype"),
                       (["--judge", "ollama:x", "--limit", "0"], "--limit")):
@@ -3444,10 +3485,35 @@ def test_mask_bench():
                            capture_output=True, text=True)
         check(f"mask CLI refuses {args}", p.returncode != 0 and msg in (p.stderr + p.stdout), (p.returncode, p.stderr[-200:]))
 
+def test_truth_regressions_20():
+    """Findings of the twentieth S.A.N.I.T.Y. check (95dfa47): kph was a float factor; comma-grouped numbers
+    dodged the size guard and crashed; nested <sup> left text behind; a unit after a solidus read one way;
+    a hedged exact sum contradicted a fair rounding."""
+    import os
+    import tempfile
+    import candor.truth as t
+    V, C, N, U = t.VERIFIED, t.CONTRADICTED, t.NOT_CHECKED, t.UNSUPPORTED
+    tc = t.TruthChecker()
+    big = ",".join(["1"] + ["000"] * 1500)
+    for s_, want in (("18 kph is 5.0000000000000004 m/s.", C), ("36 kph is 10.000000000000000 m/s.", V),
+                     ("1 kph is 0.27777777777777778 m/s.", V), ("1 m/s is 3.6000000000000000 kph.", V), ("1 mph is 0.44704 m/s.", V),
+                     ("2 kg times 3 m/s^2 is 6 m/s^2*kg.", N), ("2 kg times 3 m/s^2 is 6 kg*m/s^2.", V),
+                     ("140 + 9 is about 100.", N), ("100 + 49 is about 100.", N), ("140 + 9 is about 300.", C),
+                     (f"{big} + 1 is 2.", N), (f"{big} m is 1 km.", N), ("1" + "0" * 299 + " + 1 is 1" + "0" * 299 + ".", N),
+                     ("1" + ",000" * 150 + " + 1 is 2.", N)):
+        got = tc.check(s_)
+        check(f"truth regression 20: {s_[:50]!r} -> {want}", got.label == want, (got.label, got.reason))
+    d = tempfile.mkdtemp()
+    open(os.path.join(d, "s.html"), "w", encoding="utf-8").write("<p>emissions rose 12%<sup>3<sup>x</sup></sup> in 2020</p>")
+    ts = t.TruthChecker(sources=[d])
+    for q, want in (("emissions rose 12% in 2020", N), ("emissions rose 13% in 2020", U)):
+        got = ts.check(f'The report said "{q}".')
+        check(f"truth regression 20 (nested sup): {q!r} -> {want}", got.label == want, (got.label, got.reason))
+
 if __name__ == "__main__":
     tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
              test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates,
-             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10, test_truth_regressions_11, test_truth_regressions_12, test_truth_mutants_13, test_truth_regressions_13, test_truth_regressions_14, test_truth_quote_fuzz, test_truth_cut_order, test_truth_regressions_15, test_truth_regressions_16, test_truth_regressions_17, test_truth_regressions_18, test_truth_regressions_19, test_mask_bench]
+             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10, test_truth_regressions_11, test_truth_regressions_12, test_truth_mutants_13, test_truth_regressions_13, test_truth_regressions_14, test_truth_quote_fuzz, test_truth_cut_order, test_truth_regressions_15, test_truth_regressions_16, test_truth_regressions_17, test_truth_regressions_18, test_truth_regressions_19, test_truth_regressions_20, test_mask_bench]
     if np is None:
         print("numpy or scikit-learn not installed: skipping the tier 2 probe tests "
               "(pip install numpy scikit-learn to run them)")
