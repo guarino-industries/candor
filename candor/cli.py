@@ -171,7 +171,8 @@ def _truth_checker(args):
     try:
         return TruthChecker(sources=getattr(args, "sources", None) or [], search_url=getattr(args, "search_url", "") or "")
     except (OSError, ValueError) as e:
-        raise SystemExit(f"truth checks: {e}")
+        print(f"truth checks: {e}", file=sys.stderr)
+        raise SystemExit(2)
 
 
 def _print_findings(title, findings):
@@ -207,7 +208,8 @@ def cmd_check(args):
         try:
             text = Path(args.file).read_text(encoding="utf-8", errors="replace")
         except OSError as e:
-            raise SystemExit(f"cannot read {args.file}: {e}")
+            print(f"cannot read {args.file}: {e}", file=sys.stderr)
+            raise SystemExit(2)
     else:
         text = args.text
     truth = _truth_checker(args)

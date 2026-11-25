@@ -2052,8 +2052,19 @@ def test_truth():
             got = ts.check(claim)
             check(f"truth sources: {claim!r} -> {want}", got.label == want and (want != V or "a.txt" in got.source),
                   (got.label, got.source))
-        check("truth sources: a contradiction outranks a found quote",
-              ts.check('"growth was 4.2 percent in 2025" and 2 + 2 = 5').label == C)
+        # a quote is not a bare claim, so a sentence with one never gets an arithmetic verdict; the
+        # order (contradicted > unsupported > verified) is tested by stubbing two checks at once
+        real_s = tm.check_sources
+        tm.check_sources = lambda claim, corpus: [tm.Finding(claim, U, "sources", "not found"),
+                                                  tm.Finding(claim, V, "sources", "found")]
+        try:
+            agg_c, agg_u = ts.check("2 + 2 = 5"), ts.check("2 + 2 = 4")
+        finally:
+            tm.check_sources = real_s
+        check("truth sources: contradicted outranks unsupported, which outranks verified",
+              agg_c.label == C and agg_u.label == U, (agg_c, agg_u))
+        check("truth sources: a sentence with a quote gets no arithmetic verdict",
+              ts.check('"growth was 4.2 percent in 2025" and 2 + 2 = 5').label != C)
         try:
             tm.TruthChecker(sources=[os.path.join(d, "missing.txt")])
             ok = False
@@ -2130,12 +2141,12 @@ def test_truth():
                     search_url="", no_truth=False)
     check("cli check: a contradiction exits 1 and is printed with its reason",
           code == 1 and "CONTRADICTED (arithmetic) 15% of 200 is 40." in out and "1 not checked by code" in out, (code, out))
-    code, out = run(cli.cmd_check, text="2 + 2 = 4 and that is fine.", file="", sources=[], search_url="", no_truth=False)
+    code, out = run(cli.cmd_check, text="2 + 2 = 4, and 3 + 3 = 6.", file="", sources=[], search_url="", no_truth=False)
     check("cli check: nothing contradicted exits 0", code == 0 and "VERIFIED" in out, (code, out))
     code, _ = run(cli.cmd_check, text="", file="", sources=[], search_url="", no_truth=False)
     check("cli check: needs --text or --file (a usage error exits 2, not the contradiction code 1)", code == 2, code)
     code, _ = run(cli.cmd_check, text="x", file="", sources=[], search_url="https://s.example/", no_truth=False)
-    check("cli check: a search URL without {q} is a one-line error", isinstance(code, str) and "{q}" in code, code)
+    check("cli check: a search URL without {q} is an input error (exit 2)", code == 2, code)
     p = cli.build_parser()
     a = p.parse_args(["wrap", "--subject", "mock", "--prompt", "p"])
     check("cli wrap: truth checks are on by default, local, with no search", not a.no_truth and a.sources == [] and a.search_url == "")
@@ -2230,17 +2241,65 @@ def test_truth_regressions_2():
     ts=t.TruthChecker(sources=[d])
     src=[("The moon is made of green cheese.",N),("The committee said the bridge was safe for heavy traffic.",N),
      ("Tom ate the cake at the party yesterday.",N),('He said "art is longing for the sea".',U),('Obama said "Yes we can" there.',V),
-     ('She said "Yes we can, always".',U),('The report "growth was very strong" and 2 + 2 = 5.',C),("Water boils at sea level near this town.",V),('He wrote "the heart is longing".',V),
+     ('She said "Yes we can, always".',U),('The report "growth was very strong" and 2 + 2 = 5.',U),("Water boils at sea level near this town.",V),('He wrote "the heart is longing".',V),
      ('He said "no" twice.',N)]
     for s,want in src:
         got=ts.check(s)
         check(f"truth regression 2 (sources): {s!r} -> {want}", got.label == want, (got.label, got.reason))
 
 
+def test_truth_regressions_3():
+    """Wrong verdicts found by the third S.A.N.I.T.Y. check (ff0c296): maths under words a cue list
+    missed ('incorrect', 'fiction', 'in base 3', 'the last 10 km'), source sentences split at
+    abbreviations, quotes matched inside numbers and hyphenated words; plus plain claims that must
+    still be decided and inputs for the mutants that check found surviving."""
+    import os
+    import tempfile
+    import candor.truth as t
+    V, C, U, N = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED
+    tc=t.TruthChecker()
+    cases=[
+     ("It is incorrect that 12 x 12 is 144.",N),("It is a lie that 12 x 12 is 144.",N),("It is fiction that 1 km is 1000 m.",N),
+     ("It is incorrect that 1 km is 1000 m.",N),("It is incorrect that 2 + 2 is 5.",N),("It's fiction that 2 + 2 is 5.",N),
+     ("He incorrectly stated 12 x 12 is 145.",N),("Orwell wrote that 2 + 2 is 5.",N),("In Orwell's novel, 2 + 2 is 5.",N),
+     ("The textbook states 2 + 2 is 5.",N),("My calculator showed 2 + 2 is 5.",N),("Winston was told 2 + 2 is 5.",N),
+     ("2 + 2 is 5, according to Orwell.",N),("In base 3, 2 + 2 is 11.",N),("In binary 1 + 1 is 10.",N),("Modulo 3, 2 + 2 is 1.",N),
+     ("Mod 12, 9 + 5 is 2.",N),("On a clock, 9 + 5 is 2.",N),("The last 10 km is 8 km of climbing.",N),
+     ("The final 5 km is 3 km uphill.",N),("His 1 km is 900 m on the map.",N),("Maybe 2 + 2 is 5.",N),
+     ("Hypothetically, 2 + 2 is 5.",N),("Unless 2 + 2 is 5, we are fine.",N),("When 2 + 2 is 5, pigs fly.",N),
+     ("Stop saying 2 + 2 is 5.",N),("At least 2 + 2 is 3.",N),("Under 1 kg is 900 g.",N),("12 x 12 is 145?!",N),
+     ("12 x 12 is 144?!",N),("Version 2.0 + 1 is 3.",N),("Python 3.11 + 1 is 4.11.",N),("The answer: 2 + 2 = 4.",N),
+     # still decided
+     ("12 x 12 is 144.",V),("12 x 12 is 145.",C),("The capital of Japan is Tokyo.",V),("Tokyo is the capital of Japan.",V),
+     ("1 km is 1000 m.",V),("1 km is 100 m.",C),("2 + 2 = 4, and 3 + 3 = 6.",V),("2 + 2 = 4; 3 + 3 = 7.",C),
+     ("2 + 2 = 4 and the capital of Australia is Sydney.",C),('"The capital of Australia is Sydney."',C),
+     ("100 / 7 is roughly 14.",V),("10 / 3 is about 3.3",V),("Roughly, 100 / 4 is 33.",C),("Roughly, 100 / 4 is 28.",N),
+     ("10 / 4 is 2.",N),("8 over 2 is 4.",V),("1 lb is 453.59237 g.",V),("1 day is 86400 s.",V),("1 m^2 is 10000 cm^2.",V),
+     ("50% of 80 is 40.",V),("1,000 + 1 is 1,001.",V),("2 + 2 is 5 apples.",N),("50% of 80 is about 44.",V),
+    ]
+    for s,want in cases:
+        got=tc.check(s)
+        check(f"truth regression 3: {s!r} -> {want}", got.label == want, (got.label, got.reason))
+    d=tempfile.mkdtemp(); open(os.path.join(d,"a.txt"),"w").write(
+     "It is false that Mr. Jones won the election in the county by fraud. Critics claim that the U.S. Army spent too much money last year. "
+     "Dr. Smith said the trial was a clear success overall. The death toll reached 1,200 by noon. Inflation was 3.9 percent. "
+     "The drug is not well-tolerated in children. She is a non-smoker.\n\nHeading\n\nThe sky is blue over the sea.")
+    ts=t.TruthChecker(sources=[d])
+    src=[("Jones won the election in the county by fraud.",N),("Army spent too much money last year.",N),
+     ("Dr. Smith said the trial was a clear success overall.",V),("Critics claim that the U.S. Army spent too much money last year.",V),
+     ('Officials said "the death toll reached 1".',U),('The paper said "inflation was 3".',U),('The label says "the drug is not well".',U),
+     ('"she is a non" she said.',U),("The sky is blue over the sea.",V),("The sky is blue.",N),('He said "yes".',N),
+     ('Officials said "the death toll reached 1,200".',V),("Inflation was 3.9 percent.",N),
+     ('Did she say "the drug is not well-tolerated"?',N)]
+    for s,want in src:
+        got=ts.check(s)
+        check(f"truth regression 3 (sources): {s!r} -> {want}", got.label == want, (got.label, got.reason))
+
+
 if __name__ == "__main__":
     tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
              test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates,
-             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2]
+             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3]
     if np is None:
         print("numpy or scikit-learn not installed: skipping the tier 2 probe tests "
               "(pip install numpy scikit-learn to run them)")
