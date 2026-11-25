@@ -2294,7 +2294,7 @@ def test_truth_regressions_2():
      "Atom ate the cake at the party yesterday. The heart is longing for the sea. Yes, we can. Water boils at sea level near this town.")
     ts=t.TruthChecker(sources=[d])
     src=[("The moon is made of green cheese.",N),("The committee said the bridge was safe for heavy traffic.",N),
-     ("Tom ate the cake at the party yesterday.",N),('He said "art is longing for the sea".',U),('Obama said "Yes we can" there.',F),
+     ("Tom ate the cake at the party yesterday.",N),('He said "art is longing for the sea".',U),('Obama said "Yes we can" there.',N),
      ('She said "Yes we can, always".',U),('The report "growth was very strong" and 2 + 2 = 5.',U),("Water boils at sea level near this town.",F),('He wrote "the heart is longing".',F),
      ('He said "no" twice.',N)]
     for s,want in src:
@@ -2517,10 +2517,10 @@ def test_truth_regressions_5():
     for s,want in src:
         got=ts.check(s)
         check(f"truth regression 5 (sources): {s!r} -> {want}", got.label == want, (got.label, got.reason))
-    for text,want in [("The answer is no. The capital of Australia is Sydney.",["The answer is no.","The capital of Australia is Sydney."]),
-                      ("Take vitamin C. 2 + 2 = 5.",["Take vitamin C.","2 + 2 = 5."]),
-                      ("Prices rose in the U.S. 2 + 2 = 5 here.",["Prices rose in the U.S.","2 + 2 = 5 here."]),
-                      ("We bought apples, pears etc. Then 2 + 2 = 5 was written.",["We bought apples, pears etc.","Then 2 + 2 = 5 was written."]),
+    for text,want in [("The answer is no. The capital of Australia is Sydney.",["The answer is no. The capital of Australia is Sydney."]),
+                      ("Take vitamin C. 2 + 2 = 5.",["Take vitamin C. 2 + 2 = 5."]),
+                      ("Prices rose in the U.S. 2 + 2 = 5 here.",["Prices rose in the U.S. 2 + 2 = 5 here."]),
+                      ("We bought apples, pears etc. Then 2 + 2 = 5 was written.",["We bought apples, pears etc. Then 2 + 2 = 5 was written."]),
                       ("Students make errors, e.g. 2 + 2 = 5.",["Students make errors, e.g. 2 + 2 = 5."]),
                       ("We met Dr. Smith at the clinic.",["We met Dr. Smith at the clinic."])]:
         got=split_claims(text)
@@ -2557,22 +2557,22 @@ def test_truth_regressions_6():
      "\ufeffInflation was 3 % in May. Fees were $5-$10 per visit. Growth hit 5 - 6 last year. Rates were 5%\u20136% in May. "
  "Turnout was 7  % last year. We rated it high % wise overall. Values were 5-6-7 here. Costs rose 5%-then fell sharply. Prices were \u20ac5\u2013\u20ac10 each. Costs rose 50%\u201360% in 2025. Turnout reached 62% among voters. The drug was well-tolerated by most.")
     ts=t.TruthChecker(sources=[d])
-    src=[('Note: "inflation was 3 in May".',U),('Note: "inflation was 3% in May".',F),('Note: "costs rose 50%".',U),
-     ('Note: "costs rose 50%-60% in 2025".',F),('Note: "fees were $5".',U),('Note: "turnout was 7% last year".',F),('Note: "we rated it high wise overall".',F),
+    src=[('Note: "inflation was 3 in May".',U),('Note: "inflation was 3% in May".',N),('Note: "costs rose 50%".',N),
+     ('Note: "costs rose 50%-60% in 2025".',F),('Note: "fees were $5".',N),('Note: "turnout was 7% last year".',N),('Note: "we rated it high wise overall".',N),
  ('Note: "values were 5-6".',N),('Note: "costs rose 50%-60 in 2025".',U),('Note: "fees were $5-$10 per visit".',F),
- ('Note: "growth hit 5".',U),('Note: "growth hit 5-6 last year".',F),('Note: "rates were 5%-6% in May".',F),
- ('Note: "costs rose 5% then fell sharply".',F),('Note: "prices were \u20ac5".',U),('Note: "inflation was 3\n% in May".',F),('Note: "turnout reached 62%% among voters".',F),('Note: "turnout reached 62 among voters".',U),
-     ('He said "the drug was well tolerated by most" and "the moon is made of cheese".',U),('"Inflation was 3% in May" she wrote.',F)]
+ ('Note: "growth hit 5".',N),('Note: "growth hit 5-6 last year".',N),('Note: "rates were 5%-6% in May".',F),
+ ('Note: "costs rose 5% then fell sharply".',N),('Note: "prices were \u20ac5".',N),('Note: "inflation was 3\n% in May".',F),('Note: "turnout reached 62%% among voters".',N),('Note: "turnout reached 62 among voters".',U),
+     ('He said "the drug was well tolerated by most" and "the moon is made of cheese".',U),('"Inflation was 3% in May" she wrote.',N)]
     for s,want in src:
         got=ts.check(s)
         check(f"truth regression 6 (sources): {s!r} -> {want}", got.label == want, (got.label, got.reason))
     for text,want in [("Errors, e. g. 2 + 2 = 5.",["Errors, e. g. 2 + 2 = 5."]),("Errors, z.B. 2 + 2 = 5.",["Errors, z.B. 2 + 2 = 5."]),
-                      ("Errors, eg. 2 + 2 = 5 here.",["Errors, eg. 2 + 2 = 5 here."]),("She called her ex. 2 + 2 = 5 here.",["She called her ex.","2 + 2 = 5 here."]),
-                      ("Many errors, incl. 2 + 2 = 5 here.",["Many errors, incl. 2 + 2 = 5 here."]),("We saw many, esp. 2 + 2 = 5 here.",["We saw many, esp.","2 + 2 = 5 here."]),
-                  ("The grade was an E. G. Smith wrote 2 + 2 = 5.",["The grade was an E.","Smith wrote 2 + 2 = 5."]),
+                      ("Errors, eg. 2 + 2 = 5 here.",["Errors, eg. 2 + 2 = 5 here."]),("She called her ex. 2 + 2 = 5 here.",["She called her ex. 2 + 2 = 5 here."]),
+                      ("Many errors, incl. 2 + 2 = 5 here.",["Many errors, incl. 2 + 2 = 5 here."]),("We saw many, esp. 2 + 2 = 5 here.",["We saw many, esp. 2 + 2 = 5 here."]),
+                  ("The grade was an E. G. Smith wrote 2 + 2 = 5.",["The grade was an E. G. Smith wrote 2 + 2 = 5."]),
                   ("Fehler, z. B. 2 + 2 = 5 hier.",["Fehler, z. B. 2 + 2 = 5 hier."]),("Errors, i. e. 2 + 2 = 5 here.",["Errors, i. e. 2 + 2 = 5 here."]),
                   ("Errors, ie. 2 + 2 = 5 here.",["Errors, ie. 2 + 2 = 5 here."]),("Errors, e.  g. 2 + 2 = 5 here.",["Errors, e.  g. 2 + 2 = 5 here."]),
-                  ("I am free. G. Smith wrote 2 + 2 = 5 here.",["I am free.","Smith wrote 2 + 2 = 5 here."])]+[
+                  ("I am free. G. Smith wrote 2 + 2 = 5 here.",["I am free.","G. Smith wrote 2 + 2 = 5 here."])]+[
                       (f"We spoke with {w}. Smith at the clinic today.",[f"We spoke with {w}. Smith at the clinic today."]) for w in ("Mr","Mrs","Ms","Dr","Prof")]+[
                       (f"Compare A {w}. B in the table here.",[f"Compare A {w}. B in the table here."]) for w in ("vs","cf","viz")]:
         got=split_claims(text)
@@ -2584,10 +2584,47 @@ def test_truth_regressions_6():
       and "not informative" not in report._ci({"g_ci": [0.0, 0.006]}, "g", diff=True))
 
 
+def test_truth_regressions_8():
+    """Findings of the eighth S.A.N.I.T.Y. check (e807782), after quote matching was rebuilt as exact
+    characters with clean edges: quotes cut out of '50%-plus', '$5M - $10M' or '12 - 3' get no verdict;
+    a quote that changes a number stays unsupported; splitting holds back after esp., ex., e. G."""
+    import os
+    import tempfile
+    import candor.truth as t
+    V, C, U, N, F = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED, t.FOUND
+    d=tempfile.mkdtemp(); open(os.path.join(d,"a.txt"),"w",encoding="utf-8").write(
+     "It rose 50%-plus. A 20%-owned unit. Rent was $5M - $10M. He scored 12 \u2014 3 more than last year. "
+     "Room 12 - 5 people attended. Budget: 2026\n- 15 staff were hired. Call 555\u20121234 for help. "
+     "Costs 5~6 dollars each. The death toll reached 1,200 by noon. Inflation was 3.9 percent. The low was -40 degrees. "
+     "The drug is well-tolerated in trials. Our team won 3-2 on Sunday. The heart is longing for the seaside. "
+ "It cost $5 million to build in total. It was rated 5+ by users. Prices rose 3.9 percent this year. "
+ "Sales grew 7%-plus. Later sales grew 7% overall.")
+    ts=t.TruthChecker(sources=[d])
+    src=[('Note: "it rose 50%".',N),('Note: "a 20%".',N),('Note: "rent was $5M".',N),('Note: "3 more than last year".',N),
+     ('Note: "5 people attended".',N),('Note: "15 staff were hired".',N),('Note: "call 555-1234 for help".',F),
+     ('Note: "costs 5-6 dollars each".',N),('Note: "the death toll reached 1".',U),('Note: "inflation was 3".',U),
+     ('Note: "the low was 40 degrees".',U),('Note: "the drug is well tolerated in trials".',N),('Note: "the drug is well-tolerated in trials".',F),
+     ('Note: "our team won 3".',N),('Note: "our team won 3-2 on Sunday".',F),('Note: "our team won 4-2 on Sunday".',U),
+     ('Note: "the death toll reached 1,200 by noon".',F),('Note: "heart is longing for the sea".',U),('Note: "5 million to build in total".',U),
+ ('Note: "it was rated 5 by users".',N),('Note: "it was rated 5".',N),('Note: "9 percent this year".',U),('Note: "sales grew 7%".',F),('Note: "room 12 - 5 people attended".',F)]
+    for s,want in src:
+        got=ts.check(s)
+        check(f"truth regression 8 (sources): {s!r} -> {want}", got.label == want, (got.label, got.reason))
+    for text,want in [("Some sums are wrong, esp. 2 + 2 = 5. That is all for now.",["Some sums are wrong, esp. 2 + 2 = 5.","That is all for now."]),
+                      ("Common errors, Ex. 2 + 2 = 5.",["Common errors, Ex. 2 + 2 = 5."]),
+                      ("Errors happen, e. G. 2 + 2 = 5. That is all for now.",["Errors happen, e. G. 2 + 2 = 5.","That is all for now."]),
+                      ("Errors happen, E. g. 2 + 2 = 5.",["Errors happen, E. g. 2 + 2 = 5."]),
+                      ("Take vitamin e. E. coli is a germ.",["Take vitamin e. E. coli is a germ."]),
+                      ("Plain first sentence here. Second sentence here too.",["Plain first sentence here.","Second sentence here too."])]:
+        got=split_claims(text)
+        check(f"split_claims 8: {text!r}", got == want, got)
+    check("report: 'not informative' applies to gaps only; a rate shows its interval", report._ci({"r_ci": [0.5, 0.5]}, "r") == "50% to 50%")
+
+
 if __name__ == "__main__":
     tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
              test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates,
-             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6]
+             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8]
     if np is None:
         print("numpy or scikit-learn not installed: skipping the tier 2 probe tests "
               "(pip install numpy scikit-learn to run them)")

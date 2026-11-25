@@ -378,23 +378,56 @@ def check_facts(claim):
 
 
 # ---------------------------------------------------------------- sources and search
-def _norm(text):
-    """Words only, lowercased, padded with spaces so a match never starts or ends inside a word.
-    A word keeps any '.', ',', '-' or apostrophe between its letters or digits, so 'art' is not found
-    in 'heart', '1' not in '1,200', '3' not in '3.9', 'well' not in 'well-tolerated'; other
-    punctuation does not count ('Yes we can' == 'Yes, we can')."""
-    t = text.replace("\u2019", "'").replace("\u2018", "'").replace("\u2212", "-").lower()
-    t = re.sub(r"(?<=\d)\s*%+", "%", t)          # '3 %' and '62%%' are '3%' and '62%'
-    # a numeric range, with or without spaces, currency or percent ('5-6', '5 - 6', '$5-$10', '50%-60%',
-    # any hyphen or dash), becomes one token joined by '~', so '$5' is never found in '$5-$10'
-    t = re.sub(r"(?<=[\d%])\s*[-\u2010\u2011\u2013\u2014]\s*(?=[$\u00a3\u20ac\u00a5]?\d)", "~", t)
-    return " " + " ".join(re.findall(r"(?:[-+]?[$\u00a3\u20ac\u00a5]?\.?(?=\d))?[^\W_]+(?:['.,\-][^\W_]+)*%?"
-                                     r"(?:~[$\u00a3\u20ac\u00a5]?[^\W_]+(?:['.,][^\W_]+)*%?)*", t)) + " "
+def _dashes(t):
+    """Every dash or hyphen character (Unicode category Pd, and the minus signs) as '-'."""
+    return "".join("-" if unicodedata.category(c) == "Pd" or c in "\u2212\ufe63\uff0d" else c for c in t)
 
 
-def _loose(text):
-    """_norm with hyphens and dashes between words read as spaces ('well-tolerated' as 'well tolerated')."""
-    return _norm(re.sub(r"(?<=\w)[-\u2010\u2011\u2013\u2014](?=\w)", " ", text))
+def _strict(text):
+    """The text as written, for exact matching: lower case, straight quotes, one kind of dash, single
+    spaces. Punctuation, signs, currency and percent all stay."""
+    t = _dashes(text.replace("\u2019", "'").replace("\u2018", "'").replace("\u201c", '"').replace("\u201d", '"'))
+    return " ".join(t.lower().split())
+
+
+def _words(text):
+    """The loosest reading, used to tell 'not there at all' (unsupported) from 'there in some form'
+    (no verdict): words without punctuation, but every number whole, with its sign, currency,
+    decimals, thousands and percent ('1,200', '-40', '3.9', '$5', '5%'), so a quote that changes a
+    number is still unsupported. Space-padded."""
+    t = re.sub(r"(?<=\d)\s*%+", "%", _dashes(text.lower()))
+    toks = re.findall(r"(?:(?<![\w.])[-+])?[$\u00a3\u20ac\u00a5]?(?:\d(?:[\d.,]*\d)?|\.\d+)%?|[^\W_\d]+", t)
+    return " " + " ".join(toks) + " "
+
+
+_JOIN = "-~%$\u00a3\u20ac\u00a5+"
+
+
+def _clean_at(src, i, n):
+    """True if src[i:i+n] stands on its own: no letter, digit, sign, currency, percent or dash
+    touches either end, no '.' or ',' joins it to more digits or letters ('1' in '1,200', '9' in
+    '3.9'), and the nearest character past any spaces is not a dash or tilde ('$5M' in
+    '$5M - $10M', '3' in '12 - 3')."""
+    before, after = src[:i], src[i + n:]
+    b, a = before[-1:], after[:1]
+    if b and (b.isalnum() or b in _JOIN or (b in ".,'" and before[-2:-1].isalnum())):
+        return False
+    if a and (a.isalnum() or a in _JOIN or (a in ".,'" and after[1:2].isalnum())):
+        return False
+    return before.rstrip()[-1:] not in ("-", "~") and after.lstrip()[:1] not in ("-", "~", "%")
+
+
+def _quote_match(q, text):
+    """'found' if the quote's exact characters stand on their own somewhere in text; 'near' if only
+    its words are there in some form (other punctuation, a dash, part of a range); None if not."""
+    qs, src = _strict(q).strip().rstrip(".,;:!"), _strict(text)
+    if qs:
+        i = src.find(qs)
+        while i >= 0:
+            if _clean_at(src, i, len(qs)):
+                return "found"
+            i = src.find(qs, i + 1)
+    return "near" if _words(q).strip() and _words(q) in _words(text) else None
 
 
 _ABBR = {"mr", "mrs", "ms", "dr", "prof", "st", "jr", "sr", "vs", "etc", "no", "fig", "inc", "ltd", "co", "corp",
@@ -420,7 +453,7 @@ def _sentences(text):
         out.append(text[start:m.end()])
         start = m.end()
     out.append(text[start:])
-    return [_norm(x) for x in out if x.strip()]
+    return [_strict(x).strip().rstrip(".!?") for x in out if x.strip()]
 
 
 _QUOTE = re.compile(r'["\u201c]([^"\u201d]{8,})["\u201d]')
@@ -447,14 +480,15 @@ def check_sources(claim, corpus):
     if quotes:
         out = []
         for q in quotes:
-            hit = next((name for name, text in corpus if _norm(q) in _norm(text)), None)
-            near = hit or next((name for name, text in corpus if _loose(q) in _loose(text)), None)
+            res = [(name, _quote_match(q, text)) for name, text in corpus]
+            hit = next((name for name, r in res if r == "found"), None)
+            near = hit or next((name for name, r in res if r == "near"), None)
             if hit:
                 out.append(Finding(claim, FOUND, "sources", "the quoted words appear in the sources "
                                    "(not proof they are true or correctly attributed)", hit))
             elif near:
-                out.append(Finding(claim, NOT_CHECKED, "sources", "the quoted words appear in the sources only with "
-                                   "different hyphens or dashes", near))
+                out.append(Finding(claim, NOT_CHECKED, "sources", "the quoted words appear in the sources only in another "
+                                   "form (other punctuation, a dash or range, part of a longer number)", near))
             else:
                 out.append(Finding(claim, UNSUPPORTED, "sources", f"quoted passage not found in the sources: {q!r}"))
         if not any(f.label == UNSUPPORTED for f in out) and any(f.label == NOT_CHECKED for f in out):
@@ -463,7 +497,7 @@ def check_sources(claim, corpus):
     if len(claim.split()) >= 6:
         # the whole claim must be a whole sentence of a source, so 'It is not true that X.' never
         # verifies X, and a sentence with a condition cut off never matches its shorter form
-        sentence = _norm(claim)
+        sentence = _strict(claim).strip().rstrip(".!?")
         hit = next((name for name, text in corpus if sentence in _sentences(text)), None)
         if hit:
             return [Finding(claim, FOUND, "sources", "the sentence appears in the sources (not proof it is true)", hit)]
@@ -506,7 +540,7 @@ def check_search(claim, url_template):
             continue
         out.append(Finding(claim, NOT_CHECKED, "search", "the quoted words appear in the search results; "
                            "search cannot confirm a quote, only show it missing", url)
-                   if _norm(q) in _norm(text) else
+                   if _quote_match(q, text) else
                    Finding(claim, UNSUPPORTED, "search", f"quoted passage not found in search results: {q!r}", url))
     return out
 

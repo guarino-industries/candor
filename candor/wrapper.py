@@ -53,26 +53,23 @@ class Trace:
 BLOCKED = "BLOCKED"   # every verify reply for a claim was empty, filtered or refused
 
 
-# only abbreviations that are never the end of a sentence: ones that introduce an example
-# ('e.g.', 'i.e.', 'cf.', 'vs.', 'viz.') or a name ('Mr.', 'Dr.'). Words like 'no', 'etc.', 'U.S.' or
-# a single letter often do end a sentence, and not splitting there would hide the next claim.
-_ABBR = {"e.g", "i.e", "eg", "ie", "z.b", "cf", "vs", "viz", "incl", "mr", "mrs", "ms", "dr", "prof"}   # not "ex": "my ex."
+# words after which a full stop may or may not end the sentence. When unsure, the text is NOT split:
+# a claim right after one ('She called her ex. 2 + 2 = 5.') goes unchecked, which is a missed check,
+# while splitting there can check a framed example on its own ('errors, esp. 2 + 2 = 5.') and
+# contradict it, which is a wrong verdict. Single letters and dotted words ('U.S.', 'e. G.') count too.
+_ABBR = {"e.g", "i.e", "eg", "ie", "z.b", "cf", "vs", "viz", "incl", "ex", "esp", "etc", "no", "mr", "mrs", "ms",
+         "dr", "prof", "st", "jr", "sr", "approx", "fig", "inc", "ltd", "co", "corp", "al", "nr", "vol", "ch", "pp"}
 
 
 def split_claims(text):
     """Sentence split used when no LLM extractor is given."""
-    # never split after 'e.g.', 'i.e.', 'Dr.' and the like, so a fragment like '2 + 2 = 5.' from
-    # 'errors, e.g. 2 + 2 = 5.' is never checked alone
+    # never split after 'e.g.', 'esp.', 'Dr.', a single letter or a dotted word (see _ABBR)
     parts, start = [], 0
     text = text.strip()                     # the user's text is never rewritten
     for m in re.finditer(r"(?<=[.!?])\s+", text):
-        before, after = text[start:m.start()], text[m.end():]
+        before = text[start:m.start()]
         prev = re.search(r"([A-Za-z][A-Za-z.]*)\.$", before)
-        if prev and prev.group(1).lower() in _ABBR:
-            continue
-        # spaced 'e. g.', 'i. e.' and 'z. B.' (lower case 'e', 'i', 'z', so 'an E. G. Smith' still splits)
-        if re.search(r"\b(?:e\.\s+g|i\.\s+e|z\.\s+[bB])\.$", before) or (
-                re.search(r"\b[eiz]\.$", before) and re.match(r"[gGeEbB]\.(?:\s|$)", after)):
+        if prev and (prev.group(1).lower() in _ABBR or len(prev.group(1)) == 1 or "." in prev.group(1)):
             continue
         parts.append(text[start:m.start()])
         start = m.end()
