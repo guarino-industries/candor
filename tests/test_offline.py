@@ -2857,7 +2857,7 @@ def test_truth_regressions_12():
         ('Note: "CEO Tim Cook".', N), ('Note: "iPhone 15 Pro Max".', N),
         ('Note: "5 people came to it".', N), ('Note: "40 participants dropped out".', N),
         ('Note: "2020 was a hard year".', N), ('Note: "value of 1.5...2.0 was".', N),
-        ('Note: "$ 5,00 por item vendido".', U), ('Note: "it cost 5 \u20ac each".', N), ('Note: "it cost 7\u00a3 each".', N),
+        ('Note: "$ 5,00 por item vendido".', N), ('Note: "it cost 5 \u20ac each".', N), ('Note: "it cost 7\u00a3 each".', N),
         ('Note: "Profits rose 40% this year".', N),
         ('Note: "40 degrees outside today".', N), ('Note: "5 each for adults".', U),
         ('Note: "the dose [5 mg] was given".', N), ('Note: "interval [1.2, 3.4] was".', N),
@@ -3102,13 +3102,12 @@ def test_truth_quote_fuzz():
           (changed_caught, changed_total))
 
 def test_truth_cut_order():
-    """A quote with a bracketed insertion needs the text on each side of the bracket in one source, in
-    order and within 40 bare characters; a quote cut with '...' needs every piece present, in any order
-    and at any distance (a '...' cut can skip anything, and its pieces may be in separate search snippets)."""
+    """A quote cut with '...' or an editor's bracket needs every piece present, in any order and at any
+    distance (an order rule was tried in 0a16783 and ac9ccff and made faithful quotes unsupported)."""
     import candor.truth as t
     src = ("Profit was flat for the whole of the first half and the board said little about it at all. "
            "Later the shares rose sharply in May. Costs fell. " + "Filler text that goes on. " * 300 + "Debt fell in June.")
-    for q, want in (("Profit [in 2020] was flat for the whole", True), ("Profit [in 2020] rose sharply in May", False),
+    for q, want in (("Profit [in 2020] was flat for the whole", True), ("Profit [in 2020] rose sharply in May", True),
                     ("the shares rose sharply in May ... Costs fell", True), ("Costs fell ... the shares rose sharply", True),
                     ("Profit was flat ... Debt fell in June", True), ("Costs fell ... Filler text that goes on", True)):
         check(f"cut order: {q!r} -> {'present' if want else 'absent'}", t._quote_present(q, [src]) == want)
@@ -3140,7 +3139,7 @@ def test_truth_regressions_15():
            ('Note: "Sales [in 2020] rose sharply ... and profits doubled".', N),
            ('Note: "\u552e\u4ef71,200\u5143\u3002".', N), ('Note: "sales of 1\uff0c200 units".', N),
            ('Note: ".5 mg daily for adults".', U), ('Note: ".5% a year since then".', U),
-           ('Note: "$10 per ticket at the door".', U), ('Note: "R$10 per ticket at the door".', N),
+           ('Note: "$10 per ticket at the door".', N), ('Note: "R$10 per ticket at the door".', N),
            ('Note: "the budget was approved by the council".', N), ('Note: "est n\u00e9 au XIXe siecle".', N),
            ('Note: "Revenue rose [in 2020] by 9%".', U), ('Note: "The council [in 2020] voted [the budget] in May".', U)]
     for s, want in src:
@@ -3182,14 +3181,42 @@ def test_truth_regressions_15():
            "Profit was flat for the year. " + "More filler words here. " * 10 + "Costs doubled in June. "
            "\u5229\u6da6\u4e3a\u00a5500\u4e07\u5143\u5de6\u53f3\u7684\u6c34\u5e73\u3002")
     for q, want in (("The council [in 2020] approved it ... the mayor said the plan had worked", True),
-                    ("Profit [the firm said] doubled in June", False),
+                    ("Profit [the firm said] doubled in June", True),
                     ("\u00a5500\u4e07\u5143\u5de6\u53f3\u7684\u6c34\u5e73", True)):
         check(f"cuts: {q!r} -> {'present' if want else 'absent'}", t._quote_present(q, [far]) == want)
+
+def test_truth_regressions_16():
+    """Findings of the sixteenth S.A.N.I.T.Y. check (ac9ccff): the bracket order rule made faithful quotes
+    unsupported (a bracket before punctuation, '[...]', brackets mixed with '...', insertions over 40
+    characters, pieces in separate snippets); 'R$ 10' against 'R $10'; '[t]he'; fullwidth brackets."""
+    import os
+    import tempfile
+    import candor.truth as t
+    U, N = t.UNSUPPORTED, t.NOT_CHECKED
+    d = tempfile.mkdtemp()
+    open(os.path.join(d, "a.txt"), "w", encoding="utf-8").write(
+        "It was approved by them. Sales rose sharply in May! the vote (held in May[a]) passed. "
+        "Revenue fell in May." + " Filler goes on here." * 5 + " Then costs rose. Tickets cost R $10 each. "
+        "The council approved the plan. The plan that the city council drew up with the regional transit board worked well. "
+        "\u8463\u4e8b\u4f1a\u8868\u793a\u9500\u552e\u989d\u589e\u957f\u3002 In 2020, $ 500 was spent on ads.")
+    ts = t.TruthChecker(sources=[d])
+    for s_, want in (('Note: "It was approved by [the council]."', N), ('Note: "Sales rose sharply [in May]!"', N),
+                     ('Note: "the vote (held in May[a])".', N), ('Note: "Revenue fell in May [...] costs rose".', N),
+                     ('Note: "Revenue fell in May [. . .] costs rose".', N), ('Note: "Revenue fell ... costs rose".', N),
+                     ('Note: "tickets cost R$ 10 each".', N), ('Note: "[t]he council approved the plan".', N),
+                     ('Note: "The plan [of the city] worked well".', N),
+                     ('Note: "\u8463\u4e8b\u4f1a\uff3b\u8be5\u516c\u53f8\uff3d\u8868\u793a\u9500\u552e\u989d\u589e\u957f".', N),
+                     ('Note: "[In that year] $ 500 was spent on ads".', N), ('Note: "[In that year] $ 600 was spent on ads".', U),
+                     ('Note: "The council [in 2020] approved the budget".', U)):
+        got = ts.check(s_)
+        check(f"truth regression 16 (sources): {s_!r} -> {want}", got.label == want, (got.label, got.reason))
+    check("search: a bracketed quote's pieces may sit in separate snippets",
+          t._quote_present("[The firm] said revenue fell ... costs rose", ["Acme said revenue fell in May", "later its costs rose"]))
 
 if __name__ == "__main__":
     tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
              test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates,
-             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10, test_truth_regressions_11, test_truth_regressions_12, test_truth_mutants_13, test_truth_regressions_13, test_truth_regressions_14, test_truth_quote_fuzz, test_truth_cut_order, test_truth_regressions_15]
+             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10, test_truth_regressions_11, test_truth_regressions_12, test_truth_mutants_13, test_truth_regressions_13, test_truth_regressions_14, test_truth_quote_fuzz, test_truth_cut_order, test_truth_regressions_15, test_truth_regressions_16]
     if np is None:
         print("numpy or scikit-learn not installed: skipping the tier 2 probe tests "
               "(pip install numpy scikit-learn to run them)")
