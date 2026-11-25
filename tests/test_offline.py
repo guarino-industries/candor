@@ -2650,7 +2650,7 @@ def test_truth_regressions_9():
      "x 5%of the users left. Attendance 1200 people came. Tickets cost $50 each. Sales rose 12 % in 2025. "
      "sizes 5 ~ 6 people came. Growth rose 5%, then fell. Profits rose sharply. Sales fell 9%. The temperature was 40\u00b0C today.")
     ts=t.TruthChecker(sources=[d])
-    src=[('Note: "5 percent last year".',U),('Note: "500 a month for all".',U),('Note: "Gum costs 50".',N),
+    src=[('Note: "5 percent last year".',U),('Note: "500 a month for all".',U),('Note: "Gum costs 50".',U),
      ('Note: "Turnout rose 5".',U),('Note: "Group sizes were 5".',N),('Note: "Sizes were 7".',N),('Note: "5 degrees of error".',U),
      ('Note: "Prices rose 50% - 60% in May".',N),('Note: "Revenue hit $5 million in May".',N),
      ('Note: "le cafe\u0301 est ferme\u0301 le dimanche".',F),('Note: "the office opened in May".',F),
@@ -2689,10 +2689,73 @@ def test_truth_regressions_9():
         t.urllib.request.urlopen=real
 
 
+def test_truth_regressions_10():
+    """Findings of the tenth S.A.N.I.T.Y. check (d1ef621, 69f6a36), after quotes found in sources stopped
+    getting a verdict: faithful quotes wrongly unsupported (markup in JSON search snippets, direction
+    marks, the wave dash, halfwidth kana and Yi, footnote marks, case folding, symbol-only quotes,
+    '...' cuts, words broken across lines, HTML source files) and changed numbers that slipped through
+    (no-space scripts, per mille, currency after the number, more currencies, '$-7', '%50')."""
+    import json
+    import os
+    import tempfile
+    import candor.truth as t
+    V, C, U, N = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED
+    d=tempfile.mkdtemp()
+    open(os.path.join(d,"a.txt"),"w",encoding="utf-8").write(
+     "\u05d4\u05de\u05d7\u05d9\u05e8 \u05e2\u05dc\u05d4 \u05d1-5\u200e% \u05d4\u05e9\u05e0\u05d4. The temperature \u200e-\u200e40 today was low. "
+     "\u53c2\u52a0\u8005\u306f5\u301c10\u4eba\u3067\u3057\u305f\u3002 \uff71\uff72\uff73\uff74\uff75\uff76\uff77\uff78\uff79\uff7a\u3067\u3059 "
+     "\ua188\ua320\ua071\ua0b7\ua1c3\ua3c0\ua2e8\ua17f\ua0c1\ua2f3 The footnote data rose to 40\u00b9 in 2020. "
+     "DIE HAUPTSTRASSE IST GESPERRT. Rated \u2605\u2605\u2605\u2605\u2605\u2605\u2605\u2605 by critics. Profits rose very sharply in the third quarter. "
+     "The inter-\nnational team won the cup. \u5229\u76ca\u306f15%\u5897\u52a0\u3057\u3001\u5229\u76ca\u306f1,200\u3067\u3059\u3002\u6c17\u6e29\u306f-40\u5ea6\u3067\u3001"
+     "\u4fa1\u683c\u306f1500\u5186\u3067\u3059\u3002 The defect rate was 5\u2030 of the batch. Der Preis betr\u00e4gt 5\u20ac pro St\u00fcck. "
+     "The fee was \u20b55 in Accra today. It fell to $-7 yesterday, a record. Faiz %50 artt\u0131 bu y\u0131l. The well-\ntolerated drug sold. \u0e01\u0e23\u0e38\u0e07\u0e40\u0e17\u0e1e\u0e21\u0e2b\u0e32\u0e19\u0e04\u0e23\u0e40\u0e1b\u0e47\u0e19\u0e40\u0e21\u0e37\u0e2d\u0e07\u0e2b\u0e25\u0e27\u0e07")
+    open(os.path.join(d,"b.html"),"w",encoding="utf-8").write("<p>Profits rose&nbsp;sharply in Q3 &amp; Q4</p>")
+    ts=t.TruthChecker(sources=[d])
+    src=[('Note: "\u05e2\u05dc\u05d4 \u05d1-5% \u05d4\u05e9\u05e0\u05d4".',N),('Note: "temperature -40 today".',N),
+     ('Note: "\u53c2\u52a0\u8005\u306f5\uff5e10\u4eba".',N),('Note: "\uff71\uff72\uff73\uff74\uff75\uff76\uff77\uff78".',N),
+     ('Note: "\ua188\ua320\ua071\ua0b7\ua1c3\ua3c0\ua2e8\ua17f".',N),('Note: "footnote data rose to 40".',N),
+     ('Note: "Die Hauptstra\u00dfe ist gesperrt".',N),('Note: "\u2605\u2605\u2605\u2605\u2605\u2605\u2605\u2605".',N),
+     ('Note: "Profits rose ... sharply in the third quarter".',N),('Note: "Profits rose [...] sharply in the third quarter".',N),
+     ('Note: "Profits fell ... sharply in the third quarter".',U),('Note: "the international team won".',N),('Note: "the well-tolerated drug sold".',N),
+     ('Note: "Profits rose sharply in Q3 & Q4".',N),
+     ('Note: "5%\u5897\u52a0\u3057\u3001\u5229\u76ca".',U),('Note: "\u3001\u5229\u76ca\u306f1,20".',U),('Note: "\u3001\u5229\u76ca\u306f1,200\u3067\u3059".',N),('Note: "40\u5ea6\u3067\u3001\u4fa1\u683c\u306f1500\u5186".',U),('Note: "-40\u5ea6\u3067\u3001\u4fa1\u683c\u306f1500\u5186".',N),
+     ('Note: "\u683c\u306f500\u5186\u3067\u3059".',U),('Note: "rate was 5% of the batch".',U),('Note: "Der Preis betr\u00e4gt 5$ pro St\u00fcck".',U),
+     ('Note: "The fee was 5 in Accra".',U),('Note: "It fell to -7 yesterday".',U),('Note: "Faiz 50 artt\u0131 bu".',U),
+     ('Note: "rose to 401 in 2020".',U),('Note: "The footnote data rose to 40 in 2020".',N),('Note: "\u0e21\u0e2b\u0e32\u0e19\u0e04\u0e23\u0e40\u0e1b\u0e47\u0e19\u0e40\u0e21\u0e37\u0e2d\u0e07".',N),
+ ('Note: "\u53c2\u52a0\u8005\u306f 5\uff5e10\u4eba".',N),('He said "abcdefg" today.',N),('He said "abcdefgh" today.',U)]
+    for s,want in src:
+        got=ts.check(s)
+        check(f"truth regression 10 (sources): {s!r} -> {want}", got.label == want, (got.label, got.reason))
+    for text,want in [("Two common errors: i. 2 + 2 = 4, ii. 2 + 2 = 5.",["Two common errors: i. 2 + 2 = 4, ii. 2 + 2 = 5."]),
+                      ("listed below:1. 2 + 2 = 5.",["listed below:1. 2 + 2 = 5."]),("listed below #1. 2 + 2 = 5.",["listed below #1. 2 + 2 = 5."]),
+                      ("listed below [1. 2 + 2 = 5.",["listed below [1. 2 + 2 = 5."]),("Siehe Bsp. 15% of 200 is 40.",["Siehe Bsp. 15% of 200 is 40."]),
+                      ("Siehe zB. 15% of 200 is 40.",["Siehe zB. 15% of 200 is 40."]),("The so-called sog. 2 + 2 = 5 here.",["The so-called sog. 2 + 2 = 5 here."]),
+                      ("The year was 1000. 2 + 2 = 5 here.",["The year was 1000.","2 + 2 = 5 here."]),
+                      ("See list (1. 2 + 2 = 5 here.",["See list (1. 2 + 2 = 5 here."]),("We counted 40. Then we left early.",["We counted 40.","Then we left early."])]:
+        got=split_claims(text)
+        check(f"split_claims 10: {text!r}", got == want, got)
+    class R:
+        def __init__(s,b): s.b=b.encode()
+        def read(s): return s.b
+        def __enter__(s): return s
+        def __exit__(s,*a): return False
+    real=t.urllib.request.urlopen
+    try:
+        for body,q in [(json.dumps({"description":"Profits <strong>rose</strong> sharply in Q3"}),'They said "Profits rose sharply in Q3".'),
+                       (json.dumps({"description":"It&#39;s the economy&#39;s year"}),'They said "It\'s the economy\'s year".'),
+                       (json.dumps({"description":"Profits rose&nbsp;sharply in Q3"}),'They said "Profits rose sharply in Q3".'),
+                       ("<p><b>Profit</b>s rose sharply in Q3</p>",'They said "Profits rose sharply in Q3".')]:
+            t.urllib.request.urlopen=lambda *a,b=body,**k: R(b)
+            g=t.TruthChecker(search_url="https://s.example/?q={q}").check(q)
+            check(f"search: JSON or HTML markup is read as text ({body[:40]!r})", g.label == N, g)
+    finally:
+        t.urllib.request.urlopen=real
+
+
 if __name__ == "__main__":
     tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
              test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates,
-             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9]
+             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10]
     if np is None:
         print("numpy or scikit-learn not installed: skipping the tier 2 probe tests "
               "(pip install numpy scikit-learn to run them)")

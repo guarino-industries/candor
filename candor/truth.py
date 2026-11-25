@@ -377,48 +377,101 @@ def check_facts(claim):
 
 
 # ---------------------------------------------------------------- sources and search
-_INVISIBLE = dict.fromkeys(map(ord, "\u00ad\u200b\u200c\u200d\u2060\ufeff"))
-_CURRENCY = "$\u00a2\u00a3\u00a4\u00a5\u20a3\u20a4\u20a6\u20a9\u20aa\u20ab\u20ac\u20ad\u20ae\u20b1\u20b4\u20b8\u20b9\u20ba\u20bd\u20bf"
-_TILDES = "~\u223c\u301c"
+# every currency symbol Unicode knows (category Sc), escaped for use inside a regex character class
+_CURRENCY = "".join(re.escape(chr(c)) for c in range(0x10000) if unicodedata.category(chr(c)) == "Sc")
+_TILDES = "~\u223c\u301c\uff5e"
+_SUPERSCRIPT = re.compile("[\u00b2\u00b3\u00b9\u2070-\u2079\u2080-\u2089]")
 
 
 def _plain(text):
-    """NFKC form (so '\uff05' is '%', '\ufb01' is 'fi', composed and decomposed accents agree), without
-    invisible characters (soft hyphen, zero-width space, BOM), every dash or minus as '-', every
-    tilde as '~', straight quotes, lower case."""
-    t = unicodedata.normalize("NFKC", text).translate(_INVISIBLE)
-    t = "".join("-" if unicodedata.category(c) == "Pd" or c in "\u2212" else "~" if c in _TILDES else c for c in t)
-    return t.replace("\u2019", "'").replace("\u2018", "'").replace("\u201c", '"').replace("\u201d", '"').lower()
+    """The text in one form: superscript and subscript digits dropped (so a footnote '40\u00b9' is read as 40, never
+    as 401), NFKC (so '\uff05' is '%' and composed and decomposed accents agree), format characters removed
+    (soft hyphens, zero-width and direction marks, BOM), every tilde as '~' and every dash or minus
+    as '-', straight quotes, case folded."""
+    t = _SUPERSCRIPT.sub(" ", text)                       # a footnote mark is not part of the number
+    t = "~".join(re.split("[" + _TILDES + "]", t))              # before NFKC and the dash map ('\u301c' is a dash)
+    t = unicodedata.normalize("NFKC", t)
+    t = "".join("" if unicodedata.category(c) == "Cf" or c == "\u00ad" else
+                "-" if unicodedata.category(c) == "Pd" or c == "\u2212" else c for c in t)
+    return t.replace("\u2019", "'").replace("\u2018", "'").replace("\u201c", '"').replace("\u201d", '"').casefold()
+
+
+_NUMTOK = (r"(?:(?<![\w.%])[-+\u00b1])?(?:[" + _CURRENCY + r"][-+\u00b1]?)?%?"
+           r"(?:\d(?:[\d.,]*\d)?|\.\d+)[%\u2030\u2031]?[" + _CURRENCY + r"]?")
 
 
 def _words(text):
     """The loose reading of a text: words without punctuation, but every number whole, with its sign,
-    currency, decimals, thousands and percent ('1,200', '-40', '3.9', '$5', '5%'), so a quote that
-    changes a number is not in a source that has the true number. Currency set off by a space
-    ('$ 5') is joined. Space-padded."""
-    t = re.sub(r"(?<=\d)\s*[%\u2030\u2031]+", "%", _plain(text))
-    t = re.sub(r"(?<![\w.])([" + _CURRENCY + r"])\s+(?=\d)", r"\1", t)
-    toks = re.findall(r"(?:(?<![\w.%])[-+\u00b1])?[" + _CURRENCY + r"]?(?:\d(?:[\d.,]*\d)?|\.\d+)%?|[^\W_\d]+", t)
+    currency (before or after), decimals, thousands, percent or per mille ('1,200', '-40', '3.9',
+    '$5', '5\u20ac', '5%', '%50', '5\u2030'), so a quote that changes a number is not in a source that has
+    the true number. Space-padded."""
+    t = re.sub(r"(?<=\d)\s*(%|\u2030|\u2031)+", r"\1", _plain(text))
+    t = re.sub(r"(?<![\w.])([" + _CURRENCY + r"])\s+(?=[-+]?\d)", r"\1", t)     # '$ 5' is '$5'
+    t = re.sub(r"(?<=\d)\s+([" + _CURRENCY + r"])(?!\w)", r"\1", t)             # '5 \u20ac' is '5\u20ac'
+    toks = re.findall(_NUMTOK + r"|[^\W_\d]+", t)
     return " " + " ".join(toks) + " "
 
 
-_NOSPACE = ("CJK", "HIRAGANA", "KATAKANA", "HANGUL", "THAI", "LAO", "KHMER", "MYANMAR", "TIBETAN")
+def _numbers(text):
+    return re.findall(_NUMTOK, _plain(text))
 
 
 def _nospace_script(q):
-    return any(unicodedata.name(c, "").startswith(_NOSPACE) for c in q)
+    """True for text in a script written without spaces between words (CJK, kana including halfwidth,
+    Thai, Lao, Khmer, Myanmar, Tibetan, Yi and the like)."""
+    return any(0x0E00 <= ord(c) <= 0x0FFF or 0x1000 <= ord(c) <= 0x109F or 0x1780 <= ord(c) <= 0x17FF
+               or 0x2E80 <= ord(c) <= 0xA4CF or 0xF900 <= ord(c) <= 0xFAFF or 0xFF61 <= ord(c) <= 0xFF9F
+               or ord(c) >= 0x20000 for c in q)
+
+
+def _source_forms(text):
+    """The source as written and with words broken across lines rejoined ('inter-\\nnational');
+    a quote present in either is present."""
+    return [text, re.sub(r"(?<=[^\W\d_])-[ \t]*\n\s*(?=[^\W\d_])", "", text)]
+
+
+_NUMEDGE = "%\u2030\u2031" + "".join(chr(c) for c in range(0x10000) if unicodedata.category(chr(c)) == "Sc")
+
+
+def _extends_number(qs, ss, i):
+    """True if, where qs sits in ss at i, a number at either end of qs carries on in ss: '5%' at the
+    end of '15%', '1,20' at the start of '1,200', '40' after a minus sign."""
+    b, a = ss[i - 1:i], ss[i + len(qs):i + len(qs) + 1]
+    if qs[:1].isdigit() and (b.isdigit() or (b in "-+.,\u00b1" and b) or (b and b in _NUMEDGE)):
+        return True
+    a2 = ss[i + len(qs) + 1:i + len(qs) + 2]
+    return bool(qs[-1:].isdigit() and a and (a.isdigit() or a in _NUMEDGE or (a in ".," and a2.isdigit())))
 
 
 def _quote_present(q, text):
     """True if the quote's words, read loosely, are in the text. That is all a match can show: it
     cannot show that the quote keeps the source's meaning ('the vaccine causes autism' is in 'It is
     false that the vaccine causes autism'), so a present quote never gets a verdict. Only a quote
-    that is absent even when read loosely is reported, as unsupported."""
-    if _nospace_script(q):
-        # words are not separated by spaces in this script: compare the characters without spaces
-        squash = lambda x: re.sub(r"\s+", "", _plain(x))
-        return bool(squash(q).strip(".,;:!")) and squash(q).strip(".,;:!") in squash(text)
-    return bool(_words(q).strip()) and _words(q) in _words(text)
+    that is absent even when read loosely is reported, as unsupported, so when in doubt this says
+    present: a quote of symbols only, or pieces of a quote cut with '...' or '[...]', each found."""
+    pieces = [x for x in re.split(r"\s*(?:\[\s*(?:\.\.\.|\u2026)\s*\]|\.\.\.|\u2026)\s*", q) if x.strip()]
+    if len(pieces) > 1:
+        return all(_quote_present(x, text) for x in pieces)
+    for src in _source_forms(text):
+        if _nospace_script(q):
+            # words are not separated by spaces: compare characters without spaces, and every number
+            # in the quote must still be a whole number of the source ('5%' is not in '15%')
+            qs, ss = re.sub(r"\s+", "", _plain(q)).strip(".,;:!\u3002\u3001"), re.sub(r"\s+", "", _plain(src))
+            i = ss.find(qs) if qs else -1
+            while i >= 0:
+                if not _extends_number(qs, ss, i):
+                    return True
+                i = ss.find(qs, i + 1)
+            continue
+        if not _words(q).strip() or _words(q) in _words(src):
+            return True
+    return False
+
+
+def _html_text(raw):
+    """Text of an HTML fragment: entities decoded, tags removed. Both readings are kept (tags as
+    spaces, and tags as nothing, for '<b>Profit</b>s'), so a quote present in either is present."""
+    return html.unescape(re.sub(r"<[^>]+>", " ", raw)) + " \n" + html.unescape(re.sub(r"<[^>]+>", "", raw))
 
 
 _QUOTE = re.compile(r'["\u201c]([^"\u201d]{8,})["\u201d]')
@@ -432,7 +485,8 @@ def load_sources(paths):
         files = sorted(x for x in p.rglob("*") if x.is_file()) if p.is_dir() else [p]
         for f in files:
             try:
-                out.append((str(f), f.read_text(encoding="utf-8-sig", errors="replace")))
+                txt = f.read_text(encoding="utf-8-sig", errors="replace")
+                out.append((str(f), _html_text(txt) if f.suffix.lower() in (".html", ".htm") else txt))
             except OSError as e:
                 raise OSError(f"cannot read source {f}: {e}") from None
     return out
@@ -463,7 +517,7 @@ def _search_text(url_template, query, timeout=20):
 
         def walk(x):
             if isinstance(x, str):
-                parts.append(x)
+                parts.append(_html_text(x))            # JSON snippets often carry markup and entities
             elif isinstance(x, dict):
                 for v in x.values():
                     walk(v)
@@ -473,7 +527,7 @@ def _search_text(url_template, query, timeout=20):
         walk(data)
         return url, " \n".join(parts)
     except ValueError:
-        return url, html.unescape(re.sub(r"<[^>]+>", " ", raw))
+        return url, _html_text(raw)
 
 
 def check_search(claim, url_template):
