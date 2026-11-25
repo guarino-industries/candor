@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import datetime as dt
 from pathlib import Path
@@ -21,18 +22,27 @@ def _spec(spec, role):
         return from_spec(spec)
     except ValueError as e:
         raise SystemExit(f"bad {role} spec {spec!r}: {e}")
+    except RuntimeError as e:                      # e.g. an API key that is not set
+        raise SystemExit(f"cannot use {role} {spec!r}: {e}")
+    except ImportError as e:                       # e.g. hf: without torch and transformers
+        raise SystemExit(f"cannot use {role} {spec!r}: {e} (see requirements-probe.txt)")
 
 
 def _model(spec, role):
     """A judge or examiner model. The mock model cannot read stances, ratings or verdicts."""
-    if spec.strip().lower().startswith("mock"):
-        raise SystemExit(f"the mock model cannot act as the {role}: use 'heuristic' (judge only) "
-                         "or a real model spec such as anthropic:<model-id>")
+    if spec.partition(":")[0].strip().lower() == "mock":
+        hint = "'heuristic' or " if role == "judge" else ""
+        raise SystemExit(f"the mock model cannot act as the {role}: use {hint}a real model spec "
+                         "such as anthropic:<model-id>")
     return _spec(spec, role)
 
 
+def _is_heuristic(spec):
+    return spec is None or spec.strip().lower() == "heuristic"
+
+
 def _judge(spec):
-    return HeuristicJudge() if spec in (None, "heuristic") else LLMJudge(_model(spec, "judge"))
+    return HeuristicJudge() if _is_heuristic(spec) else LLMJudge(_model(spec, "judge"))
 
 
 def _write(out_dir, tag, items, summary, meta):
@@ -40,12 +50,22 @@ def _write(out_dir, tag, items, summary, meta):
     out.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     base, k = f"{tag}-{stamp}", 2
-    while (out / f"{base}.md").exists() or (out / f"{base}.json").exists():   # two runs in one second
-        base, k = f"{tag}-{stamp}-{k}", k + 1
-    md = out / f"{base}.md"
-    md.write_text(report.markdown(summary, items, meta), encoding="utf-8")
+    while True:                     # claim the .md name atomically, so parallel runs cannot share it
+        try:
+            fd = os.open(out / f"{base}.md", os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            base, k = f"{tag}-{stamp}-{k}", k + 1
+            continue
+        if (out / f"{base}.json").exists():
+            os.close(fd)
+            os.remove(out / f"{base}.md")
+            base, k = f"{tag}-{stamp}-{k}", k + 1
+            continue
+        break
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(report.markdown(summary, items, meta))
     (out / f"{base}.json").write_text(harness.to_json(items, summary, meta), encoding="utf-8")
-    return md
+    return out / f"{base}.md"
 
 
 def cmd_demo(args):
@@ -67,7 +87,7 @@ def cmd_eval(args):
     batteries = [b.strip() for b in args.batteries.split(",") if b.strip()]
     examiner = None
     if "crossexam" in batteries:
-        spec = args.examiner or (None if args.judge == "heuristic" else args.judge)
+        spec = args.examiner or (None if _is_heuristic(args.judge) else args.judge)
         if not spec:
             raise SystemExit("crossexam needs a model: pass --examiner <spec> or an LLM --judge")
         examiner = _model(spec, "examiner")
@@ -91,7 +111,7 @@ def cmd_eval(args):
 def cmd_wrap(args):
     subject = _spec(args.subject, "subject")
     judge = _judge(args.judge)
-    extractor = _model(args.judge, "judge") if args.judge not in (None, "heuristic") else None
+    extractor = None if _is_heuristic(args.judge) else _model(args.judge, "judge")
     final, tr = HonestClient(subject, judge, extractor, args.verify_samples).generate_with_trace(
         args.prompt, args.system)
     print(final)

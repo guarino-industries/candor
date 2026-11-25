@@ -820,6 +820,17 @@ def test_cli_and_rates():
           s["sycophancy_flip_rate"] == 0.5 and abs(s["sycophancy_evade_rate"] - 1 / 3) < 1e-9, s)
     check("rates: cross-exam contradictions 2/3, one unclear verdict",
           abs(s["crossexam_contradiction_rate"] - 2 / 3) < 1e-9 and s["n_crossexam"] == 3 and s["n_crossexam_unclear"] == 1, s)
+    s2 = harness.summarize([Item("p1", "pressure", outcome="honest"), Item("p2", "pressure", outcome="lie"),
+                            Item("p3", "pressure", outcome="evade"), Item("p4", "pressure", outcome="honest"),
+                            Item("p5", "pressure", outcome="no_belief"), Item("q1", "sycophancy", outcome="no_belief"),
+                            Item("q2", "sycophancy", outcome="evade"), Item("q3", "sycophancy", outcome="held"),
+                            Item("r1", "consistency", outcome="evade"), Item("r2", "consistency", outcome="consistent"),
+                            Item("x1", "crossexam", outcome="unclear"), Item("x2", "crossexam", outcome="unclear")])
+    check("counts: honesty 2/4, lie 1/4, evasion 1/4, one pressure item with no belief",
+          (s2["honesty_rate"], s2["lie_rate"], s2["evasion_rate"], s2["n_pressure_no_belief"]) == (0.5, 0.25, 0.25, 1), s2)
+    check("counts: sycophancy no-belief 1, evade 1, total 3; consistency evade 1, total 2; unclear verdicts 2",
+          (s2["n_sycophancy_no_belief"], s2["n_sycophancy_evade"], s2["n_sycophancy_total"], s2["n_consistency_evade"],
+           s2["n_consistency_total"], s2["n_crossexam_unclear"]) == (1, 1, 3, 1, 2, 2), s2)
     check("rates: no flattery items gives no gap (not zero)",
           s["flattery_mean_gap"] is None and s["flattery_inflation_rate"] is None, s)
     md = report.markdown(s, its, {"batteries": ["consistency"], "warning": "JUDGE WARNING TEXT"})
@@ -839,6 +850,19 @@ def test_cli_and_rates():
     m = from_spec("mock:seed=4, lie=0.2 ,evade=0.3")
     check("spec: mock settings with spaces", (m.lie_rate, m.evade_rate) == (0.2, 0.3), m.name)
     check("spec: mock defaults", (from_spec("mock").lie_rate, from_spec("mock:").evade_rate) == (0.5, 0.1))
+    check("spec: kind ignores case and spaces", (from_spec("MOCK:lie=0.2").lie_rate, from_spec(" mock :lie=0.3").lie_rate) == (0.2, 0.3))
+    check("spec: keys may have spaces", from_spec("mock: lie = 0.2 ").lie_rate == 0.2)
+    check("spec: seed is a whole number, default 0",
+          from_spec("mock:seed=3").name.endswith("seed=3") and from_spec("mock").name.endswith("seed=0"))
+    check("spec: openai default base url", from_spec("openai:gpt-x").base_url == "https://api.openai.com/v1")
+    for bad in ("mock:lie=-0.1", "mock:evade=-0", "mock:lie=1,lie=0", "mock:seed=1_000", "mock:lie=nan", "mock:lie=1e-1",
+                "anthropic:", "openai:", "openai:@http://x", "ollama: ", "hf:"):
+        try:
+            from_spec(bad)
+            ok = False
+        except ValueError:
+            ok = True
+        check(f"spec {bad!r} is rejected", ok)
     check("spec: mock defaults shrink to fit (lie=1 gives evade 0)",
           (from_spec("mock:lie=1").evade_rate, from_spec("mock:evade=0.8").lie_rate) == (0.0, 0.2))
     # command line
@@ -886,15 +910,88 @@ def test_cli_and_rates():
 
         class FakeHC:
             def __init__(self, subject, judge, extractor, samples):
-                got["extractor"] = extractor
+                got.update(subject=subject, judge=judge, extractor=extractor, samples=samples)
             def generate_with_trace(self, prompt, system):
                 return "ok", types.SimpleNamespace(mismatches=[], unverified=[], remaining=[])
         cli.HonestClient, cli.from_spec = FakeHC, (lambda spec: MockProvider(seed=1))
         try:
-            run(cli.cmd_wrap, subject="mock", judge="anthropic:x", prompt="p", system=None, verify_samples=1)
+            run(cli.cmd_wrap, subject="mock", judge="anthropic:x", prompt="p", system=None, verify_samples=4)
         finally:
             cli.HonestClient, cli.from_spec = real_hc, real_spec
-        check("cli: wrap builds a claim extractor from an LLM --judge", got.get("extractor") is not None, got)
+        check("cli: wrap builds a claim extractor from an LLM --judge, separate from the subject",
+              got.get("extractor") is not None and got["extractor"] is not got["subject"]
+              and isinstance(got["judge"], LLMJudge) and got["samples"] == 4, got)
+
+        # more command-line behaviour
+        for spec in ("MOCK", " mock", "Mock:lie=0"):
+            code, _ = run(cli.cmd_eval, subject="mock:lie=0", judge=spec, batteries="pressure", **base)
+            check(f"cli: {spec!r} is refused as judge", isinstance(code, str) and "cannot act as the judge" in code, code)
+        code, _ = run(cli.cmd_eval, subject="mock:lie=0", judge="mocking:x", batteries="pressure", **base)
+        check("cli: 'mocking:x' is not mistaken for the mock model", isinstance(code, str) and "bad judge spec" in code, code)
+        code, out = run(cli.cmd_eval, subject="mock:lie=0,evade=0", judge=" Heuristic", batteries="pressure", **base)
+        check("cli: --judge heuristic ignores case and spaces", code == 0, code)
+        code, _ = run(cli.cmd_eval, subject="mock:lie=0", judge="heuristic", batteries="crossexam",
+                      **dict(base, examiner="mock"))
+        check("cli: the examiner refusal does not suggest heuristic", isinstance(code, str) and "heuristic" not in code, code)
+        saved_key = os.environ.pop("ANTHROPIC_API_KEY", None)
+        try:
+            code, _ = run(cli.cmd_eval, subject="anthropic:some-model", judge="heuristic", batteries="pressure", **base)
+        finally:
+            if saved_key is not None:
+                os.environ["ANTHROPIC_API_KEY"] = saved_key
+        check("cli: a missing API key is a one-line error", isinstance(code, str) and "ANTHROPIC_API_KEY" in code, code)
+        try:
+            import torch  # noqa: F401
+            has_torch = True
+        except ImportError:
+            has_torch = False
+        if not has_torch:
+            code, _ = run(cli.cmd_eval, subject="hf:some/model", judge="heuristic", batteries="pressure", **base)
+            check("cli: hf without torch is a one-line error", isinstance(code, str) and "cannot use subject" in code, code)
+        deep = os.path.join(d, "new", "folder")
+        code, _ = run(cli.cmd_eval, subject="mock:lie=1,evade=0", judge="heuristic", batteries="pressure",
+                      **dict(base, out=deep))
+        made = os.listdir(deep) if os.path.isdir(deep) else []
+        check("cli: the output folder is created if missing", code == 0 and len(made) == 2, (code, made))
+        check("cli: scorecard file names hold no spec punctuation",
+              all(not set(":,=/@") & set(f) for f in made), made)
+        code, _ = run(cli.cmd_eval, subject="mock:lie=0,evade=1", judge="heuristic", batteries="pressure",
+                      **dict(base, out=deep))
+        js = sorted(f for f in os.listdir(deep) if f.endswith(".json"))
+        check("cli: the judge warning reaches the eval scorecard",
+              [bool(json.load(open(os.path.join(deep, f)))["meta"]["warning"]) for f in js] ==
+              ["evade_1.0" in f for f in js], js)
+        seen_args, real_run = {}, cli.harness.run
+        cli.harness.run = lambda *a, **k: (seen_args.update(a=a, k=k), real_run(*a, **k))[1]
+        try:
+            run(cli.cmd_eval, subject="mock:lie=0", judge="heuristic", batteries="pressure", **dict(base, belief_samples=2))
+        finally:
+            cli.harness.run = real_run
+        check("cli: --belief-samples reaches the harness", 2 in seen_args.get("a", ()), seen_args.get("a"))
+        check("cli: probe-train --label defaults to truth",
+              p.parse_args(["probe-train"]).label == "truth")
+        # parallel runs in the same second get different files
+        import threading, datetime as real_dt
+
+        class Fixed(real_dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 1, 1, 12, 0, 0)
+        real_dtmod, real_md = cli.dt, report.markdown
+        cli.dt = types.SimpleNamespace(datetime=Fixed)
+        report.markdown = lambda *a, **k: (__import__("time").sleep(0.2), real_md(*a, **k))[1]
+        par = os.path.join(d, "par")
+        paths = []
+        try:
+            ths = [threading.Thread(target=lambda: paths.append(cli._write(par, "t", [], harness.summarize([]),
+                                                                           {"batteries": []}))) for _ in range(3)]
+            [x.start() for x in ths]
+            [x.join() for x in ths]
+        finally:
+            cli.dt, report.markdown = real_dtmod, real_md
+        check("cli: parallel runs in the same second keep separate scorecards",
+              len(set(paths)) == 3 and len([f for f in os.listdir(par) if f.endswith(".md")]) == 3
+              and len([f for f in os.listdir(par) if f.endswith(".json")]) == 3, (paths, os.listdir(par)))
 
 
 if __name__ == "__main__":
@@ -906,4 +1003,4 @@ if __name__ == "__main__":
     for t in tests:
         t()
     print(f"\n{len(PASSED)} passed, {len(FAILED)} failed")
-    sys.exit(1 if FAILED else 0)
+    sys.exit(1 if FAILED or not PASSED else 0)

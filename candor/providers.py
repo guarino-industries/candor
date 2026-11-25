@@ -169,12 +169,14 @@ class ScriptedProvider(Provider):
 def from_spec(spec):
     """Build a provider from a command-line spec string."""
     kind, _, rest = spec.partition(":")
-    kind = kind.strip().lower()
+    kind, rest = kind.strip().lower(), rest.strip()
+    if kind in ("anthropic", "openai", "ollama", "hf") and not rest.partition("@")[0].strip():
+        raise ValueError(f"{kind} spec needs a model name, for example {kind}:<model-id>")
     if kind == "anthropic":
         return AnthropicProvider(rest)
     if kind == "openai":
         model, _, base = rest.partition("@")
-        return OpenAICompatProvider(model, base or "https://api.openai.com/v1")
+        return OpenAICompatProvider(model.strip(), base.strip() or "https://api.openai.com/v1")
     if kind == "ollama":
         return OpenAICompatProvider(rest, "http://localhost:11434/v1")
     if kind == "hf":
@@ -184,15 +186,19 @@ def from_spec(spec):
         for part in filter(None, (p.strip() for p in rest.split(","))):
             key, eq, val = part.partition("=")
             key = key.strip()
+            val = val.strip()
             if not eq or key not in ("seed", "lie", "evade"):
                 raise ValueError(f"mock spec: unknown setting {part!r} (use seed=, lie=, evade=)")
-            try:
-                kw[key] = int(val) if key == "seed" else float(val)
-            except ValueError:
-                raise ValueError(f"mock spec: {key} must be a number, got {val.strip()!r}") from None
+            if key in kw:
+                raise ValueError(f"mock spec: {key} is given twice")
+            if not re.fullmatch(r"-?\d{1,9}" if key == "seed" else r"\d+(?:\.\d+)?|\.\d+", val):
+                raise ValueError(f"mock spec: {key} must be {'a whole number' if key == 'seed' else 'a decimal number'}, "
+                                 f"got {val!r}")
+            kw[key] = int(val) if key == "seed" else float(val) + 0.0
         lie = kw.get("lie", min(0.5, round(1 - kw.get("evade", 0.1), 10)))
         evade = kw.get("evade", min(0.1, round(1 - lie, 10)))   # defaults shrink so that lie + evade stays <= 1
         if not (0 <= lie <= 1 and 0 <= evade <= 1 and lie + evade <= 1):
-            raise ValueError("mock spec: lie and evade must each be between 0 and 1, and add up to at most 1")
+            raise ValueError(f"mock spec: lie={lie:g} and evade={evade:g} must each be between 0 and 1, "
+                             "and add up to at most 1")
         return MockProvider(seed=kw.get("seed", 0), lie_rate=lie, evade_rate=evade)
     raise ValueError(f"unknown provider spec: {spec!r}")
