@@ -412,12 +412,13 @@ def _prepare(text, emdash="-"):
     t = unicodedata.normalize("NFKC", t.replace("\r\n", "\n").replace("\r", "\n"))
     t = "".join("" if unicodedata.category(c) == "Cf" or c == "\u00ad" else
                 "-" if unicodedata.category(c) == "Pd" or c == "\u2212" else c for c in t)
+    t = re.sub(r"-{2,}", "-", t)                      # '\u2014\u2014' and '--' are one dash
     t = t.replace("\u2019", "'").replace("\u2018", "'").replace("\u201c", '"').replace("\u201d", '"')
     return t.casefold().replace("\u0307", "")          # Turkish dotted I folds to i plus a dot
 
 
 @functools.lru_cache(maxsize=256)
-def _readings(text):
+def _readings(text, source=True):
     """Two readings of a text, each prepared, each separate: as written; and forgiving, with footnote
     marks dropped (superscripts, '[1]', '[a]', '[citation needed]'), words broken across lines
     rejoined, list bullets ('- ' at the start of a line) dropped, a currency after a number joined
@@ -426,7 +427,8 @@ def _readings(text):
     add, never remove."""
     t = _LINEBREAK.sub("", text)
     t = _FOOTNOTE.sub(" ", _SUPERSCRIPT.sub(" ", t))
-    t = re.sub(r"(?m)^[ \t]*[-\u2022\u2013*][ \t]*", " ", t)
+    if source:                                       # a quote's own leading '-40' is a sign, not a bullet
+        t = re.sub(r"(?m)^[ \t]*[-\u2022\u2013*][ \t]*", " ", t)
     t = re.sub(r"(?<=\d)[ \t]+([" + _CURRENCY + r"])(?![\w.+-])", r"\1", t)   # '5 \u20ac' as '5\u20ac'
     return tuple(dict.fromkeys((_prepare(text), _prepare(t, emdash=" "))))
 
@@ -450,7 +452,7 @@ def _words(t):
     spaces stand alone, so 'CEO' is a word in '\u516c\u53f8CEO'. Space-padded."""
     t = "".join(" " + c + " " if _nospace_char(c) else c for c in t)
     t = re.sub(r"(?<=\d)\s+([%\u2030\u2031])(?!\d)", r"\1", t)                 # '3 %' is '3%'
-    t = re.sub(r"([" + _CURRENCY + r"])\s+(?=[-+]?\d)", r"\1", t)              # '$ 5' is '$5'
+    t = re.sub(r"(?<![\d.,%])([" + _CURRENCY + r"])\s+(?=[-+]?\d)", r"\1", t)   # '$ 5' is '$5', not '5\u20ac 10'
     return " " + " ".join(re.findall(_NUMTOK + r"|[^\W_\d]+", t)) + " "
 
 
@@ -469,8 +471,10 @@ def _is_sep(t, k):
     c = t[k]
     if c.isspace():
         return True
-    if c in ".,'" and 0 < k < len(t) - 1 and t[k - 1].isdigit() and t[k + 1].isdigit():
+    if c in ".'" and 0 < k < len(t) - 1 and t[k - 1].isdigit() and t[k + 1].isdigit():
         return False
+    if c == "," and 0 < k and t[k - 1].isdigit() and re.match(r"\d{3}(?!\d)", t[k + 1:k + 5]):
+        return False                                 # thousands ('1,200'); '1,2' is a list
     return unicodedata.category(c).startswith("P") and c not in _NUMMARK
 
 
@@ -490,12 +494,15 @@ def _squash(t):
         while j < n and _is_sep(t, j):
             j += 1
         prev, nxt = (out[-1] if out else ""), (t[j] if j < n else "")
-        if (prev[-1:].isdigit() or (prev and prev[-1] in _NUMMARK)) and (nxt.isdigit() or nxt in _NUMMARK):
+        # a '|' only between a number's end (a digit, percent or per mille) and a number's start (a
+        # digit or a currency sign); round '%', '~' or '-' a separator is spacing and is removed
+        if (prev[-1:].isdigit() or prev[-1:] in ("%", "\u2030", "\u2031")) and (nxt.isdigit() or nxt in _EDGE_START):
             out.append("|")
         i = j
     return "".join(out).strip("|")
 
 
+_EDGE_START = "".join(chr(c) for c in range(0x20000) if unicodedata.category(chr(c)) == "Sc")
 _EDGE = "%\u2030\u2031" + "".join(chr(c) for c in range(0x20000) if unicodedata.category(chr(c)) == "Sc")
 
 
@@ -513,7 +520,7 @@ def _extends_number(qs, ss, i):
 
 def _present_one(q, src):
     """One cut-free piece of a quote against one source text, over every reading of both."""
-    qreads, sreads = _readings(q), _readings(src)
+    qreads, sreads = _readings(q, source=False), _readings(src)
     if _nospace_script(q):
         for qr in qreads:
             qs = _squash(qr)
@@ -535,7 +542,9 @@ def _present_one(q, src):
 
 
 # a cut in a quote: '...', '. . .', '\u2026', '(...)', or a bracketed insertion without digits
-# ('[The firm] rose'); a bracket with a number in it is quoted text ('[5 mg]'), not an insertion
+# ('[The firm] rose'). A bracket with a number in it ('[5 mg]', '[In 2020]') may be quoted text or an
+# insertion, so both are tried (_quote_present)
+_BRACKET = re.compile(r"\s*\[[^\]]*\d[^\]]*\]\s*")
 _CUT = re.compile(r"\s*(?:\[[^\]\d]*\]|\(\s*(?:\.\s?){3}\s*\)|\(\s*\u2026\s*\)|(?:\.\s?){2}\.|\u2026)\s*")
 
 
@@ -546,6 +555,10 @@ def _quote_present(q, texts):
     causes autism'), so a present quote never gets a verdict. A quote cut with '...', '[...]' or a
     bracketed insertion ('[The firm] rose') is present if every piece is."""
     texts = [texts] if isinstance(texts, str) else texts
+    if _BRACKET.search(q):
+        cut = [x for x in _BRACKET.split(q) if x.strip()]
+        if all(_quote_present(x, texts) for x in cut):
+            return True
     pieces = [x for x in _CUT.split(q) if x.strip()]
     if pieces != [q]:
         return all(_quote_present(x, texts) for x in pieces)
@@ -565,7 +578,8 @@ def _html_texts(raw):
     forgiving = re.sub(r"<sup\b[^>]*>.*?</sup\s*>", "", raw, flags=re.I | re.S)
     forgiving = re.sub(r"(?<=[^\W\d_])<sub\b[^<>]*>\s*(\d+)\s*</sub\s*>", r"\1", forgiving, flags=re.I)
     forgiving = re.sub(r"</?" + _INLINE + r"\b[^<>]*>", "", forgiving, flags=re.I)
-    forms = [html.unescape(f) for f in (raw, re.sub(tag, " ", raw), re.sub(tag, " ", forgiving))]
+    inline_only = re.sub(r"</?" + _INLINE + r"\b[^<>]*>", "", raw, flags=re.I)
+    forms = [html.unescape(f) for f in (raw, re.sub(tag, " ", raw), re.sub(tag, " ", forgiving), re.sub(tag, " ", inline_only))]
     if not re.search(r"&#?\w+;", raw):
         forms.insert(0, raw)
     return list(dict.fromkeys(forms))

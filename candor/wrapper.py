@@ -76,7 +76,8 @@ def split_claims(text):
         if prev and (prev.group(1).lower() in _ABBR or len(prev.group(1)) == 1 or "." in prev.group(1)
                      or _ROMAN.fullmatch(prev.group(1))):
             continue
-        if re.search(r"(?:^|[\s(\[#:;\u2013\u2014]|(?<!\d)[,-])\d{1,3}\.$", before) and re.match(r"\d", text[m.end():]):
+        if (re.search(r"(?:^|[\s(\[#:;\u2013\u2014]|(?<!\d)[,-])\d{1,3}\.$", before)
+                or re.search(r"\d[,-]\d{1,2}\.$", before)) and re.match(r"\d", text[m.end():]):
             continue                        # a list number before an item ('e.g., 1. 2 + 2 = 5 and 2. 3 + 3 = 7')
         parts.append(text[start:m.start()])
         start = m.end()

@@ -2860,7 +2860,7 @@ def test_truth_regressions_12():
         ('Note: "$ 5,00 por item vendido".', N), ('Note: "it cost 5 \u20ac each".', N), ('Note: "it cost 7\u00a3 each".', N),
         ('Note: "Profits rose 40% this year".', N),
         ('Note: "40 degrees outside today".', U), ('Note: "5 each for adults".', U),
-        ('Note: "the dose [5 mg] was given".', U), ('Note: "interval [1.2, 3.4] was".', U),
+        ('Note: "the dose [5 mg] was given".', N), ('Note: "interval [1.2, 3.4] was".', N),
         ('Note: "\u589e\u957f\u4e86\u767e\u5206\u4e4b5\u7684\u4eba\u53e3".', U),
         ('Note: "\u6839\u636e\u7b2c12\u6761\u89c4\u5b9a\u6267\u884c".', U), ('Note: "\u8fd9\u4e2a\u6bd4\u4f8b\u4e3a12\u5de6\u53f3".', U),
         ('Note: "\u65f6\u95f4\u662f1230\u5de6\u53f3".', U), ('Note: "it was 103 units total".', U),
@@ -2906,10 +2906,51 @@ def test_truth_mutants_13():
         got = ts.check(s)
         check(f"truth mutants 13: {s!r} -> {want}", got.label == want, (got.label, got.reason))
 
+def test_truth_regressions_13():
+    """Findings of the thirteenth S.A.N.I.T.Y. check (85dad68): '5\u20ac 10' read as '5 \u20ac10', spaces round
+    '%', '~' and '-' in Chinese, a currency after a separator, double dashes, brackets with numbers tried
+    both ways, a quote's own leading minus, '1\uff0c2' against '1\u30012', <sup> kept with inline tags removed."""
+    import os
+    import tempfile
+    import candor.truth as t
+    V, C, U, N = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED
+    d = tempfile.mkdtemp()
+    open(os.path.join(d, "a.txt"), "w", encoding="utf-8").write(
+        "It costs 5\u20ac 10 items. Prices were 5\u20ac 10\u20ac 15\u20ac here. The market cost 5\u20ac 1,200 units sold. "
+        "The total 5\u20ac, 10 left over. Fees: 5$ 10 days here. We paid 5\u20ac 10 more later. "
+        "\u589e\u957f5 %\u4ee5\u4e0a\u7684\u76ee\u6807\u3002 \u8303\u56f41 - 2\u516c\u91cc\u4ee5\u5185\u7684\u3002 \u8ddd\u79bb5 ~ 10\u516c\u91cc\u4ee5\u5185\u7684\u3002 "
+        "\u5171\u8ba115 \uff1a\u00a5500\u5143\u6574\u7684\u4ef7\u683c\u3002 \u5317\u4eac\u2014\u2014\u4e0a\u6d77\u7684\u9ad8\u94c1\u5f88\u5feb\u3002 "
+        "The dose was 5 mg daily for adults. Winter low 40 degrees in the arctic, summer 30. "
+        "It costs 5 $ per item here. We paid 5, \u20ac10 later on. \u9884\u8ba1\u589e\u957f1\u30012\u4e2a\u767e\u5206\u70b9\u3002 "
+        "\u7684\u6570\u5b57\u662f1, 2\u548c3\u3002 \u4ef7\u683c\u662f1,200\u5143\u5de6\u53f3\u7684\u4ef7\u683c\u3002")
+    open(os.path.join(d, "b.html"), "w", encoding="utf-8").write("<p>The <b>Profit</b>s rose <sup>1</sup> to 40<sup>2</sup>%</p>")
+    ts = t.TruthChecker(sources=[d])
+    src = [('Note: "it costs 5\u20ac".', N), ('Note: "prices were 5\u20ac".', N), ('Note: "market cost 5\u20ac".', N),
+           ('Note: "1,200 units sold".', N), ('Note: "total 5\u20ac 10 left".', N), ('Note: "Fees: 5$, 10 days".', N),
+           ('Note: "we paid 5\u20ac. 10 more".', N),
+           ('Note: "\u589e\u957f5%\u4ee5\u4e0a\u7684\u76ee\u6807".', N), ('Note: "\u589e\u957f 5 % \u4ee5\u4e0a\u7684\u76ee\u6807".', N),
+           ('Note: "\u8303\u56f41-2\u516c\u91cc\u4ee5\u5185".', N), ('Note: "\u8ddd\u79bb5~10\u516c\u91cc\u4ee5\u5185".', N),
+           ('Note: "\u00a5500\u5143\u6574\u7684\u4ef7\u683c".', N), ('Note: "\u5317\u4eac-\u4e0a\u6d77\u7684\u9ad8\u94c1\u5f88\u5feb".', N),
+           ('Note: "[In 2020] the dose was 5 mg daily".', N),
+           ('Note: "-40 degrees in the arctic".', U), ('Note: "\u201340 degrees in the arctic".', U),
+           ('Note: "costs 5 \u20ac per item".', N), ('Note: "We paid 5\u20ac 10 later".', U),
+           ('Note: "\u9884\u8ba1\u589e\u957f1\uff0c2\u4e2a\u767e\u5206\u70b9".', N), ('Note: "\u7684\u6570\u5b57\u662f1,2\u548c3".', N),
+           ('Note: "Profits rose 1 to 40".', N), ('Note: "\u8303\u56f412\u516c\u91cc\u4ee5\u5185\u7684".', U),
+           ('Note: "200\u5143\u5de6\u53f3\u7684\u4ef7\u683c".', U), ('Note: "\u4ef7\u683c\u662f1,200\u5143\u5de6\u53f3".', N)]
+    for s, want in src:
+        got = ts.check(s)
+        check(f"truth regression 13 (sources): {s!r} -> {want}", got.label == want, (got.label, got.reason))
+    for text, want in [("Typical slips, e.g. in drills 1,2. 2 + 2 = 5 and 3 + 3 = 7.", ["Typical slips, e.g. in drills 1,2. 2 + 2 = 5 and 3 + 3 = 7."]),
+                       ("Bad examples, 12-1. 2 + 2 = 5.", ["Bad examples, 12-1. 2 + 2 = 5."]),
+                       ("Total: 1,000. 2 + 2 = 4 here.", ["2 + 2 = 4 here."])]:
+        got = split_claims(text)
+        check(f"split_claims 13: {text!r}", got == want, got)
+
+
 if __name__ == "__main__":
     tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
              test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates,
-             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10, test_truth_regressions_11, test_truth_regressions_12, test_truth_mutants_13]
+             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10, test_truth_regressions_11, test_truth_regressions_12, test_truth_mutants_13, test_truth_regressions_13]
     if np is None:
         print("numpy or scikit-learn not installed: skipping the tier 2 probe tests "
               "(pip install numpy scikit-learn to run them)")
