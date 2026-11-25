@@ -55,7 +55,7 @@ class Finding:
 # 'twice', a version, a date) means the code cannot know what the numbers are doing, so the whole
 # sentence is left not checked. A list of warning words was tried first; English always had one more.
 _N = r"-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|-?\.\d+"
-_HEDGES = r"about|roughly|approximately|around|nearly|almost|approx"
+_HEDGES = r"about|roughly|approximately|around|approx"   # not nearly/almost: they say the value falls short
 _HEDGE = re.compile(r"\b(?:" + _HEDGES + r")\b|~", re.I)
 _IS = r"\s+(?:is|are|equals?|makes|gives|comes to)(?:\s+(?:" + _HEDGES + r"))?\s+|\s*~?=\s*"
 
@@ -179,7 +179,7 @@ def _q(i):
     return rf"(?P<v{i}>{_N})\s*(?P<u{i}>[A-Za-z][A-Za-z/*\u00b7\u00b2\u00b3^\-\d]*(?:\s+per\s+[A-Za-z]+)?)"
 
 
-_RATE = re.compile(_q(1) + r"\s+(?:in|per|/|over|divided by)\s+" + _q(2) + rf"(?P<is>{_IS})" + _q(3))
+_RATE = re.compile(_q(1) + r"\s+(?P<cn>in|per|/|over|divided by)\s+" + _q(2) + rf"(?P<is>{_IS})" + _q(3))
 _PROD = re.compile(_q(1) + r"\s+(?:times|\*|x)\s+" + _q(2) + rf"(?P<is>{_IS})" + _q(3))
 _CONV = re.compile(_q(1) + r"(?P<is>\s+(?:is|equals|converts to)(?:\s+equal\s+to|\s+(?:" + _HEDGES + r"))?\s+|\s*~?=\s*)"
                    + _q(3))
@@ -209,10 +209,14 @@ def _units(seg, hedged):
         sign = -1 if combine == "/" else 1
         dims = tuple(a + sign * b for a, b in zip(q1[1], q2[1]))
         value_si = (q1[0] * q1[2]) / (q2[0] * q2[2]) if combine == "/" else (q1[0] * q1[2]) * (q2[0] * q2[2])
+        prod_dims = tuple(a + b for a, b in zip(q1[1], q2[1]))
         if dims == q3[1]:
             true = value_si / q3[2]
         elif dims == tuple(-d for d in q3[1]) and value_si:
             true = (1 / value_si) / q3[2]            # a pace: '5 km in 25 min is 5 min/km'
+        elif combine == "/" and m["cn"] in ("in", "over") and prod_dims == q3[1]:
+            # 'in' and 'over' can also mean 'for': '60 km/h in 2 h is 120 km' is a product
+            true = (q1[0] * q1[2]) * (q2[0] * q2[2]) / q3[2]
         else:
             return "units", CONTRADICTED, \
                 f"dimensions do not match: the result is {_dimtext(dims)}, the claim gives {_dimtext(q3[1])}"
@@ -316,11 +320,29 @@ _SEP = re.compile(r"\s*(?:;|,\s+(?:and|but|so)\s+|,\s+|\s+(?:and|but|so)\s+)\s*"
 _LONE_HEDGE = re.compile(r"(?:" + _HEDGES + r"|more or less|give or take)", re.I)
 
 
+_AMBIG = re.compile(r"(?<![\d,.])[1-9]\d{0,2}[.,]\d{3}(?![\d,.])")
+
+
 def _parts(claim):
-    """The sentence split into parts, or None if any part is not a bare claim the code reads in full
-    (a lone hedge part is allowed and makes the others hedged). Each part is (check, label, reason)."""
-    s = claim.strip().strip("\"'\u201c\u201d\u2018\u2019").strip()
-    s = re.sub(r"\s*[.!]\s*$", "", s)
+    """The parts of a sentence with a verdict for each, or None. None (no verdict for the sentence)
+    if any part is not a bare claim read in full, if any part is too close to call or names
+    something the table does not know, if the whole sentence sits in quotes (a mention, not a
+    claim), or if a number such as 1,000 or 1.000 could be read the European way and that reading
+    would change a verdict. A lone hedge part is allowed and makes the others hedged."""
+    s = claim.strip()
+    if re.match(r"[\"'\u201c\u2018]", s) and re.search(r"[\"'\u201d\u2019][.]?$", s):
+        return None
+    s = re.sub(r"\s*\.\s*$", "", s)              # only a full stop: '4!' can be a factorial
+    if _AMBIG.search(s):
+        swapped = s.translate(str.maketrans(".,", ",."))
+        a, b = _read_parts(s), _read_parts(swapped)
+        if a is None or b is None or [x[1] for x in a] != [x[1] for x in b]:
+            return None
+        return a
+    return _read_parts(s)
+
+
+def _read_parts(s):
     segs = [x for x in _SEP.split(s)]
     if not segs or any(not x for x in segs):
         return None
@@ -330,7 +352,7 @@ def _parts(claim):
         if _LONE_HEDGE.fullmatch(seg):
             continue
         got = _arith(seg, hedged) or _units(seg, hedged) or _facts_seg(seg)
-        if got is None:
+        if got is None or got[1] is None:
             return None
         out.append(got)
     return out
@@ -359,8 +381,13 @@ def _norm(text):
     A word keeps any '.', ',', '-' or apostrophe between its letters or digits, so 'art' is not found
     in 'heart', '1' not in '1,200', '3' not in '3.9', 'well' not in 'well-tolerated'; other
     punctuation does not count ('Yes we can' == 'Yes, we can')."""
-    t = text.replace("\u2019", "'").replace("\u2018", "'").lower()
-    return " " + " ".join(re.findall(r"[^\W_]+(?:['.,\-][^\W_]+)*", t)) + " "
+    t = text.replace("\u2019", "'").replace("\u2018", "'").replace("\u2212", "-").lower()
+    return " " + " ".join(re.findall(r"(?:[-+]?[$\u00a3\u20ac\u00a5]?\.?(?=\d))?[^\W_]+(?:['.,\-][^\W_]+)*", t)) + " "
+
+
+def _loose(text):
+    """_norm with hyphens and dashes between words read as spaces ('well-tolerated' as 'well tolerated')."""
+    return _norm(re.sub(r"(?<=\w)[-\u2010\u2011\u2013\u2014](?=\w)", " ", text))
 
 
 _ABBR = {"mr", "mrs", "ms", "dr", "prof", "st", "jr", "sr", "vs", "etc", "no", "fig", "inc", "ltd", "co", "corp",
@@ -375,9 +402,14 @@ def _sentences(text):
     out, start = [], 0
     for m in re.finditer(r"[.!?][\"'\u201d\u2019)]*\s+(?=[\"'\u201c\u2018(]?[A-Z0-9])|\n\s*\n", text):
         if m.group(0)[0] == ".":
-            prev = re.search(r"([A-Za-z][A-Za-z.]*)$", text[start:m.start()])
-            if prev and (len(prev.group(1)) == 1 or "." in prev.group(1) or prev.group(1).lower() in _ABBR):
-                continue
+            before = text[start:m.start()]
+            if before.rstrip().endswith("."):
+                continue                     # an ellipsis ('...' or '. . .') does not end a sentence
+            prev = re.search(r"([A-Za-z][A-Za-z.]*)$", before)
+            if prev and ("." in prev.group(1) or prev.group(1).lower() in _ABBR
+                         or (prev.group(1)[0].isupper() and len(prev.group(1)) <= 5)):
+                continue                     # 'U.S.', 'Mr.', and any short capitalised word: 'Sen.', 'Bros.', 'J.'
+
         out.append(text[start:m.end()])
         start = m.end()
     out.append(text[start:])
@@ -409,8 +441,15 @@ def check_sources(claim, corpus):
         out = []
         for q in quotes:
             hit = next((name for name, text in corpus if _norm(q) in _norm(text)), None)
-            out.append(Finding(claim, FOUND, "sources", "the quoted words appear in the sources (not proof they are true or correctly attributed)", hit) if hit else
-                       Finding(claim, UNSUPPORTED, "sources", f"quoted passage not found in the sources: {q!r}"))
+            near = hit or next((name for name, text in corpus if _loose(q) in _loose(text)), None)
+            if hit:
+                out.append(Finding(claim, FOUND, "sources", "the quoted words appear in the sources "
+                                   "(not proof they are true or correctly attributed)", hit))
+            elif near:
+                out.append(Finding(claim, NOT_CHECKED, "sources", "the quoted words appear in the sources only with "
+                                   "different hyphens or dashes", near))
+            else:
+                out.append(Finding(claim, UNSUPPORTED, "sources", f"quoted passage not found in the sources: {q!r}"))
         return out
     if len(claim.split()) >= 6:
         # the whole claim must be a whole sentence of a source, so 'It is not true that X.' never

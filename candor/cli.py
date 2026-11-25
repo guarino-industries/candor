@@ -216,6 +216,9 @@ def cmd_check(args):
             raise SystemExit(2)
     else:
         text = args.text
+    if not text.strip():
+        print("candor check: the text is empty", file=sys.stderr)
+        raise SystemExit(2)
     truth = _truth_checker(args)
     findings = truth.check_all(split_claims(text) or [text.strip()])
     _print_findings("truth checks", findings)

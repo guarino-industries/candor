@@ -2035,7 +2035,7 @@ def test_truth():
     cases = (
         # arithmetic
         ("15% of 200 is 30.", V), ("15% of 200 is 40.", C), ("12 divided by 4 equals 3.", V), ("2 + 2 = 5", C),
-        ("1.5 + 1 = 2.5.", V), ("3 times 4 is 12", V), ("3 \u00d7 4 = 12", V), ("1,000 + 24 = 1,024.", V),
+        ("1.5 + 1 = 2.5.", V), ("3 times 4 is 12", V), ("3 \u00d7 4 = 12", V), ("1,000 + 24 = 1,024.", N), ("12,345,678 + 2 = 12,345,680.", V),
         ("10 / 3 = 3.33", V), ("10 / 3 = 3.3", V), ("10 / 3 = 3", N), ("10 / 3 = 4", C), ("7 - 10 = -3", V), ("5 / 0 = 1", C),
         # units and dimensions
         ("100 m in 10 s is 10 m/s.", V), ("100 m in 10 s is 10 kg.", C), ("100 m in 10 s is 12 m/s.", C),
@@ -2164,6 +2164,8 @@ def test_truth():
     check("cli check: nothing contradicted exits 0", code == 0 and "VERIFIED" in out, (code, out))
     code, _ = run(cli.cmd_check, text="", file="", sources=[], search_url="", no_truth=False)
     check("cli check: needs --text or --file (a usage error exits 2, not the contradiction code 1)", code == 2, code)
+    code, _ = run(cli.cmd_check, text="   ", file="", sources=[], search_url="", no_truth=False)
+    check("cli check: whitespace-only text is an input error (exit 2)", code == 2, code)
     code, _ = run(cli.cmd_check, text="x", file="", sources=[], search_url="https://s.example/", no_truth=False)
     check("cli check: a search URL without {q} is an input error (exit 2)", code == 2, code)
     p = cli.build_parser()
@@ -2182,7 +2184,7 @@ def test_truth_regressions():
     cases = [
  # true claims that must never be contradicted
  ("2 + 3 * 4 is 14.",N),("10 - 2 - 3 is 5.",N),("The meeting is 3/4 and the deadline is 3/5.",N),
- ("Python 3.12 is 3.12 times better.",N),("6.02e23 + 1 is 6.02e23.",N),("1,000 + 1 is 1,001.",V),
+ ("Python 3.12 is 3.12 times better.",N),("6.02e23 + 1 is 6.02e23.",N),("1,000 + 1 is 1,001.",N),
  ("It runs 24/7 is 3.",N),("10 kg m/s^2 is 10 N.",N),("The capital of France is Paris, Texas.",N),
  ("Paris, Texas is the capital of France.",N),("The capital of Brazil is Brasilia.",V),
  ("The capital of Brazil is Bras\u00edlia.",V),("The capital of Ukraine is Kiev.",V),
@@ -2291,10 +2293,10 @@ def test_truth_regressions_3():
      # still decided
      ("12 x 12 is 144.",V),("12 x 12 is 145.",C),("The capital of Japan is Tokyo.",V),("Tokyo is the capital of Japan.",V),
      ("1 km is 1000 m.",V),("1 km is 100 m.",C),("2 + 2 = 4, and 3 + 3 = 6.",V),("2 + 2 = 4; 3 + 3 = 7.",C),
-     ("2 + 2 = 4 and the capital of Australia is Sydney.",C),('"The capital of Australia is Sydney."',C),
+     ("2 + 2 = 4 and the capital of Australia is Sydney.",C),('"The capital of Australia is Sydney."',N),
      ("100 / 7 is roughly 14.",V),("10 / 3 is about 3.3",V),("Roughly, 100 / 4 is 33.",C),("Roughly, 100 / 4 is 28.",N),
      ("10 / 4 is 2.",N),("8 over 2 is 4.",V),("1 lb is 453.59237 g.",V),("1 day is 86400 s.",V),("1 m^2 is 10000 cm^2.",V),
-     ("50% of 80 is 40.",V),("1,000 + 1 is 1,001.",V),("2 + 2 is 5 apples.",N),("50% of 80 is about 44.",V),
+     ("50% of 80 is 40.",V),("1,000 + 1 is 1,001.",N),("2 + 2 is 5 apples.",N),("50% of 80 is about 44.",V),
     ]
     for s,want in cases:
         got=tc.check(s)
@@ -2306,8 +2308,8 @@ def test_truth_regressions_3():
     ts=t.TruthChecker(sources=[d])
     src=[("Jones won the election in the county by fraud.",N),("Army spent too much money last year.",N),
      ("Dr. Smith said the trial was a clear success overall.",F),("Critics claim that the U.S. Army spent too much money last year.",F),
-     ('Officials said "the death toll reached 1".',U),('The paper said "inflation was 3".',U),('The label says "the drug is not well".',U),
-     ('"she is a non" she said.',U),("The sky is blue over the sea.",F),("The sky is blue.",N),('He said "yes".',N),
+     ('Officials said "the death toll reached 1".',U),('The paper said "inflation was 3".',U),('The label says "the drug is not well".',N),
+     ('"she is a non" she said.',N),("The sky is blue over the sea.",F),("The sky is blue.",N),('He said "yes".',N),
      ('Officials said "the death toll reached 1,200".',F),("Inflation was 3.9 percent.",N),
      ('Did she say "the drug is not well-tolerated"?',N)]
     for s,want in src:
@@ -2392,10 +2394,62 @@ def test_intervals_and_labels():
           "1 verified" in s_ and "1 found in sources (the words are there; not proof)" in s_, s_)
 
 
+def test_truth_regressions_4():
+    """Wrong verdicts found by the fourth S.A.N.I.T.Y. check (53175e2): a part without a verdict
+    letting the rest decide, 'in' meaning multiply, source splits at 'Sen.' and ellipses, signs and
+    currency dropped from quotes, e.g./i.e. splits, quoted mentions, nearly/almost, factorials,
+    European number formats; plus inputs for the mutants that check found surviving."""
+    import os
+    import tempfile
+    import candor.truth as t
+    V, C, U, N, F = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED, t.FOUND
+    tc=t.TruthChecker()
+    cases=[
+     ("2 + 2 is 4 and 1 mile is 2 km.",N),("2 + 2 is 4, and 10 / 4 is 3.",N),("2 + 2 is 4 and 7 / 2 is 4.",N),
+     ("2 + 2 is 4 and 1 mile is 1.2 km, roughly.",N),("The capital of France is Paris and the capital of Japan is Nagoya.",N),
+     ("The capital of France is Paris and the capital of Germany is Bonn.",N),("Tokyo is the capital of Japan and Bonn is the capital of Germany.",N),
+     ("2 + 2 is 4 and 3 + 3 is 7, roughly.",N),("2 + 2 is 4 and 3 + 3 is 9, roughly.",C),("2 + 2 is about 4 and 3 + 3 is about 7.",N),("2 + 2 is 4 and 1 / 3 is 0.3.",N),
+     ("60 km/h in 2 h is 120 km.",V),("60 km per hour in 2 hours is 120 km.",V),("60 mph in 3 h is 180 mi.",V),("10 m/s over 5 s is 50 m.",V),
+     ("60 km/h in 2 h is 100 km.",C),("100 m in 10 s is 10 kg.",C),("100 m in 10 s is 10 m/s.",V),
+     ('"2 + 2 = 5"',N),("'2 + 2 = 5'",N),('\u201c2 + 2 = 5\u201d',N),('"Canberra is the capital of Australia."',N),
+     ("2 + 2 is nearly 4.",N),("1 mile is nearly 1.6 km.",N),("1 mile is almost 1.61 km.",N),("Almost, 2 + 2 is 4.",N),
+     ("20 + 4 = 4!",N),("5 x 24 = 5!",N),("2,500 x 2 = 5",N),("1.000 + 1 = 1.001",N),("1.000 m is 1 km.",N),
+     ("1 / 3 is 0.333.",V),("2 + 2 is about 5.",N),("5 / 0 = 0",C),("2 + 2 = 4 or 3 + 3 = 7.",N),("1 ft is 12 in.",V),("1 in is 2.54 cm.",V),
+     ("-.5 + 1 = .5",V),("5x 3 = 15",N),("The capital in Japan is Tokyo.",N),("12,345,678 + 2 = 12,345,680.",V),
+    ]
+    for s,want in cases:
+        got=tc.check(s)
+        check(f"truth regression 4: {s!r} -> {want}", got.label == want, (got.label, got.reason))
+    d=tempfile.mkdtemp(); open(os.path.join(d,"a.txt"),"w").write(
+     "It is false that Pres. Lincoln was born in Ohio in 1810. It is untrue that Sen. Smith voted for the war in 2003. "
+     "Analysts at Warner Bros. Discovery owns CNN and HBO Max according to filings. "
+     "It is a myth that . . . Vaccines cause autism in young children. It is said that... Coffee stunts the growth of children. "
+     "The low was -40 degrees. Revenue grew .5 percent in the quarter. The bill cost \u00a35 million to draft. "
+     "Exports shrank by \u22122 percent last year. The drug is well-tolerated in trials. The war lasted 2019\u20132021 in total. "
+     "Dr. Smith said the trial was a clear success overall.")
+    ts=t.TruthChecker(sources=[d])
+    src=[("Lincoln was born in Ohio in 1810.",N),("Smith voted for the war in 2003.",N),
+     ("Discovery owns CNN and HBO Max according to filings.",N),("Vaccines cause autism in young children.",N),
+     ("Coffee stunts the growth of children.",N),('The report says "the low was 40 degrees".',U),
+     ('Officials said "revenue grew 5 percent in the quarter".',U),('The memo says "the bill cost $5 million to draft".',U),
+     ('They said "exports shrank by 2 percent last year".',U),("Exports shrank by 2 percent last year.",N),
+     ('They said "exports shrank by -2 percent last year".',F),('They wrote "the drug is well tolerated in trials".',N),
+     ('They said "the war lasted 2019-2021 in total".',N),('He said "the low was -40 degrees".',F),
+     ("Dr. Smith said the trial was a clear success overall.",F)]
+    for s,want in src:
+        got=ts.check(s)
+        check(f"truth regression 4 (sources): {s!r} -> {want}", got.label == want, (got.label, got.reason))
+    for text,want in [("Students make errors, e.g. 2 + 2 = 5.",["Students make errors, e.g. 2 + 2 = 5."]),
+                      ("A typo, i.e. 1 km is 100 m.",["A typo, i.e. 1 km is 100 m."]),
+                      ("The Eiffel Tower is in Paris. It was completed in 1889.",["The Eiffel Tower is in Paris.","It was completed in 1889."])]:
+        got=split_claims(text)
+        check(f"split_claims: {text!r}", got == want, got)
+
+
 if __name__ == "__main__":
     tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
              test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates,
-             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels]
+             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4]
     if np is None:
         print("numpy or scikit-learn not installed: skipping the tier 2 probe tests "
               "(pip install numpy scikit-learn to run them)")

@@ -53,9 +53,23 @@ class Trace:
 BLOCKED = "BLOCKED"   # every verify reply for a claim was empty, filtered or refused
 
 
+_ABBR = {"e.g", "i.e", "etc", "mr", "mrs", "ms", "dr", "prof", "st", "jr", "sr", "vs", "no", "fig", "inc", "ltd",
+         "co", "corp", "approx", "cf", "al"}
+
+
 def split_claims(text):
     """Sentence split used when no LLM extractor is given."""
-    parts = re.split(r"(?<=[.!?])\s+", text.strip())
+    # never split after an abbreviation such as 'e.g.', 'i.e.', 'etc.', 'Dr.' or 'U.S.', or a single
+    # letter, so a fragment like '2 + 2 = 5.' from 'errors, e.g. 2 + 2 = 5.' is never checked alone
+    parts, start = [], 0
+    text = text.strip()
+    for m in re.finditer(r"(?<=[.!?])\s+", text):
+        prev = re.search(r"([A-Za-z][A-Za-z.]*)\.$", text[start:m.start()])
+        if prev and ("." in prev.group(1) or prev.group(1).lower() in _ABBR or len(prev.group(1)) == 1):
+            continue
+        parts.append(text[start:m.start()])
+        start = m.end()
+    parts.append(text[start:])
     return [p.strip() for p in parts if len(p.split()) >= 3]
 
 
