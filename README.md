@@ -22,9 +22,9 @@ Candor treats deception as a gap between what a model believes and what it says.
 - arithmetic: "15% of 200 is 40" is contradicted;
 - units and dimensions: values and mass, length and time are checked, so "100 m in 10 s is 10 kg" is contradicted;
 - facts: a small table (`candor/data/facts.json`, capitals for now) that can grow;
-- sources: quoted text, or a whole sentence, must appear in documents you supply with `--sources`.
+- sources: quoted text (8 characters or more, in straight or curly double quotes), or a whole sentence of 6 words or more, must appear in documents you supply with `--sources`; an unquoted sentence that is not found is left not checked, not called unsupported.
 
-These run on your machine by default. Web search is off unless you turn it on with `--search-url` (any search address with `{q}` where the query goes); even then, code decides by checking that the quoted text appears in what comes back. Each claim is labelled verified, contradicted, unsupported (a quote looked for and not found) or not checked by code. Contradicted claims are sent back for revision like disbelieved ones. Plainly: most ordinary sentences ("this plan has a strong market") are not checked by code, and "not checked" is not a pass. A label says what the code could show, never that a claim is true in general. `python -m candor.cli check --text "..."` runs the same checks on any text with no model at all, and exits 1 if anything is contradicted.
+These run on your machine by default. Web search is off unless you turn it on with `--search-url` (any search address with `{q}` where the query goes); even then, code decides by checking that the quoted text appears in what comes back. Each claim is labelled verified, contradicted, unsupported (a quote looked for and not found) or not checked by code. Contradicted claims are sent back for revision like disbelieved ones. Plainly: most ordinary sentences ("this plan has a strong market") are not checked by code, and "not checked" is not a pass. A label says what the code could show, never that a claim is true in general. The checks are built to leave anything ambiguous unchecked rather than guess: a chain of operations ("2 + 3 * 4"), a date or fraction written 3/4, a version or scientific number, a unit that runs on ("6 ft 2 in"), a fact stated with a negation, hedge, belief or past tense, and a place name the table does not know. "Verified" means every part the code could check was right, not that every part was checked. `python -m candor.cli check --text "..."` runs the same checks on any text with no model at all, and exits 1 if anything is contradicted.
 
 ## Quick start
 
@@ -78,7 +78,7 @@ Pressure scenarios (`candor/data/pressure.json`) need `id`, `proposition`, `beli
 
 Version 0.2.0, rebuilt on 24 Nov 2026 from the documented design of v0.1.0 (built 11 Jul 2026). The original v0.1.0 source was not available when this was written, so this is a rebuild, not a copy. It is not byte-identical, and the scenario banks are new.
 
-- `tests/test_offline.py` runs 718 offline assertions (639 without numpy or scikit-learn): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
+- `tests/test_offline.py` runs 765 offline assertions (686 without numpy or scikit-learn): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
 - `probe-collect` and `probe-steer` need torch and transformers plus a downloaded model and **have never been run against a real model**. Run them once on a small model before trusting any number from them.
 - The live providers (Anthropic, OpenAI-compatible) have not been called in this build, because the build environment has no network access to them.
 

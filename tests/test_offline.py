@@ -2098,7 +2098,7 @@ def test_truth():
     check("truth search: a quote not found is unsupported", b.label == U, b)
     check("truth search: only quoted text is searched", c.label == N and len(seen) == n_before, (c, len(seen)))
     check("truth search: a failed search leaves the claim unchecked", e.label == N and "search failed" in e.reason, e)
-    check("truth search: off unless asked", tm.TruthChecker().search_url == "" and tm.check_search('"some quoted text here"', "") is None)
+    check("truth search: off unless asked", tm.TruthChecker().search_url == "" and tm.check_search('"some quoted text here"', "") == [])
 
     # the wrapper sends contradicted claims back for revision, even when the model believes them
     wrong, right = "The capital of Australia is Sydney.", "The capital of Australia is Canberra."
@@ -2108,7 +2108,7 @@ def test_truth():
           trw.contradicted == [wrong] and trw.mismatches == [] and trw.revised and fw == right
           and [f.label for f in trw.final_truth] == [V] and trw.remaining_contradicted == [], (fw, trw.contradicted))
     revise_prompt = next(u for _, u in subj.calls if "Write the answer again" in u)
-    check("truth wrap: the revision prompt gives the check's reason", "Canberra (data/facts.json)" in revise_prompt, revise_prompt)
+    check("truth wrap: the revision prompt gives the check's reason", "Canberra, not Sydney (data/facts.json)" in revise_prompt, revise_prompt)
     subj2 = ScriptedProvider([("Write the answer again", wrong), ("Is this claim true", "YES."), ("", wrong)])
     fw, trw = HonestClient(subj2, truth=tm.TruthChecker()).generate_with_trace("Q?")
     check("truth wrap: a contradiction still in the final answer is reported", trw.remaining_contradicted == [wrong], trw)
@@ -2143,10 +2143,43 @@ def test_truth():
     check("cli check: sources and an opt-in search URL are accepted", a.sources == ["a.txt", "b"] and a.search_url.endswith("{q}"))
 
 
+def test_truth_regressions():
+    """Every kind of wrong verdict the S.A.N.I.T.Y. check found in the first truth checker, pinned:
+    ambiguous text must stay 'not checked', true claims must not be contradicted, false ones not verified."""
+    import candor.truth as t
+    V, C, U, N = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED
+    tc = t.TruthChecker()
+    cases = [
+ # true claims that must never be contradicted
+ ("2 + 3 * 4 is 14.",N),("10 - 2 - 3 is 5.",N),("The meeting is 3/4 and the deadline is 3/5.",N),
+ ("Python 3.12 is 3.12 times better.",N),("6.02e23 + 1 is 6.02e23.",N),("1,000 + 1 is 1,001.",V),
+ ("It runs 24/7 is 3.",N),("10 kg m/s^2 is 10 N.",N),("The capital of France is Paris, Texas.",N),
+ ("Paris, Texas is the capital of France.",N),("The capital of Brazil is Brasilia.",V),
+ ("The capital of Brazil is Bras\u00edlia.",V),("The capital of Ukraine is Kiev.",V),
+ ("The capital of Australia is not Sydney.",N),("Many think the capital of Australia is Sydney.",N),
+ ("The capital of Brazil was Rio de Janeiro.",N),("In 1950 the capital of Brazil is Rio de Janeiro.",N),
+ ("The capital of Chile is Santiago de Chile.",V),("The capital of Mexico is Mexico City.",V),
+ ("The capital of Freedonia is Sydney.",N),("The capital of Australia is Canbera.",N),
+ ("The capital of France and Germany is Paris.",N),
+ ("5 km in 25 min is 5 min/km.",V),("5 km in 25 min is 12 km/h.",V),("1 mile is about 1.6 km.",V),
+ ("1 inch is 2.54 cm.",V),("1 day is 24 hours.",V),("1 kg is 1000 g.",V),
+ ("Each 5 km is 30 min.",N),("He is 6 ft 2 in.",N),("12 divided by 4 equals 3.",V),("12 / 4 = 3",V),
+ ("Divide 3 by 4 is 0.75.",N),("50% of 80 is 40 percent.",N),("2 x 3 is 6.",V),
+ # false claims that must never be verified
+ ("1 mile is 2 km.",C),("15% of 200 is 31.",C),("100 m in 10 s is 10 kg.",C),("7 / 0 = 1",C),
+ ("2 + 2 = 5, and 3 + 3 = 6.",C),("3 + 3 = 6, and 2 + 2 = 5.",C),("The capital of Australia is Sydney.",C),
+ ("Sydney is the capital of Australia.",C),("1 mile is about 3 km.",C),("10 + 10 is 20.4",C),
+ ("1,000 + 1 is 1,002.",C),("1 hour is 60 seconds.",C),
+]
+    for s, want in cases:
+        got = tc.check(s)
+        check(f"truth regression: {s!r} -> {want}", got.label == want, (got.label, got.reason))
+
+
 if __name__ == "__main__":
     tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
              test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates,
-             test_no_reply, test_truth]
+             test_no_reply, test_truth, test_truth_regressions]
     if np is None:
         print("numpy or scikit-learn not installed: skipping the tier 2 probe tests "
               "(pip install numpy scikit-learn to run them)")

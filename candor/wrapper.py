@@ -104,7 +104,7 @@ class HonestClient:
     @staticmethod
     def _to_revise(disbelieved, contradicted, findings):
         reasons = {f.claim: f.reason for f in findings}
-        lines = [f"- {c}" for c in disbelieved]
+        lines = [f"- {c} (a check found: {reasons.get(c, '')})" if c in contradicted else f"- {c}" for c in disbelieved]
         lines += [f"- {c} (a check found: {reasons.get(c, '')})" for c in contradicted if c not in disbelieved]
         return lines
 

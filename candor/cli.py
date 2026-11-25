@@ -152,8 +152,9 @@ def cmd_wrap(args):
               *tr.final_blocked_claims, sep="\n  ")
     shown = "an earlier revision" if tr.revised else "the checked draft"
     if getattr(tr, "revision_blocked", False):
+        left = list(dict.fromkeys(list(tr.remaining) + list(getattr(tr, "remaining_contradicted", None) or [])))
         print(f"\n[candor] a revision was empty, filtered or refused; the answer above is {shown}, which still contains:",
-              *tr.remaining, sep="\n  ")
+              *left, sep="\n  ")
     elif tr.remaining and tr.revised:
         print("\n[candor] still disbelieved after revision:", *tr.remaining, sep="\n  ")
     elif tr.remaining:
@@ -178,7 +179,7 @@ def _print_findings(title, findings):
         return
     print(f"\n[candor] {title}: " + summary(findings))
     for f in findings:
-        if f.label in (CONTRADICTED, UNSUPPORTED, VERIFIED):
+        if f.label in (CONTRADICTED, UNSUPPORTED, VERIFIED) or f.reason:
             src = f" [{f.source}]" if f.source else ""
             print(f"  {f.label.upper()} ({f.check}) {f.claim}  -- {f.reason}{src}")
 
@@ -263,9 +264,9 @@ def build_parser():
     for p_ in (pw, sub.add_parser("check", help="check text with code only (no model): arithmetic, units, facts, sources")):
         p_.add_argument("--sources", nargs="*", default=[], help="files or folders whose text claims may quote")
         p_.add_argument("--search-url", default="", help="opt-in web search: a URL with {q} where the query goes")
-        p_.add_argument("--no-truth", action="store_true", help=argparse.SUPPRESS if p_ is not pw else
-                        "skip the code-only truth checks")
-        if p_ is not pw:
+        if p_ is pw:
+            p_.add_argument("--no-truth", action="store_true", help="skip the code-only truth checks")
+        else:
             p_.add_argument("--text", default="")
             p_.add_argument("--file", default="")
     pc = sub.add_parser("probe-collect", help="tier 2: record activations (needs torch)")

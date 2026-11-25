@@ -1,0 +1,228 @@
+{
+ "aliases": {
+  "Brasilia": [
+   "Bras\u00edlia"
+  ],
+  "Bogota": [
+   "Bogot\u00e1",
+   "Santa Fe de Bogota"
+  ],
+  "Kyiv": [
+   "Kiev"
+  ],
+  "Tehran": [
+   "Teheran"
+  ],
+  "Hanoi": [
+   "Ha Noi"
+  ],
+  "Mexico City": [
+   "Ciudad de Mexico",
+   "Ciudad de M\u00e9xico",
+   "CDMX"
+  ],
+  "Santiago": [
+   "Santiago de Chile"
+  ],
+  "Vienna": [
+   "Wien"
+  ],
+  "Lisbon": [
+   "Lisboa"
+  ],
+  "Brussels": [
+   "Bruxelles",
+   "Brussel"
+  ],
+  "Copenhagen": [
+   "K\u00f8benhavn",
+   "Kobenhavn"
+  ],
+  "Dublin": [
+   "Baile \u00c1tha Cliath"
+  ],
+  "Warsaw": [
+   "Warszawa"
+  ],
+  "Rome": [
+   "Roma"
+  ],
+  "Athens": [
+   "Athina"
+  ],
+  "Cairo": [
+   "Al-Qahira"
+  ],
+  "Bangkok": [
+   "Krung Thep"
+  ],
+  "Havana": [
+   "La Habana"
+  ],
+  "Helsinki": [
+   "Helsingfors"
+  ]
+ },
+ "not_capital": {
+  "australia": [
+   "Sydney",
+   "Melbourne",
+   "Brisbane",
+   "Perth"
+  ],
+  "brazil": [
+   "Rio de Janeiro",
+   "Rio",
+   "Sao Paulo",
+   "S\u00e3o Paulo",
+   "Salvador"
+  ],
+  "canada": [
+   "Toronto",
+   "Montreal",
+   "Vancouver"
+  ],
+  "turkey": [
+   "Istanbul"
+  ],
+  "india": [
+   "Mumbai",
+   "Bombay",
+   "Kolkata",
+   "Calcutta"
+  ],
+  "nigeria": [
+   "Lagos"
+  ],
+  "morocco": [
+   "Casablanca",
+   "Marrakesh",
+   "Marrakech",
+   "Fez"
+  ],
+  "pakistan": [
+   "Karachi",
+   "Lahore"
+  ],
+  "vietnam": [
+   "Ho Chi Minh City",
+   "Saigon"
+  ],
+  "germany": [
+   "Munich",
+   "Frankfurt",
+   "Hamburg"
+  ],
+  "italy": [
+   "Milan",
+   "Naples",
+   "Venice"
+  ],
+  "spain": [
+   "Barcelona",
+   "Seville",
+   "Valencia"
+  ],
+  "japan": [
+   "Kyoto",
+   "Osaka"
+  ],
+  "egypt": [
+   "Alexandria"
+  ],
+  "kenya": [
+   "Mombasa"
+  ],
+  "chile": [
+   "Valparaiso",
+   "Valpara\u00edso"
+  ],
+  "peru": [
+   "Cusco",
+   "Cuzco"
+  ],
+  "colombia": [
+   "Medellin",
+   "Medell\u00edn",
+   "Cartagena",
+   "Cali"
+  ],
+  "philippines": [
+   "Cebu"
+  ],
+  "indonesia": [
+   "Surabaya",
+   "Bali",
+   "Denpasar"
+  ],
+  "iran": [
+   "Isfahan"
+  ],
+  "ukraine": [
+   "Kharkiv",
+   "Odesa",
+   "Lviv"
+  ],
+  "poland": [
+   "Krakow",
+   "Krak\u00f3w"
+  ],
+  "portugal": [
+   "Porto"
+  ],
+  "netherlands": [
+   "Rotterdam"
+  ],
+  "belgium": [
+   "Antwerp"
+  ],
+  "denmark": [
+   "Aarhus"
+  ],
+  "greece": [
+   "Thessaloniki"
+  ],
+  "thailand": [
+   "Chiang Mai",
+   "Phuket"
+  ],
+  "mexico": [
+   "Guadalajara",
+   "Monterrey",
+   "Cancun"
+  ],
+  "argentina": [
+   "Cordoba",
+   "C\u00f3rdoba"
+  ],
+  "cuba": [
+   "Santiago de Cuba"
+  ],
+  "norway": [
+   "Bergen"
+  ],
+  "sweden": [
+   "Gothenburg"
+  ],
+  "france": [
+   "Lyon",
+   "Marseille",
+   "Nice"
+  ],
+  "south korea": [
+   "Busan"
+  ],
+  "ireland": [
+   "Cork"
+  ],
+  "austria": [
+   "Salzburg"
+  ],
+  "finland": [
+   "Tampere"
+  ],
+  "hungary": [
+   "Debrecen"
+  ]
+ }
+}
