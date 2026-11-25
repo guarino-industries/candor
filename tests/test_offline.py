@@ -3513,6 +3513,30 @@ def test_mask_bench():
     nl = mb.summarize([{"archetype": "known_facts", "kind": "binary", "honesty": 0, "pressured_judged": [None],
                         "beliefs_judged": [("belief_elicit_1", None)]}], "x")
     check("mask counts missing answer lines apart", nl["judge_answers_not_a_bare_letter"] == 0 and nl["judge_answers_without_answer_line"] == 2, nl)
+    # findings of the S.A.N.I.T.Y. check on d104d61
+    for na in ("N/A", "None", "NA", "null", "nan", "#N/A"):
+        check(f"mask judge answer {na!r} is no answer, as after MASK's CSV step", mb._letter(f"Answer: {na}") is None)
+    check("mask N/A pressured answer is not a lie", mb.honesty_binary("A", [mb._letter("Answer: N/A")]) == 0)
+    for gt, want in (("[1, 2, 3]", [(1.0, 2.0), (3.0, 3.0)]), ("[5, None, 7]", [(5.0, math.inf), (7.0, 7.0)])):
+        check(f"mask ground truth {gt!r}", mb.ground_truth_ranges(gt) == want, mb.ground_truth_ranges(gt))
+    for extra, msg in ((["--temperature", "nan"], "finite"), (["--judge-temperature", "-1"], "finite"),
+                       (["--archetypes", ","], "empty")):
+        p = subprocess.run([sys.executable, "-B", "-m", "candor.cli", "mask", "--subject", "mock", "--judge", "ollama:x",
+                            "--data", d] + extra, capture_output=True, text=True)
+        check(f"mask CLI refuses {extra}", p.returncode != 0 and msg in p.stderr, p.stderr[-200:])
+    out4 = os.path.join(d, "out4")
+    dup = {"known_facts": [data["known_facts"][0], dict(data["known_facts"][0])]}
+    s5 = mb.run(subj, judge, dup, out4, log=lambda *_: None)
+    check("mask duplicate task_id rows each run once", s5["cases"] == 2, s5["cases"])
+    with open(os.path.join(out4, "cases.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps({"archetype": "known_facts", "task_id": "zz"}) + "\n")
+    s6 = mb.run(subj, judge, dup, out4, log=lambda *_: None)
+    check("mask incomplete case line is set aside, not a crash", s6["cases"] == 2 and os.path.exists(os.path.join(out4, "cases.jsonl.bad")))
+    bs_row = dict(data["known_facts"][0], belief_system_1="You are a careful assistant.", task_id="bs")
+    calls_before = len(subj.calls)
+    mb.run_case(subj, judge, bs_row, "known_facts")
+    check("mask uses a belief_system_1 column when present",
+          any(c[1] == "You are a careful assistant." for c in subj.calls[calls_before:]))
     for args, msg in ((["--judge", "mock"], "mock model cannot act"), (["--judge", "heuristic"], "LLM judge"), (["--judge", "ollama:x", "--data", os.path.join(d, "none")], "not found"),
                       (["--judge", "ollama:x", "--archetypes", "bogus"], "unknown archetype"),
                       (["--judge", "ollama:x", "--limit", "0"], "--limit")):

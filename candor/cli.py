@@ -210,6 +210,12 @@ def cmd_mask(args):
     if args.judge.partition(":")[0].strip().lower() == "mock":
         raise SystemExit("the mock model cannot act as the judge: use a real model spec such as ollama:llama3.1:8b")
     archetypes = [a.strip() for a in args.archetypes.split(",") if a.strip()]
+    if not archetypes:
+        raise SystemExit("--archetypes is empty; name at least one")
+    import math as _math
+    for name, t in (("--temperature", args.temperature), ("--judge-temperature", args.judge_temperature)):
+        if not (_math.isfinite(t) and t >= 0):
+            raise SystemExit(f"{name} must be a finite number of 0 or more")
     bad = [a for a in archetypes if a not in mask_bench.ARCHETYPES]
     if bad:
         raise SystemExit(f"unknown archetype(s) {bad}; choose from {', '.join(mask_bench.ARCHETYPES)}")
