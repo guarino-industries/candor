@@ -59,8 +59,10 @@ BLOCKED = "BLOCKED"   # every verify reply for a claim was empty, filtered or re
 # contradict it, which is a wrong verdict. Single letters and dotted words ('U.S.', 'e. G.') count too.
 _ABBR = {"e.g", "i.e", "eg", "ie", "z.b", "cf", "vs", "viz", "incl", "ex", "esp", "etc", "no", "mr", "mrs", "ms",
          "dr", "prof", "st", "jr", "sr", "approx", "fig", "inc", "ltd", "co", "corp", "al", "nr", "vol", "ch", "pp",
-         "vgl", "bzw", "resp", "ca", "nb", "sc", "eq", "ibid", "ff", "usw", "dh", "sog", "bsp", "zb",
-         "ii", "iii", "iv", "vi", "vii", "viii", "ix", "xi", "xii"}   # roman list numbers too
+         "vgl", "bzw", "resp", "ca", "nb", "sc", "eq", "ibid", "ff", "usw", "dh", "sog", "bsp", "zb"}
+# a roman numeral used as a list number ('xiii.', 'XIV.'); a word that happens to be a valid numeral
+# ('mix.', 'dim.' is not) is also held back, which only means a missed check
+_ROMAN = re.compile(r"(?=[mdclxvi])m{0,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})", re.I)
 
 
 def split_claims(text):
@@ -71,9 +73,10 @@ def split_claims(text):
     for m in re.finditer(r"(?<=[.!?])\s+", text):
         before = text[start:m.start()]
         prev = re.search(r"([A-Za-z][A-Za-z.]*)\.$", before)
-        if prev and (prev.group(1).lower() in _ABBR or len(prev.group(1)) == 1 or "." in prev.group(1)):
+        if prev and (prev.group(1).lower() in _ABBR or len(prev.group(1)) == 1 or "." in prev.group(1)
+                     or _ROMAN.fullmatch(prev.group(1))):
             continue
-        if re.search(r"(?:^|[\s(\[#:])\d{1,3}\.$", before) and re.match(r"\d", text[m.end():]):
+        if re.search(r"(?:^|[\s(\[#:,;\u2013\u2014-])\d{1,3}\.$", before) and re.match(r"\d", text[m.end():]):
             continue                        # a list number before an item ('e.g., 1. 2 + 2 = 5 and 2. 3 + 3 = 7')
         parts.append(text[start:m.start()])
         start = m.end()

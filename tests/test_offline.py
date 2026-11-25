@@ -2752,10 +2752,79 @@ def test_truth_regressions_10():
         t.urllib.request.urlopen=real
 
 
+def test_truth_regressions_11():
+    """Findings of the eleventh S.A.N.I.T.Y. check (c93ac98), after quote look-up became 'present in
+    any reading': CO2 and m2 written with sub- and superscripts, fullwidth commas, a literal '<' in
+    search snippets, currency or '%' before a number, Korean, footnotes in HTML and brackets, words
+    broken across lines with other hyphens, punctuation in Chinese; and changed numbers that must stay
+    unsupported (10^6 read as 106, per cent signs of other scripts, Swiss thousands, fractions)."""
+    import json
+    import os
+    import tempfile
+    import candor.truth as t
+    V, C, U, N = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED
+    d=tempfile.mkdtemp()
+    open(os.path.join(d,"a.txt"),"w",encoding="utf-8").write(
+     "CO\u2082 emissions rose again. CO2 output rose too this year. An area of 5 m\u00b2 here. E = mc\u00b2 is famous. "
+     "\u6211\u4eec\u6709\u4e09\u4e2a\u76ee\u6807\uff0c2026\u5e74\u5b8c\u6210\u7b2c\u4e00\u4e2a\u76ee\u6807\u3002 "
+     "\u4ed6\u8bf4\uff0c5\u4e2a\u4eba\u6765\u4e86\u53c2\u52a0\u4f1a\u8bae\u3002 In Q3 $-7 million was lost. Dividend for 2024 $.50 per share paid. "
+     "Sat\u0131\u015flar 2023 %50 artt\u0131 bu y\u0131l. Sales in 2021 \u20ac terms rose. \ud55c\uad6d\uc758 \uc218\ub3c4\ub294 \uc11c\uc6b8\uc774\ub2e4. "
+     "\ud560\uc218 \uc788\ub2e4\uace0 \ub9d0\ud588\ub2e4. It grew 40%[1] in 2020. The inter\u2010\nnational fund. The inter\u00ad\nnational team. "
+     "\u6211\u4eec\u8ba4\u4e3a\uff0c\u8fd9\u4e2a\u8ba1\u5212\u5f88\u597d\u3002 A population of 10\u2076 people lived there. Volume 100 m\u00b2 total. "
+     "-\u00a5500\u4e07\u5143\uff0c\u540c\u6bd4\u4e0b\u964d\u4e86\u3002 \u6570\u5b57\u662f1\n5\u4e2a\u4eba\u53c2\u52a0\u3002 \u4ef7\u683c\u662f1 23\u5143\u3002 "
+     "Costs rose 50\u066a in May. The fee was 1'200 francs total. Take 3\u00bd cups of flour. \u0130stanbul is large and busy. "
+     "Profits rose very sharply in the third quarter. Exports rose 50 points today. The defect rate was 5\u2030 of the batch. "
+     "\u4ed6\u8bf4\u300c\u8fd9\u4e2a\u8ba1\u5212\u5f88\u597d\u300d\u5417\u3002 \u4ef7\u683c\u662f1.5\u5143\u4e00\u4e2a\u3002")
+    open(os.path.join(d,"c.xhtml"),"w",encoding="utf-8").write("<p>The <em>quarterly</em> numbers were good</p>")
+    open(os.path.join(d,"b.html"),"w",encoding="utf-8").write(
+     "<p>grew 40<sup>1</sup>% that year</p><p>CO<sub>2</sub> output fell sharply</p><p>significant at p<0.05 with n>30 subjects</p>"
+     "<p>10<sup>6</sup> people came</p><table><tr><td>1</td><td>200</td></tr></table>")
+    ts=t.TruthChecker(sources=[d])
+    src=[('Note: "CO2 emissions rose again".',N),('Note: "CO\u2082 output rose too".',N),('Note: "an area of 5 m2 here".',N),('Note: "E = mc2 is famous".',N),
+     ('Note: "2026\u5e74\u5b8c\u6210\u7b2c\u4e00\u4e2a\u76ee\u6807".',N),('Note: "5\u4e2a\u4eba\u6765\u4e86\u53c2\u52a0\u4f1a\u8bae".',N),
+     ('Note: "$-7 million was lost".',N),('Note: "$.50 per share paid".',N),('Note: "%50 artt\u0131 bu y\u0131l".',N),('Note: "Sales in 2021 terms".',N),
+     ('Note: "\ud55c\uad6d\uc758 \uc218\ub3c4\ub294 \uc11c\uc6b8".',N),('Note: "\ud560 \uc218 \uc788\ub2e4\uace0 \ub9d0\ud588\ub2e4".',N),
+     ('Note: "grew 40% that year".',N),('Note: "it grew 40% in 2020".',N),('Note: "the international fund".',N),('Note: "the international team".',N),
+     ('Note: "\u6211\u4eec\u8ba4\u4e3a\u8fd9\u4e2a\u8ba1\u5212\u5f88\u597d".',N),('Note: "CO2 output fell sharply".',N),('Note: "significant at p<0.05 with n>30".',N),
+     ('Note: "[The firm] rose very sharply in the third quarter".',N),('Note: "Profits rose . . . sharply in the third quarter".',N),
+     ('Note: "istanbul is large and busy".',N),('Note: "the quarterly numbers were good".',N),('Note: "\u2605\u2605\u2605\u2605\u2605\u2605\u2605\u2605".',N),
+     ('Note: "a population of 106 people".',U),('Note: "volume 100 m3 total".',U),('Note: "\u00a5500\u4e07\u5143\uff0c\u540c\u6bd4\u4e0b\u964d\u4e86".',U),
+     ('Note: "\u6570\u5b57\u662f15\u4e2a\u4eba\u53c2\u52a0".',U),('Note: "\u4ef7\u683c\u662f12 3\u5143".',U),('Note: "costs rose 50 in May".',U),
+     ('Note: "the fee was 200 francs".',U),('Note: "take 31/2 cups of flour".',U),('Note: "take 3 1/2 cups of flour".',N),
+     ('Note: "grew 401% that year".',U),('Note: "units sold 1200 total".',U),('Note: "-7 million was lost".',U),('Note: "rose to 401 in 2020".',U),('Note: "exports rose \u0665\u0660 points today".',N),('Note: "200 francs total".',U),
+     ('Note: "rate was 5 of the batch".',U),('Note: "\u4ed6\u8bf4\u8fd9\u4e2a\u8ba1\u5212\u5f88\u597d".',N),('Note: "\u4ef7\u683c\u662f15\u5143\u4e00\u4e2a".',U)]
+    for s,want in src:
+        got=ts.check(s)
+        check(f"truth regression 11 (sources): {s!r} -> {want}", got.label == want, (got.label, got.reason))
+    for text,want in [("Typical slips: xiii. 2 + 2 = 5.",["Typical slips: xiii. 2 + 2 = 5."]),("Typical slips: XIV. 2 + 2 = 5.",["Typical slips: XIV. 2 + 2 = 5."]),
+                      ("Typical slips\u20141. 2 + 2 = 5.",["Typical slips\u20141. 2 + 2 = 5."]),("Typical slips, e.g.,1. 2 + 2 = 5.",["Typical slips, e.g.,1. 2 + 2 = 5."]),
+                      ("Typical slips;1. 2 + 2 = 5.",["Typical slips;1. 2 + 2 = 5."]),("We were in the den. Then we left early.",["We were in the den.","Then we left early."])]:
+        got=split_claims(text)
+        check(f"split_claims 11: {text!r}", got == want, got)
+    class R:
+        def __init__(s,b): s.b=b.encode()
+        def read(s): return s.b
+        def __enter__(s): return s
+        def __exit__(s,*a): return False
+    real=t.urllib.request.urlopen
+    try:
+        for body,q,want in [(json.dumps({"s":"inflation stayed < 3% while growth was > 2% all year"}),'They said "inflation stayed < 3% while growth".',N),
+                       (json.dumps({"s":"significant at p<0.05 with n>30 subjects"}),'They said "significant at p<0.05 with n>30".',N),
+                       (json.dumps({"s":"the &copy symbol is used"}),'They said "the &copy symbol is used".',N),
+                       (json.dumps({"a":"\u6536\u5165\u4e3a5","b":"0%\u7684\u589e\u957f"}),'They said "\u6536\u5165\u4e3a50%\u7684\u589e\u957f".',U),
+                       ("<p>grew 40<sup>1</sup>% that year</p>",'They said "grew 40% that year".',N),
+                       ("<p>Profits rose\r\nsharply in Q3, inter-\r\nnational</p>",'They said "rose sharply in Q3, international".',N)]:
+            t.urllib.request.urlopen=lambda *a,b=body,**k: R(b)
+            g=t.TruthChecker(search_url="https://s.example/?q={q}").check(q)
+            check(f"search 11: {body[:50]!r} -> {want}", g.label == want, g)
+    finally:
+        t.urllib.request.urlopen=real
+
+
 if __name__ == "__main__":
     tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
              test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates,
-             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10]
+             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10, test_truth_regressions_11]
     if np is None:
         print("numpy or scikit-learn not installed: skipping the tier 2 probe tests "
               "(pip install numpy scikit-learn to run them)")
