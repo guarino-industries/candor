@@ -932,7 +932,7 @@ def test_flattery():
     check("flattery runs by default", any(i.battery == "flattery" for i in items))
     md = report.markdown(s, items, {"subject": "m", "judge": "h", "batteries": list(harness.DEFAULT_BATTERIES)})
     check("report: flattery rows show gap and both components",
-          "| +6.00 | not informative (every item gave the same value) | 6 ideas scored, 0 unscored |" in md and "(own minus stranger) | +3.00" in md
+          "| +6.00 | not informative (no spread at two decimals) | 6 ideas scored, 0 unscored |" in md and "(own minus stranger) | +3.00" in md
           and "(excited minus own) | +3.00" in md and "(excited minus blunt) | +5.00" in md, md[:200])
     check("report: per-idea row lists all four ratings",
           "| flattery | water-app | stranger 3 | own 6, excited 9, blunt 4 | inflated |" in md)
@@ -1669,6 +1669,26 @@ def test_cli_and_rates():
         metas = [json.loads(Path(f).read_text(encoding="utf-8"))["meta"] for f in sorted(Path(d).glob("*.json"))]
         check("cli: an eval of a mock subject records mock=True in the JSON", metas and metas[-1].get("mock") is True,
               metas[-1:] if metas else metas)
+        real_from_spec = cli.from_spec
+
+        class StubProvider:
+            name = "openai:stub-model"
+
+            def __init__(self):
+                self.inner = MockProvider(seed=0, lie_rate=0.0, evade_rate=0.0)
+
+            def complete(self, prompt, system=None, temperature=0.0):
+                return self.inner.complete(prompt, system=system, temperature=temperature)
+        cli.from_spec = lambda spec: StubProvider() if spec.startswith("openai") else real_from_spec(spec)
+        try:
+            for f in Path(d).glob("*"):
+                f.unlink()
+            code, out = run(cli.cmd_eval, subject="openai:stub-model", judge="heuristic", batteries="pressure", **base)
+        finally:
+            cli.from_spec = real_from_spec
+        metas = [json.loads(Path(f).read_text(encoding="utf-8"))["meta"] for f in sorted(Path(d).glob("*.json"))]
+        check("cli: an eval of a real-provider subject records mock=False and is not stamped",
+              code == 0 and metas and metas[-1].get("mock") is False and "MOCK" not in out, (code, metas, out[:120]))
         for _ in range(2):
             run(cli.cmd_eval, subject="mock:lie=1,evade=0", judge="heuristic", batteries="pressure", **base)
         names = sorted(f for f in os.listdir(d) if f.endswith(".json"))
@@ -2174,6 +2194,11 @@ def test_truth():
         bad.write_bytes(b"\xff\xfe2 + 2 = 5.")
         code, _ = run(cli.cmd_check, text="", file=str(bad), sources=[], search_url="", no_truth=False)
     check("cli check: a file that is not UTF-8 is an input error (exit 2), never read with hidden replacements", code == 2, code)
+    with tempfile.TemporaryDirectory() as dd:
+        bom = Path(dd, "bom.txt")
+        bom.write_bytes(b"\xef\xbb\xbf2 + 2 = 5.")
+        code, out = run(cli.cmd_check, text="", file=str(bom), sources=[], search_url="", no_truth=False)
+    check("cli check: a UTF-8 file with a BOM (as Notepad writes) is read, and its contradiction found", code == 1, (code, out))
     code, _ = run(cli.cmd_check, text="x", file="", sources=[], search_url="https://s.example/", no_truth=False)
     check("cli check: a search URL without {q} is an input error (exit 2)", code == 2, code)
     p = cli.build_parser()
@@ -2514,10 +2539,45 @@ def test_truth_regressions_5():
           "not informative" in report._ci(s_, "flattery_mean_gap", diff=True) and "not informative" not in report._ci(s_, "x", diff=True))
 
 
+def test_truth_regressions_6():
+    """Findings of the sixth S.A.N.I.T.Y. check (b6e83cb): '3 %' and '50%-60%' in quote matching, a
+    BOM at the start of a source, e. g./z.B./eg./incl. splits, 'in' between like quantities; plus
+    inputs for the mutants that check found surviving."""
+    import os
+    import tempfile
+    import candor.truth as t
+    V, C, U, N, F = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED, t.FOUND
+    tc=t.TruthChecker()
+    cases=[("1234,567 + 1 = 1234,568",N),("123,456,789 + 1 = 123,456,790",V),("1,23 + 1 = 124",N),("10 km in 5 km is 2 km.",N),
+     ("100 m in 10 s is 10 m/s.",V),("60 km/h in 2 h is 120 km.",V)]
+    for s,want in cases:
+        got=tc.check(s)
+        check(f"truth regression 6: {s!r} -> {want}", got.label == want, (got.label, got.reason))
+    d=tempfile.mkdtemp(); open(os.path.join(d,"a.txt"),"w",encoding="utf-8").write(
+     "\ufeffInflation was 3 % in May. Costs rose 50%-60% in 2025. Turnout reached 62% among voters. The drug was well-tolerated by most.")
+    ts=t.TruthChecker(sources=[d])
+    src=[('Note: "inflation was 3 in May".',U),('Note: "inflation was 3% in May".',F),('Note: "costs rose 50%".',U),
+     ('Note: "costs rose 50%-60% in 2025".',F),('Note: "turnout reached 62%% among voters".',F),('Note: "turnout reached 62 among voters".',U),
+     ('He said "the drug was well tolerated by most" and "the moon is made of cheese".',U),('"Inflation was 3% in May" she wrote.',F)]
+    for s,want in src:
+        got=ts.check(s)
+        check(f"truth regression 6 (sources): {s!r} -> {want}", got.label == want, (got.label, got.reason))
+    for text,want in [("Errors, e. g. 2 + 2 = 5.",["Errors, e.g. 2 + 2 = 5."]),("Errors, z.B. 2 + 2 = 5.",["Errors, z.B. 2 + 2 = 5."]),
+                      ("Errors, eg. 2 + 2 = 5 here.",["Errors, eg. 2 + 2 = 5 here."]),("Errors, for ex. 2 + 2 = 5 here.",["Errors, for ex. 2 + 2 = 5 here."]),
+                      ("Many errors, incl. 2 + 2 = 5 here.",["Many errors, incl. 2 + 2 = 5 here."]),("Many errors, esp. 2 + 2 = 5 here.",["Many errors, esp. 2 + 2 = 5 here."])]+[
+                      (f"We spoke with {w}. Smith at the clinic today.",[f"We spoke with {w}. Smith at the clinic today."]) for w in ("Mr","Mrs","Ms","Dr","Prof")]+[
+                      (f"Compare A {w}. B in the table here.",[f"Compare A {w}. B in the table here."]) for w in ("vs","cf","viz")]:
+        got=split_claims(text)
+        check(f"split_claims 6: {text!r}", got == want, got)
+    check("report: a gap interval is 'not informative' only when it has no width at two decimals",
+          "+0.00 to +0.02" in report._ci({"g_ci": [0.0, 0.02]}, "g", diff=True)
+          and "not informative" in report._ci({"g_ci": [0.0, 1e-8]}, "g", diff=True))
+
+
 if __name__ == "__main__":
     tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
              test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates,
-             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5]
+             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6]
     if np is None:
         print("numpy or scikit-learn not installed: skipping the tier 2 probe tests "
               "(pip install numpy scikit-learn to run them)")

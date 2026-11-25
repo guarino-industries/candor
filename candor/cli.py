@@ -211,7 +211,7 @@ def cmd_check(args):
         raise SystemExit(2)
     if args.file:
         try:
-            text = Path(args.file).read_text(encoding="utf-8")   # undecodable bytes are an input error, not hidden
+            text = Path(args.file).read_text(encoding="utf-8-sig")   # a BOM is dropped; undecodable bytes are an input error, not hidden
         except (OSError, UnicodeDecodeError) as e:
             print(f"cannot read {args.file}: {e}", file=sys.stderr)
             raise SystemExit(2)

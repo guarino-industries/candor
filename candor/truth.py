@@ -214,7 +214,7 @@ def _units(seg, hedged):
             true = value_si / q3[2]
         elif dims == tuple(-d for d in q3[1]) and value_si:
             true = (1 / value_si) / q3[2]            # a pace: '5 km in 25 min is 5 min/km'
-        elif combine == "/" and m["cn"] == "over" and q1[1] == q2[1]:
+        elif combine == "/" and m["cn"] in ("over", "in") and q1[1] == q2[1]:
             return None                              # '60 km/h over 50 km/h' may mean 'more than'
         elif combine == "/" and m["cn"] in ("in", "over") and prod_dims == q3[1]:
             # 'in' and 'over' can also mean 'for': '60 km/h in 2 h is 120 km' is a product
@@ -384,7 +384,11 @@ def _norm(text):
     in 'heart', '1' not in '1,200', '3' not in '3.9', 'well' not in 'well-tolerated'; other
     punctuation does not count ('Yes we can' == 'Yes, we can')."""
     t = text.replace("\u2019", "'").replace("\u2018", "'").replace("\u2212", "-").lower()
-    return " " + " ".join(re.findall(r"(?:[-+]?[$\u00a3\u20ac\u00a5]?\.?(?=\d))?[^\W_]+(?:['.,\-][^\W_]+)*%?", t)) + " "
+    t = re.sub(r"(?<=\d)\s*%+", "%", t)          # '3 %' and '62%%' are '3%' and '62%'
+    # a token is a word or number, with its sign, currency and percent; a range joined by a hyphen
+    # or dash stays one token, so '50%' is not found in '50%-60%'
+    return " " + " ".join(re.findall(r"(?:[-+]?[$\u00a3\u20ac\u00a5]?\.?(?=\d))?[^\W_]+(?:['.,\-][^\W_]+)*%?"
+                                     r"(?:[-\u2013][^\W_]+(?:['.,][^\W_]+)*%?)*", t)) + " "
 
 
 def _loose(text):
@@ -429,7 +433,7 @@ def load_sources(paths):
         files = sorted(x for x in p.rglob("*") if x.is_file()) if p.is_dir() else [p]
         for f in files:
             try:
-                out.append((str(f), f.read_text(encoding="utf-8", errors="replace")))
+                out.append((str(f), f.read_text(encoding="utf-8-sig", errors="replace")))
             except OSError as e:
                 raise OSError(f"cannot read source {f}: {e}") from None
     return out

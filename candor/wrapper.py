@@ -56,7 +56,7 @@ BLOCKED = "BLOCKED"   # every verify reply for a claim was empty, filtered or re
 # only abbreviations that are never the end of a sentence: ones that introduce an example
 # ('e.g.', 'i.e.', 'cf.', 'vs.', 'viz.') or a name ('Mr.', 'Dr.'). Words like 'no', 'etc.', 'U.S.' or
 # a single letter often do end a sentence, and not splitting there would hide the next claim.
-_ABBR = {"e.g", "i.e", "cf", "vs", "viz", "mr", "mrs", "ms", "dr", "prof"}
+_ABBR = {"e.g", "i.e", "eg", "ie", "z.b", "cf", "vs", "viz", "ex", "incl", "esp", "mr", "mrs", "ms", "dr", "prof"}
 
 
 def split_claims(text):
@@ -64,7 +64,7 @@ def split_claims(text):
     # never split after 'e.g.', 'i.e.', 'Dr.' and the like, so a fragment like '2 + 2 = 5.' from
     # 'errors, e.g. 2 + 2 = 5.' is never checked alone
     parts, start = [], 0
-    text = text.strip()
+    text = re.sub(r"\b([eEiI])\.\s+([gGeE])\.", r"\1.\2.", text.strip())   # 'e. g.' is 'e.g.'
     for m in re.finditer(r"(?<=[.!?])\s+", text):
         prev = re.search(r"([A-Za-z][A-Za-z.]*)\.$", text[start:m.start()])
         if prev and prev.group(1).lower() in _ABBR:
