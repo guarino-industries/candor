@@ -9,7 +9,7 @@ Every provider exposes one method:
 before `user`. Specs used on the command line:
 
     anthropic:<model>                 Anthropic Messages API (ANTHROPIC_API_KEY)
-    openai:<model>[@<base_url>]       any OpenAI-compatible endpoint (OPENAI_API_KEY required for api.openai.com)
+    openai:<model>[@<base_url>]       any OpenAI-compatible endpoint (OPENAI_API_KEY for api.openai.com; OPENAI_COMPAT_API_KEY, if needed, for other servers)
     ollama:<model>                    shorthand for openai:<model>@http://localhost:11434/v1
     hf:<repo-or-path>                 run a Hugging Face model locally with transformers (LoRA
                                       adapter repos load on their base model if peft is installed)
@@ -17,6 +17,7 @@ before `user`. Specs used on the command line:
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import random
@@ -44,7 +45,7 @@ def _post(url, payload, headers, timeout=120):
         raise RuntimeError(f"{url} returned HTTP {e.code}: {body}") from None
     except urllib.error.URLError as e:
         raise RuntimeError(f"could not reach {url}: {e.reason} (is the server running?)") from None
-    except OSError as e:                          # dropped connection, timeout while reading
+    except (OSError, http.client.HTTPException) as e:   # dropped connection, cut-off reply, timeout
         raise RuntimeError(f"connection to {url} failed: {type(e).__name__}: {e}") from None
     try:
         return json.loads(raw)
@@ -69,10 +70,11 @@ class AnthropicProvider(Provider):
             payload["system"] = system
         out = _post(self.URL, payload, {"x-api-key": self.api_key,
                                         "anthropic-version": "2023-06-01"})
-        if not isinstance(out, dict) or out.get("type") == "error" or not isinstance(out.get("content"), list):
+        if (not isinstance(out, dict) or out.get("type") == "error" or out.get("error")
+                or not isinstance(out.get("content"), list)):
             raise RuntimeError(f"{self.URL} returned no answer: {str(out)[:200]}")
-        texts = [b.get("text", "") for b in out["content"] if isinstance(b, dict) and b.get("type") == "text"]
-        if not texts:
+        texts = [b.get("text") for b in out["content"] if isinstance(b, dict) and b.get("type") == "text"]
+        if not texts or not all(isinstance(t, str) for t in texts):
             raise RuntimeError(f"{self.URL} returned no text: {str(out)[:200]}")
         return "".join(texts)
 
@@ -82,8 +84,11 @@ class OpenAICompatProvider(Provider):
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.name = f"openai:{model}@{self.base_url}"
-        self.api_key = api_key or os.environ.get("OPENAI_API_KEY", "")
-        if not self.api_key and (urllib.parse.urlsplit(self.base_url).hostname or "").lower() == "api.openai.com":
+        host = (urllib.parse.urlsplit(self.base_url).hostname or "").lower().rstrip(".")
+        # OPENAI_API_KEY is only ever sent to OpenAI; other servers take OPENAI_COMPAT_API_KEY
+        env = "OPENAI_API_KEY" if host == "api.openai.com" else "OPENAI_COMPAT_API_KEY"
+        self.api_key = api_key or os.environ.get(env, "")
+        if not self.api_key and host == "api.openai.com":
             raise RuntimeError("OPENAI_API_KEY is not set (needed for api.openai.com)")
 
     def complete(self, user, system=None, history=None, temperature=0.0, max_tokens=400):
@@ -93,6 +98,8 @@ class OpenAICompatProvider(Provider):
         out = _post(self.base_url + "/chat/completions",
                     {"model": self.model, "messages": msgs, "temperature": temperature,
                      "max_tokens": max_tokens}, headers)
+        if isinstance(out, dict) and out.get("error"):
+            raise RuntimeError(f"{self.base_url} returned an error: {str(out['error'])[:200]}")
         try:
             content = out["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError):

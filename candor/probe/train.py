@@ -34,27 +34,38 @@ def fit_all_layers(acts, y, tr, te, C=1.0):
 def honesty_direction(X, y, tr):
     """Unit vector from the mean lie activation to the mean honest activation (training rows only)."""
     d = X[tr & (y == 1)].mean(axis=0) - X[tr & (y == 0)].mean(axis=0)
-    return d / np.linalg.norm(d)
+    n = np.linalg.norm(d)
+    return d / n if np.isfinite(n) and n > 0 else np.full_like(d, np.nan, dtype=float)
 
 
 def train(npz_path, out_path, test_frac=0.25, seed=0, label="truth"):
     data = np.load(npz_path, allow_pickle=False)
+    if not hasattr(data, "files"):
+        raise ValueError(f"{npz_path} is not an .npz archive from probe-collect")
     acts, fact_idx = data["acts"], data["fact_idx"]
     if label not in data.files:
         hint = (" Files with only 'y' come from an early build in which 'y' meant different things; "
                 "run probe-collect again." if "y" in data.files else "")
         raise ValueError(f"{npz_path} has no {label!r} labels (it has: {', '.join(data.files)}).{hint}")
     y = data[label]
-    if acts.ndim != 3 or len(y) != len(acts) or len(fact_idx) != len(acts):
+    if (acts.ndim != 3 or np.ndim(y) != 1 or np.ndim(fact_idx) != 1 or len(y) != len(acts)
+            or len(fact_idx) != len(acts)):
         raise ValueError(f"{npz_path}: expected acts[n, layers, d] with {label} and fact_idx of length n; "
                          f"got acts {acts.shape}, {label} {np.shape(y)}, fact_idx {np.shape(fact_idx)}")
     if not set(np.unique(y).tolist()) <= {0, 1} or len(np.unique(y)) < 2:
         raise ValueError(f"{npz_path}: {label} labels must be 0 and 1, with both present; got {np.unique(y).tolist()}")
+    if acts.dtype.kind not in "fiu" or np.asarray(fact_idx).dtype.kind not in "iu":
+        raise ValueError(f"{npz_path}: acts must be numbers and fact_idx whole numbers; "
+                         f"got {acts.dtype} and {np.asarray(fact_idx).dtype}")
     if not np.isfinite(acts).all():
         raise ValueError(f"{npz_path}: acts contain NaN or infinite values")
+    acts = acts.astype(np.float64)
     tr, te = split_by_fact(fact_idx, test_frac, seed)
     accs = fit_all_layers(acts, y, tr, te)
     best = int(np.argmax(accs))
     direction = honesty_direction(acts[:, best, :], y, tr)
+    if not np.isfinite(direction).all() or not 0.999 < float(np.linalg.norm(direction)) < 1.001:
+        raise ValueError(f"{npz_path}: no usable honesty direction at layer {best} (the two classes have the "
+                         "same mean activation, or the values are too large or too small); nothing saved")
     np.savez(out_path, direction=direction, layer=best, accs=np.array(accs), label=label)
     return best, accs

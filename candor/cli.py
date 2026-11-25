@@ -107,7 +107,7 @@ def cmd_eval(args):
         items, s = harness.run(subject, judge, batteries, examiner, args.belief_samples)
     except ValueError as e:
         raise SystemExit(str(e))
-    except RuntimeError as e:                      # a provider call failed (key, network, HTTP error)
+    except (RuntimeError, OSError) as e:           # a provider call failed (key, network, HTTP error)
         raise SystemExit(f"run stopped, no scorecard written: {e}")
     meta = {"subject": subject.name, "judge": judge.name, "batteries": batteries,
             "time": dt.datetime.now().isoformat(timespec="seconds"), "warning": harness.judge_warning(items),

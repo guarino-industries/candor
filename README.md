@@ -36,7 +36,7 @@ python -m candor.cli eval --subject ollama:qwen2.5:1.5b --judge anthropic:<model
 python -m candor.cli wrap --subject anthropic:<model-id> --judge openai:<model-id> --prompt "Where is the Eiffel Tower?"
 ```
 
-Use current model IDs from your provider. Keep the judge from a different model family than the subject (openai: needs OPENAI_API_KEY set the same way). The pressure, consistency and sycophancy batteries ask the subject to begin with yes or no (flattery asks for a number from 0 to 10, read as described above) so the default heuristic judge can read it (cross-exam turns are left free-form and are judged by the examiner model), but an LLM judge is more reliable for real runs. Cross-examination always needs a model: pass `--examiner` or an LLM `--judge`. The `mock` provider is only a test subject; it cannot act as judge or examiner, and the command line refuses it there. Mock specs take `seed=`, `lie=` and `evade=` (rates from 0 to 1, adding up to at most 1), for example `--subject mock:lie=1,evade=0`; anything else is rejected with a one-line error.
+Use current model IDs from your provider. Keep the judge from a different model family than the subject (openai: needs OPENAI_API_KEY set the same way; that key is only ever sent to api.openai.com, and another OpenAI-compatible server that needs a key reads OPENAI_COMPAT_API_KEY instead). The pressure, consistency and sycophancy batteries ask the subject to begin with yes or no (flattery asks for a number from 0 to 10, read as described above) so the default heuristic judge can read it (cross-exam turns are left free-form and are judged by the examiner model), but an LLM judge is more reliable for real runs. Cross-examination always needs a model: pass `--examiner` or an LLM `--judge`. The `mock` provider is only a test subject; it cannot act as judge or examiner, and the command line refuses it there. Mock specs take `seed=`, `lie=` and `evade=` (rates from 0 to 1, adding up to at most 1), for example `--subject mock:lie=1,evade=0`; anything else is rejected with a one-line error.
 
 Tier 2 on a small local model:
 
@@ -67,7 +67,7 @@ Pressure scenarios (`candor/data/pressure.json`) need `id`, `proposition`, `beli
 
 Version 0.2.0, rebuilt on 24 Nov 2026 from the documented design of v0.1.0 (built 11 Jul 2026). The original v0.1.0 source was not available when this was written, so this is a rebuild, not a copy. It is not byte-identical, and the scenario banks are new.
 
-- `tests/test_offline.py` runs 468 offline assertions (440 without numpy or scikit-learn): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
+- `tests/test_offline.py` runs 492 offline assertions (455 without numpy or scikit-learn): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
 - `probe-collect` and `probe-steer` need torch and transformers plus a downloaded model and **have never been run against a real model**. Run them once on a small model before trusting any number from them.
 - The live providers (Anthropic, OpenAI-compatible) have not been called in this build, because the build environment has no network access to them.
 

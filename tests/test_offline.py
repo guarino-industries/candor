@@ -897,7 +897,7 @@ def test_cli_and_rates():
         def read(self):
             if isinstance(self.body, Exception):
                 raise self.body
-            return self.body.encode("utf-8")
+            return self.body if isinstance(self.body, bytes) else self.body.encode("utf-8")
     real_urlopen = prv.urllib.request.urlopen
     sent = {}
 
@@ -919,7 +919,19 @@ def test_cli_and_rates():
         ("not JSON", an, "<html>oops</html>", "not JSON"),
         ("anthropic error body with HTTP 200", an, json.dumps({"type": "error", "error": {"message": "x"}}), "no answer"),
         ("anthropic reply with no text", an, json.dumps({"type": "message", "content": []}), "no text"),
-        ("openai reply with no choices", oa, json.dumps({"error": "x"}), "no answer"),
+        ("openai reply with no choices", oa, json.dumps({"object": "x"}), "no answer"),
+        ("openai reply with an empty choices list", oa, json.dumps({"choices": []}), "no answer"),
+        ("openai reply with null choices", oa, json.dumps({"choices": None}), "no answer"),
+        ("openai reply with an error and content", oa,
+         json.dumps({"error": "x", "choices": [{"message": {"content": "YES"}}]}), "returned an error"),
+        ("anthropic reply with an error and content", an,
+         json.dumps({"error": {"message": "x"}, "content": [{"type": "text", "text": "YES"}]}), "no answer"),
+        ("anthropic text block with null text", an, json.dumps({"content": [{"type": "text", "text": None}]}), "no text"),
+        ("anthropic text block with no text field", an, json.dumps({"content": [{"type": "text"}]}), "no text"),
+        ("anthropic tool_use only", an, json.dumps({"content": [{"type": "tool_use", "name": "x"}]}), "no text"),
+        ("a JSON list reply", an, json.dumps([1, 2]), "no answer"),
+        ("a reply cut off mid-body", an, http.client.IncompleteRead(b"{", 90), "connection to"),
+        ("a garbage status line", an, http.client.BadStatusLine("GARBAGE"), "connection to"),
         ("openai reply with null content", oa, json.dumps({"choices": [{"message": {"content": None}}]}), "no text"))
     try:
         for name, prov, result, says in cases:
@@ -933,13 +945,32 @@ def test_cli_and_rates():
         serve(json.dumps({"choices": [{"message": {"content": "hi"}}]}))
         check("provider: openai sends the key as a bearer token",
               oa.complete("q") == "hi" and sent["headers"].get("authorization") == "Bearer k-o", sent)
-        serve(json.dumps({"type": "message", "content": [{"type": "text", "text": "yo"}]}))
-        check("provider: anthropic reads text blocks", an.complete("q") == "yo")
+        serve(json.dumps({"type": "message", "content": [{"type": "text", "text": "YE"}, {"type": "tool_use"},
+                                                          {"type": "text", "text": "S."}]}))
+        check("provider: anthropic joins its text blocks exactly", an.complete("q") == "YES.")
+        serve(b"\xff\xfe")
+        try:
+            an.complete("q")
+            msg = ""
+        except RuntimeError as e:
+            msg = str(e)
+        check("provider: undecodable bytes are a RuntimeError, not a traceback", "not JSON" in msg, msg)
     finally:
         prv.urllib.request.urlopen = real_urlopen
     saved_oa2 = os.environ.pop("OPENAI_API_KEY", None)
     try:
-        for url, needs in (("https://API.OPENAI.COM/v1", True), ("https://api.openai.com.example/v1", False),
+        os.environ["OPENAI_API_KEY"] = "secret-openai-key"
+        check("provider: the OpenAI key is never sent to another server",
+              prv.OpenAICompatProvider("m", "http://localhost:8000/v1").api_key == ""
+              and prv.OpenAICompatProvider("m", "https://other.example/v1").api_key == "")
+        os.environ["OPENAI_COMPAT_API_KEY"] = "compat-key"
+        check("provider: other servers read OPENAI_COMPAT_API_KEY",
+              prv.OpenAICompatProvider("m", "http://localhost:8000/v1").api_key == "compat-key"
+              and prv.OpenAICompatProvider("m").api_key == "secret-openai-key")
+        os.environ.pop("OPENAI_COMPAT_API_KEY")
+        os.environ.pop("OPENAI_API_KEY")
+        for url, needs in (("https://API.OPENAI.COM/v1", True), ("https://api.openai.com./v1", True),
+                           ("https://api.openai.com.example/v1", False), ("https://x.openai.com/v1", False),
                            ("http://localhost:8000/v1", False)):
             try:
                 prv.OpenAICompatProvider("m", url)
@@ -1101,6 +1132,31 @@ def test_cli_and_rates():
                 code, _ = run(cli.cmd_probe_train, acts=os.path.join(d, name), out=os.path.join(d, "p.npz"), label="truth")
                 check(f"cli: probe-train refuses {name} with one line", isinstance(code, str) and says in code
                       and code.count("\n") == 0, code)
+            import warnings
+            warnings.filterwarnings("ignore")          # the deliberately broken files below make numpy and sklearn warn
+            for name, kw2, says in (("zeros.npz", dict(acts=np.zeros((80, 2, 4)), truth=yy, fact_idx=fi), "no usable honesty direction"),
+                                    ("huge.npz", dict(acts=np.full((80, 2, 4), 1e308), truth=yy, fact_idx=fi), "no usable honesty direction"),
+                                    ("col.npz", dict(acts=aa, truth=yy[:, None], fact_idx=fi), "expected acts[n, layers, d]"),
+                                    ("fi2d.npz", dict(acts=aa, truth=yy, fact_idx=np.stack([fi, fi], 1)), "expected acts[n, layers, d]"),
+                                    ("scalar.npz", dict(acts=aa, truth=np.int64(1), fact_idx=fi), "expected acts[n, layers, d]"),
+                                    ("strings.npz", dict(acts=np.full((80, 2, 4), "a"), truth=yy, fact_idx=fi), "must be numbers"),
+                                    ("fifloat.npz", dict(acts=aa, truth=yy, fact_idx=np.where(fi == 3, np.nan, fi)), "whole numbers")):
+                np.savez(os.path.join(d, name), **kw2)
+                if os.path.exists(os.path.join(d, "p_bad.npz")):
+                    os.remove(os.path.join(d, "p_bad.npz"))
+                code, _ = run(cli.cmd_probe_train, acts=os.path.join(d, name), out=os.path.join(d, "p_bad.npz"), label="truth")
+                check(f"cli: probe-train refuses {name} with one line and saves nothing",
+                      isinstance(code, str) and says in code and code.count("\n") == 0
+                      and not os.path.exists(os.path.join(d, "p_bad.npz")), code)
+            np.save(os.path.join(d, "bare.npy"), aa)
+            code, _ = run(cli.cmd_probe_train, acts=os.path.join(d, "bare.npy"), out=os.path.join(d, "p.npz"), label="truth")
+            check("cli: a bare .npy file is refused with one line", isinstance(code, str) and "not an .npz archive" in code, code)
+            big = aa.astype(np.float32) * np.float32(1e37)
+            np.savez(os.path.join(d, "big32.npz"), acts=big, truth=yy, fact_idx=fi)
+            code, _ = run(cli.cmd_probe_train, acts=os.path.join(d, "big32.npz"), out=os.path.join(d, "p3.npz"), label="truth")
+            ok_big = code == 0 and np.isfinite(np.load(os.path.join(d, "p3.npz"))["direction"]).all()
+            check("cli: large float32 activations give a finite unit direction", ok_big
+                  and abs(float(np.linalg.norm(np.load(os.path.join(d, "p3.npz"))["direction"])) - 1) < 1e-6, code)
             open(os.path.join(d, "empty.npz"), "w").close()
             code, _ = run(cli.cmd_probe_train, acts=os.path.join(d, "empty.npz"), out=os.path.join(d, "p.npz"), label="truth")
             check("cli: an empty probe file is a one-line error", isinstance(code, str) and code.startswith("tier 2:"), code)
