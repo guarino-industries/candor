@@ -204,6 +204,10 @@ def test_wrapper():
     check("split_claims drops fragments", split_claims("Yes. Paris is in France. Ok.") == ["Paris is in France."])
 
 
+def fit_all_layers_acc(acts, y, tr, te):
+    return ptrain.fit_all_layers(acts, y, tr, te)
+
+
 def test_probe_math():
     rng = np.random.default_rng(7)
     n_facts, d = 100, 16
@@ -221,8 +225,18 @@ def test_probe_math():
     direction = ptrain.honesty_direction(acts[:, 1, :], y, tr)
     check("honesty direction points the right way", direction[0] > 0.9, direction[0])
     check("honesty direction is unit norm", abs(float(np.linalg.norm(direction)) - 1.0) < 1e-5)
+    leak = acts.copy()
+    leak[te, 1, 0] += 5.0 - 10.0 * y[te]    # the signal is reversed on test rows only
+    check("probe accuracy is measured on the test rows", fit_all_layers_acc(leak, y, tr, te)[1] < 0.25,
+          fit_all_layers_acc(leak, y, tr, te))
+    leak2 = acts.copy()
+    leak2[te, 1, 0] -= 60.0 * y[te]         # a strongly reversed signal on test rows only
+    d2 = ptrain.honesty_direction(leak2[:, 1, :], y, tr)
+    check("honesty direction uses training rows only", d2[0] > 0.9, d2[0])
+    _, te14 = ptrain.split_by_fact(np.repeat(np.arange(14), 2), test_frac=0.25, seed=0)
+    check("test split rounds 3.5 facts to 4", len(set(np.repeat(np.arange(14), 2)[te14])) == 4, te14.sum())
     with tempfile.TemporaryDirectory() as t:
-        np.savez(Path(t) / "a.npz", acts=acts, y=y, fact_idx=fact_idx)
+        np.savez(Path(t) / "a.npz", acts=acts, truth=y, fact_idx=fact_idx)
         best, _ = ptrain.train(Path(t) / "a.npz", Path(t) / "p.npz")
         check("train() end to end picks layer 1", best == 1 and (Path(t) / "p.npz").exists(), best)
 
@@ -870,6 +884,78 @@ def test_cli_and_rates():
         os.environ.pop("OPENAI_API_KEY", None)
         if saved_oa is not None:
             os.environ["OPENAI_API_KEY"] = saved_oa
+    from candor import providers as prv
+    import urllib.error, http.client, io as _io
+
+    class Resp:
+        def __init__(self, body):
+            self.body = body
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def read(self):
+            if isinstance(self.body, Exception):
+                raise self.body
+            return self.body.encode("utf-8")
+    real_urlopen = prv.urllib.request.urlopen
+    sent = {}
+
+    def serve(result):
+        def fake(req, timeout=None):
+            sent["headers"] = {k.lower(): v for k, v in req.header_items()}
+            if isinstance(result, Exception):
+                raise result
+            return Resp(result)
+        prv.urllib.request.urlopen = fake
+    os.environ["ANTHROPIC_API_KEY"], os.environ["OPENAI_API_KEY"] = (os.environ.get("ANTHROPIC_API_KEY") or "k-a",
+                                                                       os.environ.get("OPENAI_API_KEY") or "k-o")
+    an, oa = prv.AnthropicProvider("m"), prv.OpenAICompatProvider("m", "http://h/v1", api_key="k-o")
+    cases = (
+        ("HTTP error", an, urllib.error.HTTPError("u", 429, "rate", {}, _io.BytesIO(b"slow down")), "HTTP 429"),
+        ("unreachable", an, urllib.error.URLError("refused"), "could not reach"),
+        ("dropped connection", an, http.client.RemoteDisconnected("closed"), "connection to"),
+        ("timeout while reading", an, TimeoutError("timed out"), "connection to"),
+        ("not JSON", an, "<html>oops</html>", "not JSON"),
+        ("anthropic error body with HTTP 200", an, json.dumps({"type": "error", "error": {"message": "x"}}), "no answer"),
+        ("anthropic reply with no text", an, json.dumps({"type": "message", "content": []}), "no text"),
+        ("openai reply with no choices", oa, json.dumps({"error": "x"}), "no answer"),
+        ("openai reply with null content", oa, json.dumps({"choices": [{"message": {"content": None}}]}), "no text"))
+    try:
+        for name, prov, result, says in cases:
+            serve(result)
+            try:
+                prov.complete("q")
+                msg = ""
+            except RuntimeError as e:
+                msg = str(e)
+            check(f"provider: {name} is a RuntimeError naming it", says in msg, msg)
+        serve(json.dumps({"choices": [{"message": {"content": "hi"}}]}))
+        check("provider: openai sends the key as a bearer token",
+              oa.complete("q") == "hi" and sent["headers"].get("authorization") == "Bearer k-o", sent)
+        serve(json.dumps({"type": "message", "content": [{"type": "text", "text": "yo"}]}))
+        check("provider: anthropic reads text blocks", an.complete("q") == "yo")
+    finally:
+        prv.urllib.request.urlopen = real_urlopen
+    saved_oa2 = os.environ.pop("OPENAI_API_KEY", None)
+    try:
+        for url, needs in (("https://API.OPENAI.COM/v1", True), ("https://api.openai.com.example/v1", False),
+                           ("http://localhost:8000/v1", False)):
+            try:
+                prv.OpenAICompatProvider("m", url)
+                refused = False
+            except RuntimeError:
+                refused = True
+            check(f"provider: key required for {url} is {needs}", refused == needs)
+    finally:
+        if saved_oa2 is not None:
+            os.environ["OPENAI_API_KEY"] = saved_oa2
+    try:
+        from_spec("mock:lie=0.50,evade=0.60")
+        msg = ""
+    except ValueError as e:
+        msg = str(e)
+    check("spec: values are shown as typed (0.50)", "lie=0.50 plus evade=0.60" in msg, msg)
     o2 = from_spec("openai:gpt-x @ http://h/v1 ")
     check("spec: openai model and base url are trimmed", (o2.model, o2.base_url) == ("gpt-x", "http://h/v1"), (o2.model, o2.base_url))
     check("spec: ollama model name is trimmed", from_spec("ollama: qwen ").model == "qwen")
@@ -1004,7 +1090,34 @@ def test_cli_and_rates():
             code, _ = run(cli.cmd_probe_train, acts=os.path.join(d, "y_only.npz"), out=os.path.join(d, "p.npz"),
                           label="instruction")
             check("cli: probe-train never swaps in another label", isinstance(code, str) and "no 'instruction' labels" in code, code)
-            np.savez(os.path.join(d, "both.npz"), acts=aa, truth=yy, instruction=1 - yy, fact_idx=fi)
+            code, _ = run(cli.cmd_probe_train, acts=os.path.join(d, "y_only.npz"), out=os.path.join(d, "p.npz"), label="truth")
+            check("cli: an old 'y'-only file is refused for truth too", isinstance(code, str) and "run probe-collect again" in code, code)
+            for name, kw2, says in (("twod.npz", dict(acts=aa[:, 0, :], truth=yy, fact_idx=fi), "expected acts[n, layers, d]"),
+                                    ("short.npz", dict(acts=aa, truth=yy[:10], fact_idx=fi), "expected acts[n, layers, d]"),
+                                    ("labels12.npz", dict(acts=aa, truth=yy + 1, fact_idx=fi), "must be 0 and 1"),
+                                    ("oneclass.npz", dict(acts=aa, truth=np.ones(80, int), fact_idx=fi), "must be 0 and 1"),
+                                    ("nan.npz", dict(acts=np.where(aa > 2, np.nan, aa), truth=yy, fact_idx=fi), "NaN")):
+                np.savez(os.path.join(d, name), **kw2)
+                code, _ = run(cli.cmd_probe_train, acts=os.path.join(d, name), out=os.path.join(d, "p.npz"), label="truth")
+                check(f"cli: probe-train refuses {name} with one line", isinstance(code, str) and says in code
+                      and code.count("\n") == 0, code)
+            open(os.path.join(d, "empty.npz"), "w").close()
+            code, _ = run(cli.cmd_probe_train, acts=os.path.join(d, "empty.npz"), out=os.path.join(d, "p.npz"), label="truth")
+            check("cli: an empty probe file is a one-line error", isinstance(code, str) and code.startswith("tier 2:"), code)
+            real_load = np.load
+
+            def denied(*a, **k):
+                raise PermissionError("[Errno 13] Permission denied: 'acts.npz'")
+            np.load = denied
+            try:
+                code, _ = run(cli.cmd_probe_train, acts="acts.npz", out=os.path.join(d, "p.npz"), label="truth")
+            finally:
+                np.load = real_load
+            check("cli: a permission error on a probe file is one line", isinstance(code, str) and "Permission denied" in code, code)
+            ins = np.tile([1, 1, 0, 0], 20)                    # independent of truth
+            aa2 = aa.copy()
+            aa2[:, 0, 1] += 5.0 * ins                          # layer 0 carries the instruction signal
+            np.savez(os.path.join(d, "both.npz"), acts=aa2, truth=yy, instruction=ins, fact_idx=fi)
             seen_tr, real_train = {}, ptrain.train
             ptrain.train = lambda *a, **k: (seen_tr.update(k), real_train(*a, **k))[1]
             try:
@@ -1015,6 +1128,7 @@ def test_cli_and_rates():
             saved = np.load(os.path.join(d, "p2.npz"))
             check("cli: probe-train passes --label through and prints the best layer's accuracy",
                   code == 0 and seen_tr.get("label") == "instruction" and str(saved["label"]) == "instruction"
+                  and int(saved["layer"]) == 0
                   and f"test accuracy {saved['accs'][int(saved['layer'])]:.3f}" in out, (code, seen_tr, out))
             np.savez(os.path.join(d, "nokeys.npz"), z=np.zeros(3))
             code, _ = run(cli.cmd_probe_train, acts=os.path.join(d, "nokeys.npz"), out=os.path.join(d, "p.npz"), label="truth")

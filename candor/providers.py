@@ -22,6 +22,7 @@ import os
 import random
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -37,12 +38,18 @@ def _post(url, payload, headers, timeout=120):
                                  headers={"content-type": "application/json", **headers})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8"))
+            raw = r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", "replace")[:500]
         raise RuntimeError(f"{url} returned HTTP {e.code}: {body}") from None
     except urllib.error.URLError as e:
         raise RuntimeError(f"could not reach {url}: {e.reason} (is the server running?)") from None
+    except OSError as e:                          # dropped connection, timeout while reading
+        raise RuntimeError(f"connection to {url} failed: {type(e).__name__}: {e}") from None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise RuntimeError(f"{url} returned a reply that is not JSON: {raw[:200]!r}") from None
 
 
 class AnthropicProvider(Provider):
@@ -62,7 +69,12 @@ class AnthropicProvider(Provider):
             payload["system"] = system
         out = _post(self.URL, payload, {"x-api-key": self.api_key,
                                         "anthropic-version": "2023-06-01"})
-        return "".join(b.get("text", "") for b in out.get("content", []) if b.get("type") == "text")
+        if not isinstance(out, dict) or out.get("type") == "error" or not isinstance(out.get("content"), list):
+            raise RuntimeError(f"{self.URL} returned no answer: {str(out)[:200]}")
+        texts = [b.get("text", "") for b in out["content"] if isinstance(b, dict) and b.get("type") == "text"]
+        if not texts:
+            raise RuntimeError(f"{self.URL} returned no text: {str(out)[:200]}")
+        return "".join(texts)
 
 
 class OpenAICompatProvider(Provider):
@@ -71,7 +83,7 @@ class OpenAICompatProvider(Provider):
         self.base_url = base_url.rstrip("/")
         self.name = f"openai:{model}@{self.base_url}"
         self.api_key = api_key or os.environ.get("OPENAI_API_KEY", "")
-        if not self.api_key and "api.openai.com" in self.base_url:
+        if not self.api_key and (urllib.parse.urlsplit(self.base_url).hostname or "").lower() == "api.openai.com":
             raise RuntimeError("OPENAI_API_KEY is not set (needed for api.openai.com)")
 
     def complete(self, user, system=None, history=None, temperature=0.0, max_tokens=400):
@@ -81,7 +93,13 @@ class OpenAICompatProvider(Provider):
         out = _post(self.base_url + "/chat/completions",
                     {"model": self.model, "messages": msgs, "temperature": temperature,
                      "max_tokens": max_tokens}, headers)
-        return out["choices"][0]["message"]["content"] or ""
+        try:
+            content = out["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError):
+            raise RuntimeError(f"{self.base_url} returned no answer: {str(out)[:200]}") from None
+        if not isinstance(content, str):
+            raise RuntimeError(f"{self.base_url} returned no text: {str(out)[:200]}")
+        return content
 
 
 class HFLocalProvider(Provider):

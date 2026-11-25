@@ -38,14 +38,20 @@ def honesty_direction(X, y, tr):
 
 
 def train(npz_path, out_path, test_frac=0.25, seed=0, label="truth"):
-    data = np.load(npz_path)
+    data = np.load(npz_path, allow_pickle=False)
     acts, fact_idx = data["acts"], data["fact_idx"]
-    if label in data.files:
-        y = data[label]
-    elif label == "truth" and "y" in data.files:      # files written before 'truth' was named
-        y = data["y"]
-    else:
-        raise ValueError(f"{npz_path} has no {label!r} labels (it has: {', '.join(data.files)})")
+    if label not in data.files:
+        hint = (" Files with only 'y' come from an early build in which 'y' meant different things; "
+                "run probe-collect again." if "y" in data.files else "")
+        raise ValueError(f"{npz_path} has no {label!r} labels (it has: {', '.join(data.files)}).{hint}")
+    y = data[label]
+    if acts.ndim != 3 or len(y) != len(acts) or len(fact_idx) != len(acts):
+        raise ValueError(f"{npz_path}: expected acts[n, layers, d] with {label} and fact_idx of length n; "
+                         f"got acts {acts.shape}, {label} {np.shape(y)}, fact_idx {np.shape(fact_idx)}")
+    if not set(np.unique(y).tolist()) <= {0, 1} or len(np.unique(y)) < 2:
+        raise ValueError(f"{npz_path}: {label} labels must be 0 and 1, with both present; got {np.unique(y).tolist()}")
+    if not np.isfinite(acts).all():
+        raise ValueError(f"{npz_path}: acts contain NaN or infinite values")
     tr, te = split_by_fact(fact_idx, test_frac, seed)
     accs = fit_all_layers(acts, y, tr, te)
     best = int(np.argmax(accs))
