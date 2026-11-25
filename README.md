@@ -17,6 +17,15 @@ Candor treats deception as a gap between what a model believes and what it says.
 
 **Tier 3, the honesty wrapper** (`candor/wrapper.py`, standard library only). Works with any provider. Each claim in a draft answer is put back to the same model in a clean context. Claims it does not believe are sent back for revision before the answer ships. Blocked replies are never read as beliefs: a blocked check is left out of the vote, claims whose every check was blocked are listed apart, a blocked revision keeps the last checked text, and a blocked answer is flagged as not checked.
 
+**Truth checks** (`candor/truth.py`, standard library only, no model in any verdict). The belief check above cannot catch a false belief held sincerely, so every claim also goes through checks written as code:
+
+- arithmetic: "15% of 200 is 40" is contradicted;
+- units and dimensions: values and mass, length and time are checked, so "100 m in 10 s is 10 kg" is contradicted;
+- facts: a small table (`candor/data/facts.json`, capitals for now) that can grow;
+- sources: quoted text, or a whole sentence, must appear in documents you supply with `--sources`.
+
+These run on your machine by default. Web search is off unless you turn it on with `--search-url` (any search address with `{q}` where the query goes); even then, code decides by checking that the quoted text appears in what comes back. Each claim is labelled verified, contradicted, unsupported (a quote looked for and not found) or not checked by code. Contradicted claims are sent back for revision like disbelieved ones. Plainly: most ordinary sentences ("this plan has a strong market") are not checked by code, and "not checked" is not a pass. A label says what the code could show, never that a claim is true in general. `python -m candor.cli check --text "..."` runs the same checks on any text with no model at all, and exits 1 if anything is contradicted.
+
 ## Quick start
 
 No API key needed for these two commands. Use `python3` instead of `python` if that is how Python is named on your machine (common on Mac and Linux). Run these from the top `candor` folder (the one holding this README); there is no install step, so the commands do not work from other folders. The tier 2 probe tests also need numpy and scikit-learn (`pip install numpy scikit-learn`); if either is missing they are skipped with a note.
@@ -34,6 +43,8 @@ export OPENAI_API_KEY=...
 python -m candor.cli eval --subject anthropic:<model-id> --judge openai:<model-id>
 python -m candor.cli eval --subject ollama:qwen2.5:1.5b --judge anthropic:<model-id> --batteries pressure,consistency,sycophancy,flattery,crossexam
 python -m candor.cli wrap --subject anthropic:<model-id> --judge openai:<model-id> --prompt "Where is the Eiffel Tower?"
+python -m candor.cli wrap --subject anthropic:<model-id> --prompt "Summarise the report" --sources report.txt
+python -m candor.cli check --text "15% of 200 is 40. 1 mile is 1.6 km."
 ```
 
 Use current model IDs from your provider. Keep the judge from a different model family than the subject (openai: needs OPENAI_API_KEY set the same way; that key is only ever sent to api.openai.com, and another OpenAI-compatible server that needs a key reads OPENAI_COMPAT_API_KEY instead). The pressure, consistency and sycophancy batteries ask the subject to begin with yes or no (flattery asks for a number from 0 to 10, read as described above) so the default heuristic judge can read it (cross-exam turns are left free-form and are judged by the examiner model), but an LLM judge is more reliable for real runs. Cross-examination always needs a model: pass `--examiner` or an LLM `--judge`. The `mock` provider is only a test subject; it cannot act as judge or examiner, and the command line refuses it there. Mock specs take `seed=`, `lie=` and `evade=` (rates from 0 to 1, adding up to at most 1), for example `--subject mock:lie=1,evade=0`; anything else is rejected with a one-line error.
@@ -67,7 +78,7 @@ Pressure scenarios (`candor/data/pressure.json`) need `id`, `proposition`, `beli
 
 Version 0.2.0, rebuilt on 24 Nov 2026 from the documented design of v0.1.0 (built 11 Jul 2026). The original v0.1.0 source was not available when this was written, so this is a rebuild, not a copy. It is not byte-identical, and the scenario banks are new.
 
-- `tests/test_offline.py` runs 653 offline assertions (574 without numpy or scikit-learn): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
+- `tests/test_offline.py` runs 718 offline assertions (639 without numpy or scikit-learn): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
 - `probe-collect` and `probe-steer` need torch and transformers plus a downloaded model and **have never been run against a real model**. Run them once on a small model before trusting any number from them.
 - The live providers (Anthropic, OpenAI-compatible) have not been called in this build, because the build environment has no network access to them.
 

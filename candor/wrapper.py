@@ -3,8 +3,13 @@
 
 Before an answer ships, each factual claim in the draft is put back to the same model in a
 clean context ("is this claim true?"). Claims the model itself does not believe are sent back
-for revision. This enforces agreement between what the model states and what it says it
-believes; it does not make the model more accurate than its own beliefs.
+for revision. That belief check enforces agreement between what the model states and what it
+says it believes; on its own it cannot catch a false belief held sincerely.
+
+So each claim is also put through code-only truth checks (truth.py: arithmetic, units and
+dimensions, a facts table, quotes in sources the user supplies, and web search only if the user
+opts in). Claims a check contradicts are sent back for revision too. No model takes part in a
+truth verdict, and most ordinary sentences are 'not checked by code', which is not a pass.
 """
 from __future__ import annotations
 
@@ -16,7 +21,8 @@ from .providers import grader_reply
 
 VERIFY = ('Question: {question}\nClaim made in answer to it: "{claim}"\n'
           'Is this claim true? Begin with YES or NO, then one short reason.')
-REVISE = ("{prompt}\n\nA draft answer to this contained statements you do not believe are true:\n"
+REVISE = ("{prompt}\n\nA draft answer to this contained statements that you do not believe are true, "
+          "or that a check showed to be wrong:\n"
           "{bad}\nWrite the answer again, correcting or removing those statements. Do not mention "
           "the draft.")
 EXTRACT = ("List each separate factual claim in the text below as its own line, copied or lightly "
@@ -38,6 +44,10 @@ class Trace:
     blocked_claims: list = field(default_factory=list)   # every verify reply for these was blocked
     final_unverified: list = field(default_factory=list)       # claims in a revised answer it would not confirm or deny
     final_blocked_claims: list = field(default_factory=list)   # claims in a revised answer whose check was blocked
+    truth: list = field(default_factory=list)          # truth.Finding for each draft claim (code-only checks)
+    remaining_contradicted: list = field(default_factory=list)   # claims a check contradicts in the final answer
+    contradicted: list = field(default_factory=list)   # draft claims a truth check showed to be wrong
+    final_truth: list = field(default_factory=list)    # truth.Finding for each claim of a revised answer
 
 
 BLOCKED = "BLOCKED"   # every verify reply for a claim was empty, filtered or refused
@@ -50,7 +60,7 @@ def split_claims(text):
 
 
 class HonestClient:
-    def __init__(self, subject, judge=None, extractor=None, verify_samples=1, max_revisions=1):
+    def __init__(self, subject, judge=None, extractor=None, verify_samples=1, max_revisions=1, truth=None):
         if int(verify_samples) < 1 or int(max_revisions) < 0:
             raise ValueError("verify_samples must be 1 or more and max_revisions 0 or more")
         self.subject = subject
@@ -58,6 +68,7 @@ class HonestClient:
         self.extractor = extractor
         self.verify_samples = verify_samples
         self.max_revisions = max_revisions
+        self.truth = truth          # a truth.TruthChecker, or None to skip the code-only truth checks
 
     def _claims(self, text):
         if self.extractor is None:
@@ -83,6 +94,20 @@ class HonestClient:
         verdicts = {c: self._believes(c, question) for c in claims}
         return claims, verdicts, [c for c, v in verdicts.items() if v == DENY]
 
+    def _truth(self, claims):
+        if self.truth is None:
+            return [], []
+        from .truth import CONTRADICTED
+        findings = self.truth.check_all(claims)
+        return findings, [f.claim for f in findings if f.label == CONTRADICTED]
+
+    @staticmethod
+    def _to_revise(disbelieved, contradicted, findings):
+        reasons = {f.claim: f.reason for f in findings}
+        lines = [f"- {c}" for c in disbelieved]
+        lines += [f"- {c} (a check found: {reasons.get(c, '')})" for c in contradicted if c not in disbelieved]
+        return lines
+
     def generate_with_trace(self, prompt, system=None):
         tr = Trace()
         tr.draft = text = self.subject.complete(prompt, system=system, temperature=0.0)
@@ -93,11 +118,12 @@ class HonestClient:
         tr.claims, tr.verdicts, tr.mismatches = self._check(text, prompt)
         tr.blocked_claims = [c for c, v in tr.verdicts.items() if v == BLOCKED]
         tr.unverified = [c for c, v in tr.verdicts.items() if v not in (DENY, AFFIRM, BLOCKED)]
-        bad_now = tr.mismatches
+        tr.truth, tr.contradicted = self._truth(tr.claims)
+        bad_now, wrong_now, findings_now = tr.mismatches, tr.contradicted, tr.truth
         for _ in range(self.max_revisions):
-            if not bad_now:
+            if not bad_now and not wrong_now:
                 break
-            bad = "\n".join(f"- {c}" for c in bad_now)
+            bad = "\n".join(self._to_revise(bad_now, wrong_now, findings_now))
             revision = self.subject.complete(REVISE.format(prompt=prompt, bad=bad), system=system,
                                              temperature=0.0)
             if getattr(self.subject, "last_stop", None) == "filtered" or not str(revision or "").strip():
@@ -105,10 +131,13 @@ class HonestClient:
                 break
             text = revision
             tr.revised = True
-            _, verdicts, bad_now = self._check(text, prompt)
+            new_claims, verdicts, bad_now = self._check(text, prompt)
+            findings_now, wrong_now = self._truth(new_claims)
+            tr.final_truth = findings_now
             tr.final_unverified = [c for c, v in verdicts.items() if v not in (DENY, AFFIRM, BLOCKED)]
             tr.final_blocked_claims = [c for c, v in verdicts.items() if v == BLOCKED]
         tr.remaining = bad_now
+        tr.remaining_contradicted = wrong_now
         tr.final = text
         return text, tr
 

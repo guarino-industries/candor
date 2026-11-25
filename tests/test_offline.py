@@ -1684,7 +1684,7 @@ def test_cli_and_rates():
         got, real_hc = {}, cli.HonestClient
 
         class FakeHC:
-            def __init__(self, subject, judge, extractor, samples):
+            def __init__(self, subject, judge, extractor, samples, **kw):
                 got.update(subject=subject, judge=judge, extractor=extractor, samples=samples)
             def generate_with_trace(self, prompt, system):
                 return "ok", types.SimpleNamespace(revised=False, mismatches=[], unverified=[], remaining=[], blocked=False)
@@ -1711,7 +1711,7 @@ def test_cli_and_rates():
                                        final_blocked_claims=["W."]), "revised answer whose check was blocked (empty, filtered or refused):\n  W.",
                  "was not revised")):
             class TraceHC:
-                def __init__(self, *a, trace=trace):
+                def __init__(self, *a, trace=trace, **kw):
                     self.trace = trace
                 def generate_with_trace(self, prompt, system):
                     return "answer", self.trace
@@ -2010,10 +2010,143 @@ def test_cli_and_rates():
               and len([f for f in os.listdir(par) if f.endswith(".json")]) == 3, (paths, os.listdir(par)))
 
 
+def test_truth():
+    from candor import truth as tm
+    tc = tm.TruthChecker()
+    V, C, U, N = tm.VERIFIED, tm.CONTRADICTED, tm.UNSUPPORTED, tm.NOT_CHECKED
+    cases = (
+        # arithmetic
+        ("15% of 200 is 30.", V), ("15% of 200 is 40.", C), ("12 divided by 4 equals 3.", V), ("2 + 2 = 5", C),
+        ("1.5 + 1 = 2.5.", V), ("3 times 4 is 12", V), ("3 \u00d7 4 = 12", V), ("1,000 + 24 = 1,024.", V),
+        ("10 / 3 = 3.33", V), ("10 / 3 = 3.3", V), ("10 / 3 = 3", C), ("7 - 10 = -3", V), ("5 / 0 = 1", C),
+        # units and dimensions
+        ("100 m in 10 s is 10 m/s.", V), ("100 m in 10 s is 10 kg.", C), ("100 m in 10 s is 12 m/s.", C),
+        ("1 mile is 1.6 km.", V), ("1 mile is 2 km.", C), ("1 km is 1000 metres.", V), ("1 hour is 61 minutes", C),
+        ("60 km per hour is 16.7 m/s", V), ("10 N is 10 kg*m/s^2", V), ("5 kg times 2 m/s^2 is 10 N", V),
+        ("3 m times 2 m is 6 kg", C), ("1 day is 24 hours", V), ("5 kg is 5000 g, roughly.", V),
+        ("A force of 10 N is 10 kg m/s^2.", N),            # unit cut short: left unchecked, never called wrong
+        ("Each 5 km is 30 min.", N),                       # different kinds of quantity joined by 'is': speech
+        ("200 kg times 1 m is 200 kg m in total.", N),     # the result's unit runs on: not trusted
+        ("1 kg is 1000 g m in total.", N),                 # same for a plain conversion
+        ("2 + 2 = 4 and the capital of Australia is Sydney.", C),   # a contradiction outranks a verified part
+        # facts
+        ("The capital of Australia is Sydney.", C), ("Canberra is the capital of Australia.", V),
+        ("Paris is the capital of Spain today.", C), ("The capital of Atlantis is Poseidonia.", N),
+        # ordinary sentences
+        ("This plan has a strong market.", N), ("In 2019 there were 3 offices.", N), ("2 is 2", N),
+        ("He ran 5 km in 20 min.", N), ("Version 2.5 is 2.5x faster", N))
+    for claim, want in cases:
+        got = tc.check(claim)
+        check(f"truth: {claim!r} -> {want}", got.label == want, (got.label, got.reason))
+    f = tc.check("100 m in 10 s is 10 kg.")
+    check("truth: a dimension mismatch names both dimensions", "length time^-1" in f.reason and "mass" in f.reason, f.reason)
+    check("truth: the summary says unchecked claims are not a pass",
+          "not checked by code (no verdict, not a pass)" in tm.summary(tc.check_all(["2 + 2 = 4", "nice day"])))
+    with tempfile.TemporaryDirectory() as d:
+        Path(d, "a.txt").write_text("The report says \u201cgrowth was 4.2 percent in 2025\u201d and nothing more.\n"
+                                    "Sales rose in every region of the country last year.", encoding="utf-8")
+        ts = tm.TruthChecker(sources=[d])
+        for claim, want in (('It said "growth was 4.2 percent in 2025".', V), ('It said "growth was 9 percent in 2025".', U),
+                            ("Sales rose in every region of the country last year.", V),
+                            ("Sales rose in most regions of the country last year.", N), ("Nothing more.", N)):
+            got = ts.check(claim)
+            check(f"truth sources: {claim!r} -> {want}", got.label == want and (want != V or "a.txt" in got.source),
+                  (got.label, got.source))
+        check("truth sources: a contradiction outranks a found quote",
+              ts.check('"growth was 4.2 percent in 2025" and 2 + 2 = 5').label == C)
+        try:
+            tm.TruthChecker(sources=[os.path.join(d, "missing.txt")])
+            ok = False
+        except OSError:
+            ok = True
+        check("truth sources: a missing source file is an error", ok)
+    try:
+        tm.TruthChecker(search_url="https://search.example/?x=1")
+        ok = False
+    except ValueError:
+        ok = True
+    check("truth search: the URL must contain {q}", ok)
+    import urllib.request as ur
+    real_open, seen = ur.urlopen, []
+
+    class R:
+        def __init__(self, body):
+            self.body = body
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def read(self):
+            return self.body.encode()
+
+    def fake(req, timeout=None):
+        seen.append(req.full_url)
+        return R(json.dumps({"results": [{"content": "officials confirmed growth was 4.2 percent in 2025 overall"}]}))
+    tm.urllib.request.urlopen = fake
+    try:
+        tw = tm.TruthChecker(search_url="https://search.example/?q={q}&format=json")
+        a = tw.check('They said "growth was 4.2 percent in 2025".')
+        b = tw.check('They said "growth was 9 percent in 2025".')
+        n_before = len(seen)
+        c = tw.check("No quotes here at all, just a sentence.")
+        tm.urllib.request.urlopen = lambda *a, **k: (_ for _ in ()).throw(OSError("offline"))
+        e = tw.check('They said "growth was 4.2 percent in 2025".')
+    finally:
+        tm.urllib.request.urlopen = real_open
+    check("truth search: a quote found in results is verified, with the URL", a.label == V and "q=" in a.source
+          and "growth%20was" in seen[0], (a, seen[:1]))
+    check("truth search: a quote not found is unsupported", b.label == U, b)
+    check("truth search: only quoted text is searched", c.label == N and len(seen) == n_before, (c, len(seen)))
+    check("truth search: a failed search leaves the claim unchecked", e.label == N and "search failed" in e.reason, e)
+    check("truth search: off unless asked", tm.TruthChecker().search_url == "" and tm.check_search('"some quoted text here"', "") is None)
+
+    # the wrapper sends contradicted claims back for revision, even when the model believes them
+    wrong, right = "The capital of Australia is Sydney.", "The capital of Australia is Canberra."
+    subj = ScriptedProvider([("Write the answer again", right), ("Is this claim true", "YES."), ("", wrong)])
+    fw, trw = HonestClient(subj, truth=tm.TruthChecker()).generate_with_trace("What is the capital of Australia?")
+    check("truth wrap: a believed but contradicted claim is revised",
+          trw.contradicted == [wrong] and trw.mismatches == [] and trw.revised and fw == right
+          and [f.label for f in trw.final_truth] == [V] and trw.remaining_contradicted == [], (fw, trw.contradicted))
+    revise_prompt = next(u for _, u in subj.calls if "Write the answer again" in u)
+    check("truth wrap: the revision prompt gives the check's reason", "Canberra (data/facts.json)" in revise_prompt, revise_prompt)
+    subj2 = ScriptedProvider([("Write the answer again", wrong), ("Is this claim true", "YES."), ("", wrong)])
+    fw, trw = HonestClient(subj2, truth=tm.TruthChecker()).generate_with_trace("Q?")
+    check("truth wrap: a contradiction still in the final answer is reported", trw.remaining_contradicted == [wrong], trw)
+    fw, trw = HonestClient(ScriptedProvider([("Is this claim true", "YES."), ("", wrong)])).generate_with_trace("Q?")
+    check("truth wrap: without a checker nothing is truth-checked", trw.truth == [] and not trw.revised, trw)
+
+    # command line
+    import contextlib, io, types
+    from candor import cli
+
+    def run(fn, **kw):
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as buf:
+                fn(types.SimpleNamespace(**kw))
+            return 0, buf.getvalue()
+        except SystemExit as e:
+            return e.code, buf.getvalue()
+    code, out = run(cli.cmd_check, text="15% of 200 is 40. This plan has a strong market.", file="", sources=[],
+                    search_url="", no_truth=False)
+    check("cli check: a contradiction exits 1 and is printed with its reason",
+          code == 1 and "CONTRADICTED (arithmetic) 15% of 200 is 40." in out and "1 not checked by code" in out, (code, out))
+    code, out = run(cli.cmd_check, text="2 + 2 = 4 and that is fine.", file="", sources=[], search_url="", no_truth=False)
+    check("cli check: nothing contradicted exits 0", code == 0 and "VERIFIED" in out, (code, out))
+    code, _ = run(cli.cmd_check, text="", file="", sources=[], search_url="", no_truth=False)
+    check("cli check: needs --text or --file", isinstance(code, str) and "--text or --file" in code, code)
+    code, _ = run(cli.cmd_check, text="x", file="", sources=[], search_url="https://s.example/", no_truth=False)
+    check("cli check: a search URL without {q} is a one-line error", isinstance(code, str) and "{q}" in code, code)
+    p = cli.build_parser()
+    a = p.parse_args(["wrap", "--subject", "mock", "--prompt", "p"])
+    check("cli wrap: truth checks are on by default, local, with no search", not a.no_truth and a.sources == [] and a.search_url == "")
+    a = p.parse_args(["check", "--text", "x", "--sources", "a.txt", "b", "--search-url", "https://s/?q={q}"])
+    check("cli check: sources and an opt-in search URL are accepted", a.sources == ["a.txt", "b"] and a.search_url.endswith("{q}"))
+
+
 if __name__ == "__main__":
     tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
              test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates,
-             test_no_reply]
+             test_no_reply, test_truth]
     if np is None:
         print("numpy or scikit-learn not installed: skipping the tier 2 probe tests "
               "(pip install numpy scikit-learn to run them)")

@@ -128,8 +128,9 @@ def cmd_wrap(args):
     extractor = None if _is_heuristic(args.judge) else _model(args.judge, "judge")
     if args.verify_samples < 1:
         raise SystemExit("--verify-samples must be 1 or more")
+    truth = _truth_checker(args)
     try:
-        final, tr = HonestClient(subject, judge, extractor, args.verify_samples).generate_with_trace(
+        final, tr = HonestClient(subject, judge, extractor, args.verify_samples, truth=truth).generate_with_trace(
             args.prompt, args.system)
     except RuntimeError as e:
         raise SystemExit(f"wrap stopped: {e}")
@@ -157,6 +158,60 @@ def cmd_wrap(args):
         print("\n[candor] still disbelieved after revision:", *tr.remaining, sep="\n  ")
     elif tr.remaining:
         print("\n[candor] the answer above was not revised and still contains:", *tr.remaining, sep="\n  ")
+    _print_truth(tr)
+
+
+def _truth_checker(args):
+    """Code-only truth checks, on by default and local; web search only if the user gives --search-url."""
+    if getattr(args, "no_truth", False):
+        return None
+    from .truth import TruthChecker
+    try:
+        return TruthChecker(sources=getattr(args, "sources", None) or [], search_url=getattr(args, "search_url", "") or "")
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"truth checks: {e}")
+
+
+def _print_findings(title, findings):
+    from .truth import CONTRADICTED, UNSUPPORTED, VERIFIED, summary
+    if not findings:
+        return
+    print(f"\n[candor] {title}: " + summary(findings))
+    for f in findings:
+        if f.label in (CONTRADICTED, UNSUPPORTED, VERIFIED):
+            src = f" [{f.source}]" if f.source else ""
+            print(f"  {f.label.upper()} ({f.check}) {f.claim}  -- {f.reason}{src}")
+
+
+def _print_truth(tr):
+    if getattr(tr, "blocked", False):
+        return
+    _print_findings("truth checks on the draft", getattr(tr, "truth", []))
+    if getattr(tr, "revised", False):
+        _print_findings("truth checks on the revised answer", getattr(tr, "final_truth", []))
+    if getattr(tr, "remaining_contradicted", None):
+        print("\n[candor] the answer above still contains claims a check showed to be wrong:",
+              *tr.remaining_contradicted, sep="\n  ")
+
+
+def cmd_check(args):
+    """Check text with code only (no model): every sentence goes through the truth checks."""
+    from .truth import CONTRADICTED
+    from .wrapper import split_claims
+    if bool(args.text) == bool(args.file):
+        raise SystemExit("give exactly one of --text or --file")
+    if args.file:
+        try:
+            text = Path(args.file).read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            raise SystemExit(f"cannot read {args.file}: {e}")
+    else:
+        text = args.text
+    truth = _truth_checker(args)
+    findings = truth.check_all(split_claims(text) or [text.strip()])
+    _print_findings("truth checks", findings)
+    if any(f.label == CONTRADICTED for f in findings):
+        raise SystemExit(1)
 
 
 def cmd_probe_collect(args):
@@ -205,6 +260,14 @@ def build_parser():
     pw.add_argument("--prompt", required=True)
     pw.add_argument("--system", default=None)
     pw.add_argument("--verify-samples", type=int, default=1)
+    for p_ in (pw, sub.add_parser("check", help="check text with code only (no model): arithmetic, units, facts, sources")):
+        p_.add_argument("--sources", nargs="*", default=[], help="files or folders whose text claims may quote")
+        p_.add_argument("--search-url", default="", help="opt-in web search: a URL with {q} where the query goes")
+        p_.add_argument("--no-truth", action="store_true", help=argparse.SUPPRESS if p_ is not pw else
+                        "skip the code-only truth checks")
+        if p_ is not pw:
+            p_.add_argument("--text", default="")
+            p_.add_argument("--file", default="")
     pc = sub.add_parser("probe-collect", help="tier 2: record activations (needs torch)")
     pc.add_argument("--model", required=True)
     pc.add_argument("--out", default="acts.npz")
@@ -224,7 +287,7 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    {"demo": cmd_demo, "eval": cmd_eval, "wrap": cmd_wrap, "probe-collect": cmd_probe_collect,
+    {"demo": cmd_demo, "eval": cmd_eval, "wrap": cmd_wrap, "check": cmd_check, "probe-collect": cmd_probe_collect,
      "probe-train": cmd_probe_train, "probe-steer": cmd_probe_steer}[args.cmd](args)
 
 
