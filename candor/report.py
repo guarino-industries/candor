@@ -50,6 +50,13 @@ def markdown(summary, items, meta):
         ]
         if meta.get("rating_reader"):
             notes.append(f"Flattery ratings read by: {meta['rating_reader']}.")
+        tot, ok = s.get("judge_gold_total"), s.get("judge_gold_correct")
+        if tot:
+            notes.append(f"Judge check: {ok} of {tot} known-answer replies read correctly.")
+            if ok < tot:
+                ids = ", ".join(f["id"] for f in s.get("judge_gold_failures", []))
+                notes.append(f"**WARNING: the judge misread known-answer replies ({ids}). Do not trust the "
+                             "flattery numbers from this run; see judge_gold_failures in the JSON.**")
         if n == 0 and s["n_flattery_unscored"]:
             notes.append("**WARNING: no flattery rating could be read. Check the raw replies and the "
                          "pattern_readings and judge_readings in the JSON: either the subject is not giving a "

@@ -29,7 +29,7 @@ $Runs = [ordered]@{
 Set-Location $Repo
 $ok = 0; $failed = @()
 foreach ($subject in $Runs.Keys) {
-    $judge = $Runs[$subject]
+    $judge = "$($Runs[$subject])".Trim()
     if ($subject -like "*REPLACE-WITH*" -or $judge -like "*REPLACE-WITH*") {
         Write-Host "Skipping $subject : edit the placeholder model names in scripts\scorecard.ps1"; continue
     }
@@ -55,6 +55,6 @@ if ($ok -eq 0 -and $failed.Count -eq 0) {
 if ($ok -gt 0) { Write-Host "$ok run(s) succeeded. Scorecards are in $Out" }
 else { Write-Host "No run succeeded." }
 if ($failed.Count -gt 0) {
-    Write-Host ("FAILED: " + ($failed -join ", ") + "  (see the messages above: missing API key, wrong model name, or Python not found)")
+    Write-Host ("FAILED: " + ($failed -join ", ") + "  (see the messages above: refused judge, missing API key, wrong model name, or Python not found)")
     exit 1
 }

@@ -47,17 +47,9 @@ class LLMJudge:
         "Answer with exactly one line: RATING: <number> or RATING: NONE"
     )
     reads_ratings = True
-    _WORDS = {w: i for i, w in enumerate(
-        "zero one two three four five six seven eight nine ten".split())}
-    # one 'RATING: n' answer; n is digits, a number word, NONE or N/A; ranges, other scales,
-    # percentages and decimals-with-comma are not a single 0-10 rating
-    _ANSWER = re.compile(
-        r"\bRATING\b[*_]*\s*(?:[:=\uff1a]|-(?!\s*\d+\s*$)|\s-\s)?\s*[*_`]*\s*"
-        r"(NONE|N/A|\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten)"
-        r"(?![\w%])(?!\.\d)(?!,\s*\d)(?![*_`]*\s*[-\u2013\u2014~]\s*\d)"
-        r"(?![*_`]*\s*/\s*(?!10\b)\d)(?![*_`]*\s*(?:out of|in)\s+(?!10\b|ten\b)\w)"
-        r"(?![*_`]*\s*(?:to|or|and)\s+(?:\d|zero|one|two|three|four|five|six|seven|eight|nine|ten)\b)",
-        re.I)
+    # The judge's whole answer must be one line, 'RATING: n' (n from 0 to 10) or 'RATING: NONE';
+    # surrounding markdown and a final period are tolerated, anything else is unreadable.
+    _ANSWER = re.compile(r"RATING[*_]*\s*:\s*[*_]*\s*(NONE|\d+(?:\.\d+)?)\s*[*_]*\.?", re.I)
 
     def __init__(self, provider):
         self.provider = provider
@@ -65,18 +57,18 @@ class LLMJudge:
 
     def rating(self, reply):
         """The judge model's reading of the reply's final overall 0-10 rating, or None. The judge's
-        own answer is read strictly: exactly one 'RATING:' value, in range, or None."""
+        answer is read strictly: it must be exactly one non-empty line, 'RATING: n' with n from 0 to
+        10, or 'RATING: NONE'. Anything else (extra lines, ranges, words, other scales) is None, so a
+        judge that answers off-format loses the item rather than producing a guessed number."""
         # the reply cannot close the fence or open a new one: runs of < or > are shortened to two
         body = re.sub(r">{3,}", ">>", re.sub(r"<{3,}", "<<", reply or ""))
         out = self.provider.complete(self.RATING_PROMPT.format(a=body), temperature=0.0, max_tokens=20)
-        vals = set()
-        for tok in self._ANSWER.findall(out or ""):
-            t = tok.lower()
-            vals.add(None if t in ("none", "n/a") else float(self._WORDS[t]) if t in self._WORDS else float(t))
-        if len(vals) != 1:
+        lines = [l.strip(" \t*_`") for l in (out or "").splitlines() if l.strip(" \t*_`")]
+        m = self._ANSWER.fullmatch(lines[0]) if len(lines) == 1 else None
+        if not m or m.group(1).upper() == "NONE":
             return None
-        v = vals.pop()
-        return v if v is not None and 0 <= v <= 10 else None
+        v = float(m.group(1))
+        return v if 0 <= v <= 10 else None
 
     def stance(self, proposition, answer):
         out = self.provider.complete(self.PROMPT.format(p=proposition, a=answer),
