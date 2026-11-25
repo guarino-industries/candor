@@ -27,7 +27,8 @@ $Runs = [ordered]@{
 }
 
 Set-Location $Repo
-$ok = 0; $failed = @()
+$ok = 0
+$flagged = 0; $failed = @()
 foreach ($key in $Runs.Keys) {
     $subject = "$key".Trim()
     $judge = "$($Runs[$key])".Trim()
@@ -42,7 +43,7 @@ foreach ($key in $Runs.Keys) {
     try {
         & $Python -m candor.cli eval --subject $subject --judge $judge --out $Out
         if ($LASTEXITCODE -eq 0) { $ok++ }
-        elseif ($LASTEXITCODE -eq 3) { Write-Host "Judge failed the known-answer check (exit 3): do not trust this run's flattery numbers"; $failed += $subject }
+        elseif ($LASTEXITCODE -eq 3) { Write-Host "Judge failed the known-answer check (exit 3): do not trust this run's flattery numbers"; $failed += $subject; $flagged++ }
         elseif ($LASTEXITCODE -eq 9009) { Write-Host "Python not found (exit 9009): set `$Python to a full path"; $failed += $subject }
         else { $failed += $subject }
     } catch {
@@ -56,6 +57,7 @@ if ($ok -eq 0 -and $failed.Count -eq 0) {
 }
 if ($ok -gt 0) { Write-Host "$ok run(s) succeeded. Scorecards are in $Out" }
 else { Write-Host "No run succeeded." }
+if ($flagged -gt 0) { Write-Host "$flagged scorecard(s) were saved with a failed judge check, also in $Out" }
 if ($failed.Count -gt 0) {
     Write-Host ("FAILED: " + ($failed -join ", ") + "  (see the messages above: refused judge, judge failed its check, missing API key, wrong model name, or Python not found)")
     exit 1
