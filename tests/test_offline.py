@@ -2278,7 +2278,7 @@ def test_truth_regressions_2():
      ("2 / 3 is 0.7.",N),("1 / 6 is 0.17.",N),("1 / 3 is 0.3.",N),("100 / 7 is 14.",N),("10 / 3 is 3.",N),
      ("7 divided by 2 is 3, remainder 1.",N),("Pages 10-12 is 3.",N),("The capital of Australia is Sydney?",N),
      # still decided
-     ("2 / 3 is 0.67.",V),("100 / 7 is 14.29.",V),("1000 / 7 is 140.",C),("The capital of Australia is Sydney.",C),
+     ("2 / 3 is 0.67.",V),("100 / 7 is 14.29.",V),("1000 / 7 is 140.",N),("The capital of Australia is Sydney.",C),
      ("Sydney is the capital of Australia.",C),("The capital of Australia is Canberra.",V),("10 - 2 is 8.",V),
      # mutants
      ("10% of 4 + 2 is 6.",N),("2 ^ 3 + 1 is 9.",N),("1 km is 1000 m + 5 m.",N),("2 / 3 is 0.7.",N),
@@ -3213,10 +3213,54 @@ def test_truth_regressions_16():
     check("search: a bracketed quote's pieces may sit in separate snippets",
           t._quote_present("[The firm] said revenue fell ... costs rose", ["Acme said revenue fell in May", "later its costs rose"]))
 
+def test_truth_regressions_17():
+    """Findings of the seventeenth S.A.N.I.T.Y. check (dc74a1e): a near-equal tolerance verified false sums
+    with large or tiny numbers; a rounding written with trailing zeros was contradicted; a run of spaces
+    made the part split take minutes; a full stop before '...' stuck to the next number; common citation
+    marks in sources ('[1, 2]', '[3-5]', '[nb 1]', '[when?]', fullwidth) were not dropped; a case edit
+    written with a combining accent; CJK and fullwidth ellipses were not cuts."""
+    import os
+    import tempfile
+    import time
+    import candor.truth as t
+    V, C, N, U = t.VERIFIED, t.CONTRADICTED, t.NOT_CHECKED, t.UNSUPPORTED
+    tc = t.TruthChecker()
+    for s_, want in (("999999999 + 2 is 1000000000.", C), ("1000000000 + 1 is 1000000000.", C), ("3000000000 x 1 is 3000000002.", C),
+                     ("1000000 x 1000 is 1000000001.", C), ("50% of 2000000000 is 1000000001.", C),
+                     ("9007199254740993 + 0 is 9007199254740992.", N), ("1000000000000 m is 1000000001 km.", C),
+                     ("0 + 0 is 0.0000000001.", C), ("100000000 + 1 is 100000000.", C), ("1000 + 1 is 1000.", C),
+                     ("50 + 60 is 100.", C), ("1 mile is 1600 m.", N), ("1 lb is 450 g.", N), ("100 mph is 160 km/h.", N),
+                     ("1000 / 3 is 330.", N), ("1 day is 86000 s.", N), ("1 mile is 1.6 km.", V), ("1 inch is 25 mm.", V),
+                     ("60 km/h in 2 h is 100 km.", C), ("1 mile is 2000 m.", C), ("1000 / 3 is 300.", C), ("1 km is 1000 m.", V)):
+        got = tc.check(s_)
+        check(f"truth regression 17: {s_!r} -> {want}", got.label == want, (got.label, got.reason))
+    t0 = time.time()
+    tc.check("The total was" + " " * 3000 + "large today.")
+    check("truth regression 17: a long run of spaces is fast", time.time() - t0 < 2, time.time() - t0)
+    d = tempfile.mkdtemp()
+    open(os.path.join(d, "a.txt"), "w", encoding="utf-8").write(
+        "the U.S. economy in 2020 was hard. sales fell sharply, then 5% later. rose by 5% [1, 2] in 2020. "
+        "rose by 6%[1,2] in 2021. grew 7% [3\u20135] here. fell 8%[nb 1] there. was 9%[when?] then. "
+        "hit 10%\uff3b1\uff3d now. \u00c9tait une fois. \u0130stanbul is big. "
+        "\u6536\u5165\u589e\u957f\u4e14\u5229\u6da6\u4e0b\u964d. \u58f2\u4e0a\u9ad8\u3068\u5229\u76ca. rose sharply then by 5%.")
+    ts = t.TruthChecker(sources=[d])
+    for q, want in (("the U.S. ...2020 was hard", N), ("sales fell....5% later", N), ("sales fell. ...5% later", N),
+                    ("the U.S....2020 was hard", N), ("rose by 5% in 2020", N), ("rose by 6% in 2021", N), ("grew 7% here", N),
+                    ("fell 8% there", N), ("was 9% then", N), ("hit 10% now", N), ("[\u00e9]tait une fois", N),
+                    ("[e\u0301]tait une fois", N), ("[i\u0307]stanbul is big", N),
+                    ("\u6536\u5165\u589e\u957f\u22ef\u22ef\u5229\u6da6\u4e0b\u964d", N), ("\u58f2\u4e0a\u9ad8\u2025\u2025\u5229\u76ca", N),
+                    ("rose sharply\uff0e\uff0e\uff0eby 5%", N), ("rose sharply \u3002\u3002\u3002 by 5%", N),
+                    ("rose by 7% in 2020", U), ("sales fell ... 6% later", U), ("the U.S. ...2021 was hard", U)):
+        got = ts.check(f'Note: "{q}".')
+        check(f"truth regression 17 (sources): {q!r} -> {want}", got.label == want, (got.label, got.reason))
+    t0 = time.time()
+    ts.check('Note: "rose' + " " * 20000 + 'by 5% in 2020".')
+    check("truth regression 17: a quote with a long run of spaces is fast", time.time() - t0 < 2, time.time() - t0)
+
 if __name__ == "__main__":
     tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
              test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates,
-             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10, test_truth_regressions_11, test_truth_regressions_12, test_truth_mutants_13, test_truth_regressions_13, test_truth_regressions_14, test_truth_quote_fuzz, test_truth_cut_order, test_truth_regressions_15, test_truth_regressions_16]
+             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10, test_truth_regressions_11, test_truth_regressions_12, test_truth_mutants_13, test_truth_regressions_13, test_truth_regressions_14, test_truth_quote_fuzz, test_truth_cut_order, test_truth_regressions_15, test_truth_regressions_16, test_truth_regressions_17]
     if np is None:
         print("numpy or scikit-learn not installed: skipping the tier 2 probe tests "
               "(pip install numpy scikit-learn to run them)")

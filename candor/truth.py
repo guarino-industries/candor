@@ -64,20 +64,30 @@ def _num(s):
     return float(s.replace(",", ""))
 
 
-def _close(claimed_text, true, hedged=False):
+def _close(claimed_text, true, hedged=False, exact=False):
     """VERIFIED, CONTRADICTED or None (no verdict) for a claimed number against the true value.
     Not hedged: wrong beyond rounding to the digits written is contradicted; within rounding and
     within 2% is verified; within rounding but more than 2% off ('1 mile is 2 km', '2/3 is 0.7')
     is left without a verdict, because a correct rounding and a loose error look the same.
     Hedged ('is about', or a lone 'roughly' part): within 10% verified, beyond 30% contradicted,
-    between them no verdict."""
+    between them no verdict. A whole number ending in zeros ('1600', '330') may be rounded to those
+    zeros, keeping at least two significant figures, unless the true value is an exact whole-number sum, difference or product (exact=True): within
+    that rounding it gets no verdict, beyond it a contradiction. Numbers past 2**52 cannot be compared
+    exactly in floating point and get no verdict."""
     claimed = _num(claimed_text)
     decimals = len(claimed_text.split(".")[1]) if "." in claimed_text else 0
     err, size = abs(claimed - true), abs(true)
-    if err <= 1e-9 * max(1.0, size):
+    if max(abs(claimed), size) >= 2 ** 52:
+        return None
+    if err <= 1e-12 * max(1.0, size):          # floating-point noise only, never a real difference
         return VERIFIED
     if hedged:
         return VERIFIED if err <= 0.10 * size else CONTRADICTED if err > 0.30 * size else None
+    digits = claimed_text.replace(",", "").lstrip("+-")
+    zeros = 0 if (decimals or exact) else len(digits) - len(digits.rstrip("0")) if digits.strip("0") else 0
+    zeros = max(0, min(zeros, len(digits) - 2))  # two significant figures at least: '100' for 120 is wrong
+    if zeros:
+        return CONTRADICTED if err > 0.5 * 10 ** zeros else None
     if err > 0.5 * 10 ** -decimals:
         return CONTRADICTED
     return VERIFIED if err <= 0.02 * size else None
@@ -106,7 +116,8 @@ def _arith(seg, hedged):
     if op == "/" and b == 0:
         return "arithmetic", CONTRADICTED, "division by zero has no value"
     true = {"+": a + b, "-": a - b, "*": a * b, "/": a / b if b else 0}[op]
-    return "arithmetic", _close(m["c"], true, hedged or bool(_HEDGE.search(m["is"]))), \
+    exact = op != "/" and "." not in m["a"] + m["b"]       # a whole-number sum, difference or product
+    return "arithmetic", _close(m["c"], true, hedged or bool(_HEDGE.search(m["is"])), exact), \
         f"{m['a']} {op_text} {m['b']} is {true:g}"
 
 
@@ -331,7 +342,7 @@ def _parts(claim):
     something the table does not know, if the whole sentence sits in quotes (a mention, not a
     claim), or if a number such as 1,000 or 1.000 could be read the European way and that reading
     would change a verdict. A lone hedge part is allowed and makes the others hedged."""
-    s = claim.strip()
+    s = re.sub(r"\s+", " ", claim).strip()      # a long run of spaces made _SEP backtrack for minutes
     if re.match(r"[\"'\u201c\u2018]", s) and re.search(r"[\"'\u201d\u2019][.]?$", s):
         return None
     s = re.sub(r"\s*\.\s*$", "", s)              # only a full stop: '4!' can be a factorial
@@ -389,7 +400,8 @@ def check_facts(claim):
 _CURRENCY = "".join(re.escape(chr(c)) for c in range(0x20000) if unicodedata.category(chr(c)) == "Sc")
 _TILDES = "~\u223c\u301c\uff5e"
 _SUPERSCRIPT = re.compile("[\u00b2\u00b3\u00b9\u2070-\u209f]")
-_FOOTNOTE = re.compile(r"\[\s*(?:\d{1,3}|[a-z]|citation needed|note \d{1,3})\s*\]", re.I)
+_FOOTNOTE = re.compile(r"[\[\uff3b]\s*(?:\d{1,3}(?:\s*[,\-\u2013\u2014]\s*\d{1,3})*|[a-z]|[a-z]{1,4}\s?\d{1,3}|"
+                       r"citation needed|note \d{1,3}|[a-z][a-z ]{0,20}\?)\s*[\]\uff3d]", re.I)
 _FRACTION = re.compile("[\u00bc-\u00be\u2150-\u215f\u2189]")
 _LINEBREAK = re.compile(r"(?<=[^\W\d_])[-\u2010\u2011\u00ad][ \t]*\r?\n\s*(?=[^\W\d_])")
 
@@ -614,10 +626,10 @@ def _present_one(q, src):
 # ('[The firm] rose'). A bracket with a number in it ('[5 mg]', '[In 2020]') may be quoted text or an
 # insertion, so both are tried (_quote_present)
 _BRACKET = re.compile(r"\s*\[[^\]]*\d[^\]]*\]\s*")
-_CUT = re.compile(r"\s*(?:\[[^\]\d]*\]|\(\s*(?:\.\s?){3}\s*\)|\(\s*\u2026\s*\)|(?:\.\s?){2}\.|\u2026)\s*")
+_CUT = re.compile(r"\s*(?:\[[^\]\d]*\]|\(\s*(?:\.\s?){3}\s*\)|\(\s*\u2026\s*\)|(?:[.\uff0e\u3002]\s?){3,}|[\u2026\u22ef\u2025]+)\s*")
 
 
-_ANYCUT = re.compile(r"\s*\[[^\]]*\]\s*|\s*\(\s*(?:\.\s?){3}\s*\)\s*|\s*\(\s*\u2026\s*\)\s*|\s*(?:\.\s?){2}\.\s*|\s*\u2026\s*")
+_ANYCUT = re.compile(r"\s*\[[^\]]*\]\s*|\s*\(\s*(?:\.\s?){3}\s*\)\s*|\s*\(\s*\u2026\s*\)\s*|\s*(?:[.\uff0e\u3002]\s?){3,}\s*|\s*[\u2026\u22ef\u2025]+\s*")
 
 
 def _quote_present(q, texts):
@@ -630,7 +642,8 @@ def _quote_present(q, texts):
     too. A one- or two-letter bracket at the start of a word is a case edit ('[t]he' is 'the')."""
     texts = [texts] if isinstance(texts, str) else texts
     q = q.replace("\uff3b", "[").replace("\uff3d", "]")
-    edited = re.sub(r"(?<![^\W\d_])\[([^\W\d_]{1,2})\](?=[^\W\d_])", r"\1", q)
+    q = re.sub(r"[^\S\n]{2,}", " ", q)           # long space runs made the cut patterns slow
+    edited = re.sub(r"(?<![^\W\d_])\[((?:[^\W\d_][\u0300-\u036f]*){1,2})\](?=[^\W\d_])", r"\1", q)
     if edited != q and _quote_present(edited, texts):
         return True
     pieces = [x for x in _ANYCUT.split(q) if x.strip()]
