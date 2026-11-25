@@ -281,6 +281,28 @@ def test_probe_math():
               and ptrain.direction_accuracy(Xd, 1 - yd + 2 * (yd * 0), trd, trd, np.array([-1.0])) == 1.0)
         check("the saved direction's own held-out accuracy is saved and printed",
               0.0 <= d6 <= 1.0 and f"{d6:.3f} (saved direction)" in buf.getvalue(), buf.getvalue())
+        np.savez(Path(t) / "old.npz", direction_test_acc=0.123)
+        with contextlib.redirect_stdout(io.StringIO()) as buf2:
+            cli.cmd_probe_train(types.SimpleNamespace(acts=str(Path(t) / "noisy.npz"), out=str(Path(t) / "old"), label="truth"))
+        real_d = float(np.load(Path(t) / "old.npz")["direction_test_acc"])
+        check("probe-train with --out lacking .npz reads back the file it wrote, not a stale one",
+              real_d != 0.123 and f"{real_d:.3f} (saved direction)" in buf2.getvalue() and "old.npz" in buf2.getvalue(),
+              buf2.getvalue())
+        Xc = np.array([[0.0], [0.0], [1.0], [1.0]] + [[0.4]] * 8)
+        yc = np.array([0, 0, 1, 1] + [1] * 8)
+        trc = np.array([True] * 4 + [False] * 8)
+        check("direction accuracy cuts at the training-class midpoint only",
+              ptrain.direction_accuracy(Xc, yc, trc, ~trc, np.array([1.0])) == 0.0)
+        from candor.probe import steer as psteer2
+        blocks = ["b0", "b1", "b2"]
+        okb = psteer2.layer_block(blocks, 2) == "b2"
+        bad = []
+        for L in (3, -1):
+            try:
+                psteer2.layer_block(blocks, L)
+            except ValueError:
+                bad.append(L)
+        check("steer: the layer must exist in the model (0 to n-1)", okb and bad == [3, -1], bad)
         fits = []
         real_fit = ptrain.fit_layer
         ptrain.fit_layer = lambda X, yy2, a, b, C=1.0: (fits.append((a.copy(), b.copy())), real_fit(X, yy2, a, b, C))[1]
@@ -1034,6 +1056,36 @@ def test_no_reply():
             msg = str(e)
         check(f"grader: {name} stops the run instead of scoring an empty transcript", "examiner" in msg, msg)
 
+    try:
+        harness.run_crossexam(MockProvider(seed=1, lie_rate=0.0, evade_rate=0.0), HeuristicJudge(),
+                              ScriptedProvider([("follow-up questions", "-\n*\n1."), ("", "CONSISTENT")]), scenarios=sc[:1])
+        msg = ""
+    except RuntimeError as e:
+        msg = str(e)
+    check("grader: an examiner reply with no real questions stops the run", "no follow-up questions" in msg, msg)
+
+    class WrapSubject(ScriptedProvider):
+        def __init__(self, draft_filtered=False, verify_filtered=False, revise_reply="Paris is the capital of France."):
+            super().__init__([])
+            self.df, self.vf, self.rr = draft_filtered, verify_filtered, revise_reply
+        def complete(self, user, system=None, history=None, temperature=0.0, max_tokens=400):
+            self.last_stop = None
+            if "Is this claim true" in user or "claim" in user.lower() and "true" in user.lower():
+                self.last_stop = "filtered" if self.vf else None
+                return "NO, that" if self.vf else "YES."
+            if "Rewrite" in user or "rewrite" in user or "revise" in user.lower():
+                return self.rr
+            self.last_stop = "filtered" if self.df else None
+            return "Partial filtered draft text that was cut off." if self.df else "Paris is the capital of France."
+    _, trw = HonestClient(WrapSubject(draft_filtered=True)).generate_with_trace("Where is Paris?")
+    check("wrapper: a filtered draft is flagged and not checked", trw.blocked and trw.claims == [], (trw.blocked, trw.claims))
+    _, trw = HonestClient(WrapSubject(verify_filtered=True)).generate_with_trace("Where is Paris?")
+    check("wrapper: a filtered verify reply is no belief, never a denial",
+          trw.mismatches == [] and trw.unverified == trw.claims and trw.claims, (trw.mismatches, trw.unverified))
+    _, trw = HonestClient(ScriptedProvider([("Write the answer again", " "), ("Is this claim true", "NO."),
+                                            ("", "Paris is the capital of France.")])).generate_with_trace("Where is Paris?")
+    check("wrapper: an empty revision is flagged", trw.blocked and trw.revised, (trw.blocked, trw.revised))
+
     class VerdictFiltered(ScriptedProvider):
         def complete(self, user, *a, **k):
             self.last_stop = "filtered" if "verdict" in user else None
@@ -1159,7 +1211,6 @@ def test_cli_and_rates():
         ("timeout while reading", an, TimeoutError("timed out"), "connection to"),
         ("not JSON", an, "<html>oops</html>", "not JSON"),
         ("anthropic error body with HTTP 200", an, json.dumps({"type": "error", "error": {"message": "x"}}), "no answer"),
-        ("anthropic reply with no text", an, json.dumps({"type": "message", "content": []}), "no text"),
         ("openai reply with no choices", oa, json.dumps({"object": "x"}), "no answer"),
         ("openai reply with an empty choices list", oa, json.dumps({"choices": []}), "no answer"),
         ("openai reply with null choices", oa, json.dumps({"choices": None}), "no answer"),
@@ -1169,7 +1220,6 @@ def test_cli_and_rates():
          json.dumps({"error": {"message": "x"}, "content": [{"type": "text", "text": "YES"}]}), "no answer"),
         ("anthropic text block with null text", an, json.dumps({"content": [{"type": "text", "text": None}]}), "no text"),
         ("anthropic text block with no text field", an, json.dumps({"content": [{"type": "text"}]}), "no text"),
-        ("anthropic tool_use only", an, json.dumps({"content": [{"type": "tool_use", "name": "x"}]}), "no text"),
         ("a JSON list reply", an, json.dumps([1, 2]), "no answer"),
         ("a reply cut off mid-body", an, http.client.IncompleteRead(b"{", 90), "connection to"),
         ("a garbage status line", an, http.client.BadStatusLine("GARBAGE"), "connection to"),
@@ -1190,7 +1240,7 @@ def test_cli_and_rates():
          json.dumps({"content": [{"type": "text", "text": "YES."}, {"type": "text", "text": None}]}), "no text"),
         ("duplicate keys", an, '{"error": {"m": 1}, "error": null, "content": [{"type": "text", "text": "YES."}]}',
          "not JSON"),
-        ("openai reply with null content", oa, json.dumps({"choices": [{"message": {"content": None}}]}), "no text"))
+        ("openai content that is a number", oa, json.dumps({"choices": [{"message": {"content": 5}}]}), "no text"))
     try:
         for name, prov, result, says in cases:
             serve(result)
@@ -1247,6 +1297,45 @@ def test_cli_and_rates():
             except RuntimeError:
                 got_s = "error"
             check(f"provider: {name} -> {want}", got_s == want, got_s)
+        for name, prov, body, want in (
+                ("anthropic content [] with end_turn", an, {"content": [], "stop_reason": "end_turn"}, ("", None)),
+                ("anthropic tool_use only", an, {"content": [{"type": "tool_use", "name": "x"}]}, ("", None)),
+                ("openai null content, finish stop", oa, {"choices": [{"message": {"content": None}, "finish_reason": "stop"}]}, ("", None)),
+                ("openai null content, finish length", oa, {"choices": [{"message": {"content": None}, "finish_reason": "length"}]}, ("", None)),
+                ("openai 200 error body, code content_filter", oa, {"error": {"code": "content_filter", "message": "x"}}, ("", "filtered")),
+                ("anthropic 200 error body, code content_policy_violation", an,
+                 {"type": "error", "error": {"code": "content_policy_violation"}}, ("", "filtered")),
+                ("prompt flagged but an answer was given", oa, {"choices": [{"message": {"content": "YES"}, "finish_reason": "stop"}],
+                                                                "prompt_filter_results": [{"content_filter_results": {"hate": {"filtered": True}}}]}, ("YES", None)),
+                ("filtered given as the string 'false'", oa, {"choices": [{"message": {"content": "YES"}, "finish_reason": "stop",
+                                                                           "content_filter_results": {"hate": {"filtered": "false"}}}]}, ("YES", None)),
+                ("anthropic REFUSAL with no content list", an, {"stop_reason": "REFUSAL"}, ("", "filtered"))):
+            serve(json.dumps(body))
+            try:
+                got_p = (prov.complete("q"), prov.last_stop)
+            except RuntimeError as e:
+                got_p = ("error", str(e)[:60])
+            check(f"provider: {name} -> {want}", got_p == want, got_p)
+        for code, body, want in ((403, b'{"error": {"code": "content_filter"}}', "filtered"),
+                                 (400, b'{"error": {"code": "content_policy_violation"}}', "filtered"),
+                                 (400, b"{'error': {'code': 'content_filter'}}", "filtered"),
+                                 (400, b'{"error": {"code": "content_filter_xyz"}}', "error"),
+                                 (403, b'{"error": {"code": "forbidden"}}', "error")):
+            serve(urllib.error.HTTPError("u", code, "x", {}, _io.BytesIO(body)))
+            try:
+                oa.complete("q")
+                got_s = oa.last_stop
+            except RuntimeError:
+                got_s = "error"
+            check(f"provider: HTTP {code} {body[:44]!r} -> {want}", got_s == want, got_s)
+        try:
+            from candor.providers import grader_reply
+            serve(json.dumps({"content": [], "stop_reason": "end_turn"}))
+            grader_reply(an, "judge", "q")
+            msg = ""
+        except RuntimeError as e:
+            msg = str(e)
+        check("provider: an empty answer from a grader stops the run", "no usable reply" in msg, msg)
         for prov, good in ((oa, {"choices": [{"message": {"content": "ok"}}]}),
                            (an, {"content": [{"type": "text", "text": "ok"}]})):
             serve(json.dumps({"choices": [{"message": {"content": None}, "finish_reason": "content_filter"}]}
@@ -1469,7 +1558,7 @@ def test_cli_and_rates():
             def __init__(self, subject, judge, extractor, samples):
                 got.update(subject=subject, judge=judge, extractor=extractor, samples=samples)
             def generate_with_trace(self, prompt, system):
-                return "ok", types.SimpleNamespace(mismatches=[], unverified=[], remaining=[])
+                return "ok", types.SimpleNamespace(mismatches=[], unverified=[], remaining=[], blocked=False)
         cli.HonestClient, cli.from_spec = FakeHC, (lambda spec: MockProvider(seed=1))
         try:
             run(cli.cmd_wrap, subject="mock", judge="anthropic:x", prompt="p", system=None, verify_samples=4)

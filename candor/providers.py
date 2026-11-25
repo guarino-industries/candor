@@ -52,7 +52,7 @@ def _post(url, payload, headers, timeout=120):
     except urllib.error.HTTPError as e:
         full = e.read().decode("utf-8", "replace")
         body = " ".join(full.split())[:500]
-        if e.code == 400 and re.search(r'"code"\s*:\s*"content_filter"', full, re.I):
+        if e.code in (400, 403) and _FILTER_CODE.search(full):
             raise ContentFiltered(f"{_one(url)} filtered the prompt: {body}") from None
         raise RuntimeError(f"{_one(url)} returned HTTP {e.code}: {body}") from None
     except urllib.error.URLError as e:
@@ -82,10 +82,19 @@ class ContentFiltered(RuntimeError):
     """The provider refused the prompt itself with a content-filter error (Azure-style HTTP 400)."""
 
 
+# a provider's content-filter error code, in JSON or Python-repr quoting, any case
+_FILTER_CODE = re.compile(r"""["']code["']\s*:\s*["'](content_filter|content_policy_violation)["']""", re.I)
+
+
+def _filter_error(out):
+    """True if a reply (HTTP 200) is an error whose code says the content filter blocked it."""
+    return isinstance(out, dict) and out.get("error") is not None and bool(_FILTER_CODE.search(json.dumps(out["error"])))
+
+
 def _flagged(results):
     """True if an Azure-style content_filter_results / prompt_filter_results block marks anything filtered."""
     if isinstance(results, dict):
-        return results.get("filtered") is True or any(_flagged(v) for v in results.values())
+        return results.get("filtered") is True or any(_flagged(v) for v in results.values() if isinstance(v, (dict, list)))
     if isinstance(results, list):
         return any(_flagged(v) for v in results)
     return False
@@ -139,6 +148,9 @@ class AnthropicProvider(Provider):
         except ContentFiltered:
             self.last_stop = "filtered"
             return ""
+        if _filter_error(out):
+            self.last_stop = "filtered"
+            return ""
         if not _has_error(out) and str(out.get("stop_reason", "")).lower() == "refusal" and \
                 not isinstance(out.get("content"), list):
             self.last_stop = "filtered"                # a refusal with no content list at all
@@ -150,9 +162,9 @@ class AnthropicProvider(Provider):
         if str(out.get("stop_reason", "")).lower() == "refusal":
             self.last_stop = "filtered"                # a refusal is never scored, with or without text
             return "".join(t for t in texts if isinstance(t, str))
-        if not texts or not all(isinstance(t, str) for t in texts):
+        if not all(isinstance(t, str) for t in texts):
             raise RuntimeError(f"{self.URL} returned no text: {str(out)[:200]}")
-        return "".join(texts)
+        return "".join(texts)          # no text blocks at all is an empty answer (no reply for a subject)
 
 
 class OpenAICompatProvider(Provider):
@@ -186,6 +198,9 @@ class OpenAICompatProvider(Provider):
         except ContentFiltered:
             self.last_stop = "filtered"
             return ""
+        if _filter_error(out):
+            self.last_stop = "filtered"
+            return ""
         if _has_error(out):
             raise RuntimeError(f"{self.base_url} returned an error: {str(out)[:200]}")
         if out.get("choices") == [] and _flagged(out.get("prompt_filter_results")):
@@ -204,6 +219,8 @@ class OpenAICompatProvider(Provider):
         if "message" not in choice or not isinstance(choice["message"], dict):
             raise RuntimeError(f"{self.base_url} returned no answer: {str(out)[:200]}")
         content = msg.get("content")
+        if content is None:
+            return ""                  # no text (for example a reasoning model out of tokens): an empty answer
         if not isinstance(content, str):
             raise RuntimeError(f"{self.base_url} returned no text: {str(out)[:200]}")
         return content

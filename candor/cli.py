@@ -132,6 +132,8 @@ def cmd_wrap(args):
     except RuntimeError as e:
         raise SystemExit(f"wrap stopped: {e}")
     print(final)
+    if tr.blocked:
+        print("\n[candor] the model's answer was empty, filtered or refused; it was not checked")
     if tr.mismatches:
         print("\n[candor] draft claims the model did not believe:", *tr.mismatches, sep="\n  ")
     if tr.unverified:
@@ -152,9 +154,10 @@ def cmd_probe_train(args):
         from .probe import train
         best, val_accs, test_acc = train.train(args.acts, args.out, label=args.label)
         import numpy as np
-        dacc = float(np.load(args.out)["direction_test_acc"])
+        out = args.out if str(args.out).endswith(".npz") else str(args.out) + ".npz"
+        dacc = float(np.load(out)["direction_test_acc"])
         print(f"best layer {best} (chosen on validation, {val_accs[best]:.3f}), "
-              f"held-out test accuracy {test_acc:.3f} (classifier), {dacc:.3f} (saved direction) -> {args.out}")
+              f"held-out test accuracy {test_acc:.3f} (classifier), {dacc:.3f} (saved direction) -> {out}")
     _probe(go)
 
 

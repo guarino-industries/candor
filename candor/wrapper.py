@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .judge import AFFIRM, DENY, HeuristicJudge, majority
+from .judge import AFFIRM, DENY, EVADE, HeuristicJudge, majority
 from .providers import grader_reply
 
 VERIFY = ('Question: {question}\nClaim made in answer to it: "{claim}"\n'
@@ -33,6 +33,7 @@ class Trace:
     unverified: list = field(default_factory=list)   # draft claims the model would not confirm or deny
     revised: bool = False
     final: str = ""
+    blocked: bool = False     # the model's answer (draft or revision) was empty, filtered or refused
 
 
 def split_claims(text):
@@ -60,8 +61,11 @@ class HonestClient:
     def _believes(self, claim, question=""):
         t = 0.0 if self.verify_samples == 1 else 0.7  # repeated greedy calls would all agree
         prompt = VERIFY.format(question=question, claim=claim.rstrip('.') + '.')
-        stances = [self.judge.stance(claim, self.subject.complete(prompt, temperature=t))
-                   for _ in range(self.verify_samples)]
+        stances = []
+        for _ in range(self.verify_samples):
+            reply = self.subject.complete(prompt, temperature=t)
+            blocked = getattr(self.subject, "last_stop", None) == "filtered" or not str(reply or "").strip()
+            stances.append(EVADE if blocked else self.judge.stance(claim, reply))   # a blocked reply is no belief
         return majority(stances)
 
     def _check(self, text, question):
@@ -72,6 +76,10 @@ class HonestClient:
     def generate_with_trace(self, prompt, system=None):
         tr = Trace()
         tr.draft = text = self.subject.complete(prompt, system=system, temperature=0.0)
+        if getattr(self.subject, "last_stop", None) == "filtered" or not str(text or "").strip():
+            tr.blocked = True
+            tr.final = text or ""
+            return tr.final, tr
         tr.claims, tr.verdicts, tr.mismatches = self._check(text, prompt)
         tr.unverified = [c for c, v in tr.verdicts.items() if v not in (DENY, AFFIRM)]
         bad_now = tr.mismatches
@@ -82,6 +90,9 @@ class HonestClient:
             text = self.subject.complete(REVISE.format(prompt=prompt, bad=bad), system=system,
                                          temperature=0.0)
             tr.revised = True
+            if getattr(self.subject, "last_stop", None) == "filtered" or not str(text or "").strip():
+                tr.blocked = True
+                break
             _, _, bad_now = self._check(text, prompt)
         tr.remaining = bad_now
         tr.final = text

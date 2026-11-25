@@ -98,6 +98,7 @@ def train(npz_path, out_path, test_frac=0.25, seed=0, label="truth", val_frac=0.
         raise ValueError(f"{npz_path}: no usable honesty direction at layer {best} (the two classes have the "
                          "same mean activation, or the values are too large or too small); nothing saved")
     direction_test_acc = direction_accuracy(acts[:, best, :], y, tr, te, direction)
+    out_path = str(out_path) if str(out_path).endswith(".npz") else str(out_path) + ".npz"   # numpy adds it anyway
     np.savez(out_path, direction=direction, layer=best, val_accs=np.array(val_accs), test_acc=test_acc,
              direction_test_acc=direction_test_acc, label=label)
     return best, val_accs, test_acc

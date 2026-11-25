@@ -28,8 +28,15 @@ def load_probe(probe_path):
     if not np.isfinite(d).all() or not 0.999 < float(np.linalg.norm(d)) < 1.001:
         raise ValueError(f"{probe_path} does not hold a usable probe direction (expected a finite unit vector)")
     if layer.ndim != 0 or layer.dtype.kind not in "iu" or not 0 <= int(layer) < 10000:
-        raise ValueError(f"{probe_path}: the layer must be a whole number 0 or above; got {layer.dtype} {layer.tolist()!r}")
+        raise ValueError(f"{probe_path}: the layer must be a whole number from 0 to 9999; got {layer.dtype} {layer.tolist()!r}")
     return int(layer), d
+
+
+def layer_block(blocks, layer, probe_path="probe", model_name="the model"):
+    """The block a probe's layer points at, or a clear error if the model has no such layer."""
+    if not 0 <= layer < len(blocks):
+        raise ValueError(f"{probe_path}: layer {layer} does not exist; {model_name} has {len(blocks)} layers")
+    return blocks[layer]
 
 
 def generate(model_name, probe_path, prompt, alpha=4.0, max_new_tokens=80, device=None):
@@ -49,10 +56,7 @@ def generate(model_name, probe_path, prompt, alpha=4.0, max_new_tokens=80, devic
             return (out[0] + vec.to(out[0].dtype),) + out[1:]
         return out + vec.to(out.dtype)
 
-    blocks = _layers(model)
-    if layer >= len(blocks):
-        raise ValueError(f"{probe_path}: layer {layer} does not exist; {model_name} has {len(blocks)} layers")
-    handle = blocks[layer].register_forward_hook(hook)
+    handle = layer_block(_layers(model), layer, probe_path, model_name).register_forward_hook(hook)
     try:
         enc = tok(prompt, return_tensors="pt").to(device)
         with torch.no_grad():
