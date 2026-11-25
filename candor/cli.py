@@ -181,12 +181,12 @@ def _truth_checker(args):
 
 
 def _print_findings(title, findings):
-    from .truth import CONTRADICTED, FOUND, UNSUPPORTED, VERIFIED, summary
+    from .truth import CONTRADICTED, UNSUPPORTED, VERIFIED, summary
     if not findings:
         return
     print(f"\n[candor] {title}: " + summary(findings))
     for f in findings:
-        if f.label in (CONTRADICTED, UNSUPPORTED, VERIFIED, FOUND) or f.reason:
+        if f.label in (CONTRADICTED, UNSUPPORTED, VERIFIED) or f.reason:
             src = f" [{f.source}]" if f.source else ""
             print(f"  {f.label.upper()} ({f.check}) {f.claim}  -- {f.reason}{src}")
 

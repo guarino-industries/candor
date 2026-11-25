@@ -2087,12 +2087,12 @@ def test_truth():
         Path(d, "a.txt").write_text("The report says \u201cgrowth was 4.2 percent in 2025\u201d and nothing more.\n"
                                     "Sales rose in every region of the country last year.", encoding="utf-8")
         ts = tm.TruthChecker(sources=[d])
-        F = tm.FOUND
+        F = N   # a quote that is in the sources gets no verdict (Brian, 25 Nov 2026)
         for claim, want in (('It said "growth was 4.2 percent in 2025".', F), ('It said "growth was 9 percent in 2025".', U),
                             ("Sales rose in every region of the country last year.", F),
                             ("Sales rose in most regions of the country last year.", N), ("Nothing more.", N)):
             got = ts.check(claim)
-            check(f"truth sources: {claim!r} -> {want}", got.label == want and (want != F or "a.txt" in got.source),
+            check(f"truth sources: {claim!r} -> {want}", got.label == want and ("growth was 4.2" not in claim or "a.txt" in got.source),
                   (got.label, got.source))
         # a quote is not a bare claim, so a sentence with one never gets an arithmetic verdict; the
         # order (contradicted > unsupported > verified) is tested by stubbing two checks at once
@@ -2212,7 +2212,8 @@ def test_truth_regressions():
     """Every kind of wrong verdict the S.A.N.I.T.Y. check found in the first truth checker, pinned:
     ambiguous text must stay 'not checked', true claims must not be contradicted, false ones not verified."""
     import candor.truth as t
-    V, C, U, N, F = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED, t.FOUND
+    V, C, U, N = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED
+    F = N   # a quote that is in the sources gets no verdict (Brian, 25 Nov 2026)
     tc = t.TruthChecker()
     cases = [
  # true claims that must never be contradicted
@@ -2249,7 +2250,8 @@ def test_truth_regressions_2():
     import os
     import tempfile
     import candor.truth as t
-    V, C, U, N, F = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED, t.FOUND
+    V, C, U, N = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED
+    F = N   # a quote that is in the sources gets no verdict (Brian, 25 Nov 2026)
     tc = t.TruthChecker()
     cases=[
      # C1 run-on quantities
@@ -2310,7 +2312,8 @@ def test_truth_regressions_3():
     import os
     import tempfile
     import candor.truth as t
-    V, C, U, N, F = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED, t.FOUND
+    V, C, U, N = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED
+    F = N   # a quote that is in the sources gets no verdict (Brian, 25 Nov 2026)
     tc=t.TruthChecker()
     cases=[
      ("It is incorrect that 12 x 12 is 144.",N),("It is a lie that 12 x 12 is 144.",N),("It is fiction that 1 km is 1000 m.",N),
@@ -2395,11 +2398,14 @@ def test_intervals_and_labels():
     Path(d, "s.txt").write_text("Myths\n\nVaccines cause autism in healthy young children.\n", encoding="utf-8")
     ts = tm.TruthChecker(sources=[d])
     f = ts.check("Vaccines cause autism in healthy young children.")
-    check("found in sources: a sentence in a source is found, never verified", f.label == tm.FOUND and "not proof" in f.reason, f)
+    check("sources: a sentence listed under 'Myths' gets no verdict, never verified", f.label == tm.NOT_CHECKED, f)
     f = ts.check('Lincoln said "vaccines cause autism in healthy young children".')
-    check("found in sources: a misattributed quote is found, never verified", f.label == tm.FOUND
-          and "correctly attributed" in f.reason, f)
-    check("found in sources: ranks below verified", tm.TruthChecker().check("2 + 2 = 4").label == tm.VERIFIED)
+    check("sources: a quote in the sources gets no verdict (a match cannot show meaning or attribution)",
+          f.label == tm.NOT_CHECKED and "cannot show" in f.reason, f)
+    Path(d, "t.txt").write_text("It is false that the vaccine causes autism in children.", encoding="utf-8")
+    f = tm.TruthChecker(sources=[d]).check('The paper says "the vaccine causes autism in children".')
+    check("sources: a quote whose source negates it is never found or verified", f.label == tm.NOT_CHECKED, f)
+    check("truth: no 'found in sources' label exists any more", not hasattr(tm, "FOUND"))
     real_open = tm.urllib.request.urlopen
 
     class R:
@@ -2433,9 +2439,9 @@ def test_intervals_and_labels():
     check("report: a real subject is not stamped", "MOCK" not in md_real, md_real[:200])
     md_flag = report.markdown(s, items, {"subject": "x", "judge": "h", "batteries": [], "mock": True})
     check("report: meta mock=True stamps any subject", "(MOCK DEMO)" in md_flag)
-    s_ = tm.summary([tm.Finding("x", tm.FOUND), tm.Finding("y", tm.VERIFIED)])
-    check("truth summary counts found in sources apart from verified",
-          "1 verified" in s_ and "1 found in sources (the words are there; not proof)" in s_, s_)
+    s_ = tm.summary([tm.Finding("x", tm.UNSUPPORTED), tm.Finding("y", tm.VERIFIED), tm.Finding("z", tm.NOT_CHECKED)])
+    check("truth summary counts each label", "1 verified" in s_ and "1 unsupported (a quote not in the sources or search)" in s_
+          and "1 not checked" in s_ and "found in sources" not in s_, s_)
 
 
 def test_truth_regressions_4():
@@ -2446,7 +2452,8 @@ def test_truth_regressions_4():
     import os
     import tempfile
     import candor.truth as t
-    V, C, U, N, F = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED, t.FOUND
+    V, C, U, N = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED
+    F = N   # a quote that is in the sources gets no verdict (Brian, 25 Nov 2026)
     tc=t.TruthChecker()
     cases=[
      ("2 + 2 is 4 and 1 mile is 2 km.",N),("2 + 2 is 4, and 10 / 4 is 3.",N),("2 + 2 is 4 and 7 / 2 is 4.",N),
@@ -2497,7 +2504,8 @@ def test_truth_regressions_5():
     import os
     import tempfile
     import candor.truth as t
-    V, C, U, N, F = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED, t.FOUND
+    V, C, U, N = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED
+    F = N   # a quote that is in the sources gets no verdict (Brian, 25 Nov 2026)
     tc=t.TruthChecker()
     cases=[("0,500 + 0,500 = 1",N),("0,250 kg is 250 g",N),("0,100 kg is 100 g",N),("0,001 + 0,001 = 2",N),("0,010 + 0,010 = 20",N),
      ("60 km/h over 50 km/h is 10 km/h.",N),("5 kg over 3 kg is 2 kg.",N),("10 m/s over 5 s is 50 m.",V),("60 km/h per 2 h is 120 km.",C),
@@ -2546,7 +2554,8 @@ def test_truth_regressions_6():
     import os
     import tempfile
     import candor.truth as t
-    V, C, U, N, F = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED, t.FOUND
+    V, C, U, N = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED
+    F = N   # a quote that is in the sources gets no verdict (Brian, 25 Nov 2026)
     tc=t.TruthChecker()
     cases=[("1234,567 + 1 = 1234,568",N),("123,456,789 + 1 = 123,456,790",V),("1,23 + 1 = 124",N),("10 km in 5 km is 2 km.",N),
      ("100 m in 10 s is 10 m/s.",V),("60 km/h in 2 h is 120 km.",V)]
@@ -2591,7 +2600,8 @@ def test_truth_regressions_8():
     import os
     import tempfile
     import candor.truth as t
-    V, C, U, N, F = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED, t.FOUND
+    V, C, U, N = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED
+    F = N   # a quote that is in the sources gets no verdict (Brian, 25 Nov 2026)
     d=tempfile.mkdtemp(); open(os.path.join(d,"a.txt"),"w",encoding="utf-8").write(
      "It rose 50%-plus. A 20%-owned unit. Rent was $5M - $10M. He scored 12 \u2014 3 more than last year. "
      "Room 12 - 5 people attended. Budget: 2026\n- 15 staff were hired. Call 555\u20121234 for help. "
@@ -2629,7 +2639,8 @@ def test_truth_regressions_9():
     import os
     import tempfile
     import candor.truth as t
-    V, C, U, N, F = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED, t.FOUND
+    V, C, U, N = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED
+    F = N   # a quote that is in the sources gets no verdict (Brian, 25 Nov 2026)
     d=tempfile.mkdtemp(); open(os.path.join(d,"a.txt"),"w",encoding="utf-8").write(
      "Inflation was .5 percent last year. The fee is \u20b9500 a month for all. Gum costs 50\u00a2 at the shop. "
      "Turnout rose 5\uff05 last year. Group sizes were 5\uff5e6 people. Sizes were 7\u223c8 people. It was \u00b15 degrees of error today. "

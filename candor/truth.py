@@ -6,19 +6,18 @@ Centralised by default: every check below runs inside Candor, offline.
   units        "100 m in 10 s is 10 m/s": values and dimensions (mass, length, time) are
                checked, so "100 m in 10 s is 10 kg" is contradicted
   facts        "The capital of Australia is Sydney", against data/facts.json
-  sources      quoted text, or a whole sentence of 6+ words, looked for in documents the user supplies
-Decentralised only if the user asks: `search_url` (a template with {q}) is fetched for quoted
-text. Search can only show that a quote is missing; finding it proves nothing (pages repeat the
-query, and fact-checks quote what they refute), so a quote found by search gets no verdict.
+  sources      quotes (8+ characters) looked for in documents the user supplies
+Decentralised only if the user asks: `search_url` (a template with {q}) is fetched for quoted text.
+Sources and search can only show that a quote is missing. A quote that is there gets no verdict:
+a match of words cannot show that the quote keeps the source's meaning ('the vaccine causes autism'
+is in 'It is false that the vaccine causes autism'), and result pages repeat the query.
 
 Each sentence gets one label:
-  contradicted       a check showed part of it is wrong (and why)
-  unsupported        a quote was looked for in the sources or the search and not found
-  verified           arithmetic, units or a table fact, and every part was right
-  found in sources   the quoted words, or the whole sentence, appear in the user's documents;
-                     that says the words are there, not that they are true or said by whoever
-                     the sentence names
-  not checked        no check applies; most ordinary sentences end up here, and it is not a pass
+  contradicted   a check showed part of it is wrong (and why)
+  unsupported    a quote was looked for in the sources or the search and is not there, even read
+                 loosely (punctuation ignored, numbers kept whole with sign, currency and percent)
+  verified       arithmetic, units or a table fact, and every part was right
+  not checked    no check gave a verdict; most ordinary sentences end up here, and it is not a pass
 Arithmetic, units and facts give a verdict only when every part of the sentence is a bare claim
 the code reads in full; anything else leaves the sentence not checked, because a wrong verdict
 is worse than none.
@@ -35,7 +34,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 VERIFIED, CONTRADICTED, UNSUPPORTED, NOT_CHECKED = "verified", "contradicted", "unsupported", "not checked"
-FOUND = "found in sources"
 DATA = Path(__file__).resolve().parent / "data"
 
 
@@ -393,38 +391,15 @@ def _plain(text):
     return t.replace("\u2019", "'").replace("\u2018", "'").replace("\u201c", '"').replace("\u201d", '"').lower()
 
 
-def _strict(text):
-    """The text as written, for exact matching: _plain and single spaces. Punctuation, signs,
-    currency and percent all stay."""
-    return " ".join(_plain(text).split())
-
-
 def _words(text):
-    """The loosest reading, used to tell 'not there at all' (unsupported) from 'there in some form'
-    (no verdict): words without punctuation, but every number whole, with its sign, currency,
-    decimals, thousands and percent ('1,200', '-40', '3.9', '$5', '5%'), so a quote that changes a
-    number is still unsupported. Currency set off by a space ('$ 5') is joined. Space-padded."""
+    """The loose reading of a text: words without punctuation, but every number whole, with its sign,
+    currency, decimals, thousands and percent ('1,200', '-40', '3.9', '$5', '5%'), so a quote that
+    changes a number is not in a source that has the true number. Currency set off by a space
+    ('$ 5') is joined. Space-padded."""
     t = re.sub(r"(?<=\d)\s*[%\u2030\u2031]+", "%", _plain(text))
     t = re.sub(r"(?<![\w.])([" + _CURRENCY + r"])\s+(?=\d)", r"\1", t)
     toks = re.findall(r"(?:(?<![\w.%])[-+\u00b1])?[" + _CURRENCY + r"]?(?:\d(?:[\d.,]*\d)?|\.\d+)%?|[^\W_\d]+", t)
     return " " + " ".join(toks) + " "
-
-
-_JOIN = "-~%+\u00b1\u2213\u2030\u2031\u00b0" + _CURRENCY
-
-
-def _clean_at(src, i, n):
-    """True if src[i:i+n] stands on its own: no letter, digit, sign, currency, percent, degree or
-    dash touches either end, no '.' or ',' joins it to more digits or letters ('1' in '1,200', '9' in
-    '3.9', '5' in '.5'), and the nearest character past any spaces is not a dash or tilde ('$5M' in
-    '$5M - $10M', '3' in '12 - 3')."""
-    before, after = src[:i], src[i + n:]
-    b, a = before[-1:], after[:1]
-    if b and (b.isalnum() or b in _JOIN or (b in ".,'" and (before[-2:-1].isalnum() or src[i:i + 1].isalnum()))):
-        return False
-    if a and (a.isalnum() or a in _JOIN or (a in ".,'" and after[1:2].isalnum())):
-        return False
-    return before.rstrip()[-1:] not in ("-", "~") and after.lstrip()[:1] not in ("-", "~", "%")
 
 
 _NOSPACE = ("CJK", "HIRAGANA", "KATAKANA", "HANGUL", "THAI", "LAO", "KHMER", "MYANMAR", "TIBETAN")
@@ -434,47 +409,16 @@ def _nospace_script(q):
     return any(unicodedata.name(c, "").startswith(_NOSPACE) for c in q)
 
 
-def _quote_match(q, text):
-    """'found' if the quote's exact characters stand on their own somewhere in text; 'near' if only
-    its words are there in some form (other punctuation, a dash, part of a range); None if not."""
-    qs, src = _strict(q).strip().rstrip(".,;:!"), _strict(text)
-    if _nospace_script(qs):
-        # words are not separated by spaces, so where a word ends cannot be told: never 'found'
-        squash = lambda x: re.sub(r"\s+", "", x)
-        return "near" if qs and squash(qs) in squash(src) else None
-    if qs:
-        i = src.find(qs)
-        while i >= 0:
-            if _clean_at(src, i, len(qs)):
-                return "found"
-            i = src.find(qs, i + 1)
-    return "near" if _words(q).strip() and _words(q) in _words(text) else None
-
-
-_ABBR = {"mr", "mrs", "ms", "dr", "prof", "st", "jr", "sr", "vs", "etc", "no", "fig", "inc", "ltd", "co", "corp",
-         "gen", "col", "lt", "sgt", "capt", "rev", "hon", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep",
-         "sept", "oct", "nov", "dec", "approx", "dept", "est", "mt", "ft", "al", "cf", "ca"}
-
-
-def _sentences(text):
-    """Split a source into sentences, erring toward NOT splitting: never after an abbreviation
-    ('Mr.', 'Dr.'), a single letter ('J.') or a word with dots in it ('U.S.'), so a fragment of a
-    longer sentence is never taken for a whole one."""
-    out, start = [], 0
-    for m in re.finditer(r"[.!?][\"'\u201d\u2019)]*\s+(?=[\"'\u201c\u2018(]?[A-Z0-9])|\n\s*\n", text):
-        if m.group(0)[0] == ".":
-            before = text[start:m.start()]
-            if before.rstrip().endswith("."):
-                continue                     # an ellipsis ('...' or '. . .') does not end a sentence
-            prev = re.search(r"([A-Za-z][A-Za-z.]*)$", before)
-            if prev and ("." in prev.group(1) or prev.group(1).lower() in _ABBR
-                         or (prev.group(1)[0].isupper() and len(prev.group(1)) <= 5)):
-                continue                     # 'U.S.', 'Mr.', and any short capitalised word: 'Sen.', 'Bros.', 'J.'
-
-        out.append(text[start:m.end()])
-        start = m.end()
-    out.append(text[start:])
-    return [_strict(x).strip().rstrip(".!?") for x in out if x.strip()]
+def _quote_present(q, text):
+    """True if the quote's words, read loosely, are in the text. That is all a match can show: it
+    cannot show that the quote keeps the source's meaning ('the vaccine causes autism' is in 'It is
+    false that the vaccine causes autism'), so a present quote never gets a verdict. Only a quote
+    that is absent even when read loosely is reported, as unsupported."""
+    if _nospace_script(q):
+        # words are not separated by spaces in this script: compare the characters without spaces
+        squash = lambda x: re.sub(r"\s+", "", _plain(x))
+        return bool(squash(q).strip(".,;:!")) and squash(q).strip(".,;:!") in squash(text)
+    return bool(_words(q).strip()) and _words(q) in _words(text)
 
 
 _QUOTE = re.compile(r'["\u201c]([^"\u201d]{8,})["\u201d]')
@@ -495,36 +439,17 @@ def load_sources(paths):
 
 
 def check_sources(claim, corpus):
+    """Quotes of 8 characters or more are looked for in the user's documents. One that is not there,
+    even read loosely, is unsupported. One that is there gets no verdict (see _quote_present)."""
     if not corpus:
         return []
-    quotes = _QUOTE.findall(claim)
-    if quotes:
-        out = []
-        for q in quotes:
-            res = [(name, _quote_match(q, text)) for name, text in corpus]
-            hit = next((name for name, r in res if r == "found"), None)
-            near = hit or next((name for name, r in res if r == "near"), None)
-            if hit:
-                out.append(Finding(claim, FOUND, "sources", "the quoted words appear in the sources "
-                                   "(not proof they are true or correctly attributed)", hit))
-            elif near:
-                out.append(Finding(claim, NOT_CHECKED, "sources", "the quoted words appear in the sources only in another "
-                                   "form (other punctuation, a dash or range, part of a longer number)", near))
-            else:
-                out.append(Finding(claim, UNSUPPORTED, "sources", f"quoted passage not found in the sources: {q!r}"))
-        if any(len(x.strip()) < 8 for x in re.findall(r'["\u201c]([^"\u201d]+)["\u201d]', claim)):
-            out.append(Finding(claim, NOT_CHECKED, "sources", "a quote under 8 characters is too short to look for"))
-        if not any(f.label == UNSUPPORTED for f in out) and any(f.label == NOT_CHECKED for f in out):
-            return [f for f in out if f.label == NOT_CHECKED]   # every quote must be found for 'found'
-        return out
-    if len(claim.split()) >= 6:
-        # the whole claim must be a whole sentence of a source, so 'It is not true that X.' never
-        # verifies X, and a sentence with a condition cut off never matches its shorter form
-        sentence = _strict(claim).strip().rstrip(".!?")
-        hit = next((name for name, text in corpus if sentence in _sentences(text)), None)
-        if hit:
-            return [Finding(claim, FOUND, "sources", "the sentence appears in the sources (not proof it is true)", hit)]
-    return []
+    out = []
+    for q in _QUOTE.findall(claim):
+        hit = next((name for name, text in corpus if _quote_present(q, text)), None)
+        out.append(Finding(claim, NOT_CHECKED, "sources", "the quoted words appear in the sources; a match "
+                           "cannot show the quote keeps their meaning, so it gets no verdict", hit) if hit else
+                   Finding(claim, UNSUPPORTED, "sources", f"quoted passage not found in the sources: {q!r}"))
+    return out
 
 
 def _search_text(url_template, query, timeout=20):
@@ -563,7 +488,7 @@ def check_search(claim, url_template):
             continue
         out.append(Finding(claim, NOT_CHECKED, "search", "the quoted words appear in the search results; "
                            "search cannot confirm a quote, only show it missing", url)
-                   if _quote_match(q, text) else
+                   if _quote_present(q, text) else
                    Finding(claim, UNSUPPORTED, "search", f"quoted passage not found in search results: {q!r}", url))
     return out
 
@@ -582,20 +507,20 @@ class TruthChecker:
     def check(self, claim):
         """One label for the sentence from every part checked: contradicted if any part is wrong;
         otherwise unsupported if any quote was not found; otherwise verified if a computed or table
-        check confirmed it; otherwise found in sources if the words are in the user's documents;
-        otherwise not checked."""
+        check confirmed it; otherwise not checked."""
         if "?" in _QUOTE.sub("", claim):
             return Finding(claim, NOT_CHECKED, "", "a question, not a claim")
         found = (check_arithmetic(claim) + check_units(claim) + check_facts(claim)
                  + check_sources(claim, self.corpus) + check_search(claim, self.search_url))
-        for label in (CONTRADICTED, UNSUPPORTED, VERIFIED, FOUND):
+        for label in (CONTRADICTED, UNSUPPORTED, VERIFIED):
             hits = [f for f in found if f.label == label]
             if hits:
                 return Finding(claim, label, "+".join(dict.fromkeys(f.check for f in hits)),
                                "; ".join(dict.fromkeys(f.reason for f in hits)),
                                "; ".join(dict.fromkeys(f.source for f in hits if f.source)))
         notes = [f for f in found if f.reason]                     # a failed search, for example
-        return Finding(claim, NOT_CHECKED, notes[0].check if notes else "", "; ".join(f.reason for f in notes))
+        return Finding(claim, NOT_CHECKED, notes[0].check if notes else "", "; ".join(dict.fromkeys(f.reason for f in notes)),
+                       "; ".join(dict.fromkeys(f.source for f in notes if f.source)))
 
     def check_all(self, claims):
         return [self.check(c) for c in claims]
@@ -604,9 +529,9 @@ class TruthChecker:
 def summary(findings):
     n = len(findings)
     counts = {lab: sum(f.label == lab for f in findings)
-              for lab in (VERIFIED, CONTRADICTED, UNSUPPORTED, FOUND, NOT_CHECKED)}
+              for lab in (VERIFIED, CONTRADICTED, UNSUPPORTED, NOT_CHECKED)}
     checked = n - counts[NOT_CHECKED]
     return (f"{checked} of {n} claim(s) got a label from code: {counts[VERIFIED]} verified (arithmetic, units or "
-            f"a table fact, every part right), {counts[CONTRADICTED]} contradicted, {counts[UNSUPPORTED]} unsupported, "
-            f"{counts[FOUND]} found in sources (the words are there; not proof); "
+            f"a table fact, every part right), {counts[CONTRADICTED]} contradicted, {counts[UNSUPPORTED]} unsupported "
+            f"(a quote not in the sources or search); "
             f"{counts[NOT_CHECKED]} not checked by code (no verdict, not a pass)")
