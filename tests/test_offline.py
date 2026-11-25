@@ -3289,10 +3289,35 @@ def test_truth_regressions_18():
     check("truth regression 18: the README quick-start example gives verdicts",
           p.returncode == 1 and "3 of 3 claim(s)" in p.stdout, p.stdout)
 
+def test_truth_regressions_19():
+    """Findings of the nineteenth S.A.N.I.T.Y. check (3109b3b): products verified with inverted units; a
+    hedge contradicted a fair rounding; floating-point unit conversions misjudged ties and verified
+    errors near one part in 10^14; crashes on huge numbers and on a thousand case-edit brackets; a
+    near-hang on unclosed <sup> tags."""
+    import time
+    import candor.truth as t
+    V, C, N = t.VERIFIED, t.CONTRADICTED, t.NOT_CHECKED
+    tc = t.TruthChecker()
+    B = "1" * 400
+    for s_, want in (("3 m times 4 m is 0.083333 m^-2.", C), ("5 Hz times 2 Hz is 0.1 s^2.", C), ("6 kg per 2 L is 0.333333 L/kg.", C),
+                     ("5 km in 25 min is 5 min/km.", V), ("149 m is about 100 m.", N), ("1450 g is about 1 kg.", N),
+                     ("1.4 + 0.08 is about 1.", N), ("7% of 5 is about 0.", N), ("149 m is about 150 m.", V), ("100 m is about 300 m.", C),
+                     ("618388845 mm is 61838885 cm.", V), ("770764617 min = 535253.2062 day.", V),
+                     ("1000000000000 km is 1000000000000001 m.", C), ("1 km is 1000.00000000001 m.", C),
+                     ("2.34500000000001 m is 2.34 m.", C), ("173 g equals 172999.999999999 mg.", C), ("1 km is 1000 m.", V),
+                     (f"{B} / 3 is 1.", N), (f"1 m is {B} m.", N), (f"{B} m in {B} s is 1 m/s.", N), ("1" * 4400 + " + 1 is 2.", N)):
+        got = tc.check(s_)
+        check(f"truth regression 19: {s_[:60]!r} -> {want}", got.label == want, (got.label, got.reason))
+    t0 = time.time()
+    check("truth regression 19: many case-edit brackets do not crash", t._quote_present("[t]" * 20000 + "he", ["the"]) is False)
+    check("truth regression 19: case-edit runs unwrap", t._quote_present("[a][b]c firm", ["abc firm"]))
+    t._html_texts("<sup>" * 50000 + "x")
+    check("truth regression 19: unclosed <sup> tags are fast", time.time() - t0 < 2, time.time() - t0)
+
 if __name__ == "__main__":
     tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
              test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates,
-             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10, test_truth_regressions_11, test_truth_regressions_12, test_truth_mutants_13, test_truth_regressions_13, test_truth_regressions_14, test_truth_quote_fuzz, test_truth_cut_order, test_truth_regressions_15, test_truth_regressions_16, test_truth_regressions_17, test_truth_regressions_18]
+             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10, test_truth_regressions_11, test_truth_regressions_12, test_truth_mutants_13, test_truth_regressions_13, test_truth_regressions_14, test_truth_quote_fuzz, test_truth_cut_order, test_truth_regressions_15, test_truth_regressions_16, test_truth_regressions_17, test_truth_regressions_18, test_truth_regressions_19]
     if np is None:
         print("numpy or scikit-learn not installed: skipping the tier 2 probe tests "
               "(pip install numpy scikit-learn to run them)")

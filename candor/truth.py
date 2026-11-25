@@ -29,6 +29,7 @@ import html
 import json
 import re
 import unicodedata
+from decimal import Decimal, localcontext
 from fractions import Fraction
 import urllib.parse
 import urllib.request
@@ -66,8 +67,12 @@ def _num(s):
 
 
 def _show(x):
-    """An exact value for a reason: whole numbers in full, others as a short decimal."""
-    return str(x.numerator) if x.denominator == 1 else f"{float(x):g}"
+    """An exact value for a reason: whole numbers in full, others as a short decimal (any size)."""
+    if x.denominator == 1:
+        return str(x.numerator)
+    with localcontext() as ctx:
+        ctx.prec = 6
+        return f"{Decimal(x.numerator) / Decimal(x.denominator):g}"
 
 
 def _exact(s):
@@ -76,37 +81,35 @@ def _exact(s):
 
 
 def _close(claimed_text, true, hedged=False, exact=False):
-    """VERIFIED, CONTRADICTED or None (no verdict) for a claimed number against the true value.
-    Arithmetic passes the true value as an exact fraction; unit conversions pass a float, which is
-    compared with a hair of slack for floating-point error and gets no verdict past 2**52.
-    Not hedged: wrong beyond rounding to the digits written is contradicted; within rounding and
-    less than 2% off is verified; within rounding but more than 2% off ('1 mile is 2 km', '2/3 is 0.7')
-    is left without a verdict, because a correct rounding and a loose error look the same. An exact
-    tie ('0.125 is 0.13') is within rounding. Hedged ('is about', or a lone 'roughly' part): within 10%
-    verified, beyond 30% contradicted, between them no verdict. A whole number ending in zeros ('1600',
-    '330', '50') may be rounded to those zeros, even to one significant figure, unless the true
-    value is an exact whole-number sum, difference or product (exact=True): within that rounding it
-    gets no verdict, beyond it a contradiction."""
-    claimed = _exact(claimed_text)
-    inexact = isinstance(true, float)
-    if inexact and max(abs(float(claimed)), abs(true)) >= 2 ** 52:
-        return None
-    true = Fraction(true)
+    """VERIFIED, CONTRADICTED or None (no verdict) for a claimed number against the true value, both
+    exact fractions (arithmetic and unit conversions are both computed exactly).
+    The rounding of the digits written: a claim with decimals is read to its last decimal; a whole
+    number ending in zeros ('1600', '330', '50') may be rounded to those zeros, even to one significant
+    figure (Brian, 25 Nov 2026), unless the true value is an exact whole-number sum, difference or
+    product (exact=True). An exact tie ('0.125 is 0.13') is within rounding.
+    Not hedged: beyond that rounding is contradicted; within it, less than 2% off is verified
+    (decimals only) and anything else gets no verdict, because a fair rounding and a loose error look
+    the same ('1 mile is 2 km', '2/3 is 0.7', '1 mile is 1600 m').
+    Hedged ('is about', or a lone 'roughly' part): within 10% verified; a fair rounding of the digits
+    written is never contradicted ('149 m is about 100 m'); otherwise beyond 30% contradicted and
+    between them no verdict."""
+    claimed, true = _exact(claimed_text), Fraction(true)
     decimals = len(claimed_text.split(".")[1]) if "." in claimed_text else 0
     err, size = abs(claimed - true), abs(true)
-    if err == 0 or (inexact and err <= size * Fraction(1, 10 ** 14)):   # floating-point error of a conversion
+    if err == 0:
         return VERIFIED
-    if hedged:
-        return VERIFIED if err <= Fraction(1, 10) * size else CONTRADICTED if err > Fraction(3, 10) * size else None
-    slack = Fraction(1) + (Fraction(1, 10 ** 9) if inexact else 0)     # floating-point error, never more
-    digits = claimed_text.replace(",", "").lstrip("+-\u2212")
+    digits = claimed_text.replace(",", "").lstrip("+-\u2212").split(".")[0]
     zeros = 0 if (decimals or exact) else len(digits) - len(digits.rstrip("0")) if digits.strip("0") else 0
-    zeros = max(0, min(zeros, len(digits) - 1))  # any fair rounding, even to one figure (Brian, 25 Nov 2026)
-    if zeros:
-        return CONTRADICTED if err > Fraction(1, 2) * 10 ** zeros * slack else None
-    if err > Fraction(1, 2) / 10 ** decimals * slack:
+    zeros = max(0, min(zeros, len(digits) - 1))
+    half = Fraction(1, 2) * 10 ** zeros if zeros else Fraction(1, 2) / 10 ** decimals
+    fair = err <= half
+    if hedged:
+        if err <= Fraction(1, 10) * size:
+            return VERIFIED
+        return None if fair or err <= Fraction(3, 10) * size else CONTRADICTED
+    if not fair:
         return CONTRADICTED
-    return VERIFIED if err < Fraction(1, 50) * size else None
+    return VERIFIED if not zeros and err < Fraction(1, 50) * size else None
 
 
 # ---------------------------------------------------------------- arithmetic
@@ -185,7 +188,7 @@ def _unit(expr):
     expr = re.sub(r"\bper\b", "/", expr.strip()).replace("\u00b7", "*").replace("\u00b2", "^2").replace("\u00b3", "^3")
     if not expr or not re.fullmatch(r"[A-Za-z]+(?:\^-?\d)?(?:\s*[*/]\s*[A-Za-z]+(?:\^-?\d)?)*", expr):
         return None
-    dims, scale, sign = [0, 0, 0], 1.0, 1
+    dims, scale, sign = [0, 0, 0], Fraction(1), 1
     for tok in re.findall(r"[*/]|[A-Za-z]+(?:\^-?\d)?", expr):
         if tok == "/":
             sign = -1
@@ -198,7 +201,7 @@ def _unit(expr):
             return None
         p = sign * (int(power) if power else 1)
         dims = [d + p * e for d, e in zip(dims, u[0])]
-        scale *= u[1] ** p
+        scale *= Fraction(repr(u[1])) ** p        # every factor is a plain decimal, so exact
     return tuple(dims), scale
 
 
@@ -214,7 +217,7 @@ _CONV = re.compile(_q(1) + r"(?P<is>\s+(?:is|equals|converts to)(?:\s+equal\s+to
 
 def _qty(v, u):
     parsed = _unit(u)
-    return None if parsed is None else (_num(v), parsed[0], parsed[1])
+    return None if parsed is None else (_exact(v), parsed[0], parsed[1])
 
 
 def _dimtext(d):
@@ -239,8 +242,8 @@ def _units(seg, hedged):
         prod_dims = tuple(a + b for a, b in zip(q1[1], q2[1]))
         if dims == q3[1]:
             true = value_si / q3[2]
-        elif dims == tuple(-d for d in q3[1]) and value_si:
-            true = (1 / value_si) / q3[2]            # a pace: '5 km in 25 min is 5 min/km'
+        elif combine == "/" and q3[1] == (0, -1, 1) and dims == (0, 1, -1) and value_si:
+            true = (1 / value_si) / q3[2]            # a pace only: '5 km in 25 min is 5 min/km'
         elif combine == "/" and m["cn"] in ("over", "in") and q1[1] == q2[1]:
             return None                              # '60 km/h over 50 km/h' may mean 'more than'
         elif combine == "/" and m["cn"] in ("in", "over") and prod_dims == q3[1]:
@@ -249,7 +252,7 @@ def _units(seg, hedged):
         else:
             return "units", CONTRADICTED, \
                 f"dimensions do not match: the result is {_dimtext(dims)}, the claim gives {_dimtext(q3[1])}"
-        return "units", _close(m["v3"], true, hedged), f"the result is {true:g} {m['u3']}"
+        return "units", _close(m["v3"], true, hedged), f"the result is {_show(true)} {m['u3']}"
     m = _CONV.fullmatch(seg)
     if not m:
         return None
@@ -258,7 +261,7 @@ def _units(seg, hedged):
         return None          # 'each 5 km is 30 min' is speech, not a conversion
     true = q1[0] * q1[2] / q3[2]
     return "units", _close(m["v3"], true, hedged or bool(_HEDGE.search(m["is"]))), \
-        f"{m['v1']} {m['u1']} is {true:g} {m['u3']}"
+        f"{m['v1']} {m['u1']} is {_show(true)} {m['u3']}"
 
 
 # ---------------------------------------------------------------- facts
@@ -359,6 +362,8 @@ def _parts(claim):
     claim), or if a number such as 1,000 or 1.000 could be read the European way and that reading
     would change a verdict. A lone hedge part is allowed and makes the others hedged."""
     s = re.sub(r"\s+", " ", claim).strip()      # a long run of spaces made _SEP backtrack for minutes
+    if re.search(r"\d{301}", s):
+        return None                              # numbers of 300+ digits: no verdict (and no crash)
     if re.match(r"[\"'\u201c\u2018]", s) and re.search(r"[\"'\u201d\u2019][.]?$", s):
         return None
     s = re.sub(r"\s*\.\s*$", "", s)              # only a full stop: '4!' can be a factorial
@@ -660,9 +665,15 @@ def _quote_present(q, texts):
     q = q.replace("\uff3b", "[").replace("\uff3d", "]")
     q = re.sub(r"[^\S\n]{2,}", " ", q)           # long space runs made the cut patterns slow
     q = re.sub(r"\s*\n\s*", "\n", q)               # and so did runs of newlines
-    edited = re.sub(r"(?<![^\W\d_])\[((?:[^\W\d_][\u0300-\u036f]*){1,2})\](?=[^\W\d_])", r"\1", q)
-    if edited != q and _quote_present(edited, texts):
+    # a run of case-edit brackets before a letter ('[t]he', '[a][b]c') is unwrapped in one pass
+    edited = re.sub(r"(?<![^\W\d_])((?:\[(?:[^\W\d_][\u0300-\u036f]*){1,2}\])+)(?=[^\W\d_])",
+                    lambda m: m.group(1).replace("[", "").replace("]", ""), q)
+    if edited != q and _quote_present_cut(edited, texts):
         return True
+    return _quote_present_cut(q, texts)
+
+
+def _quote_present_cut(q, texts):
     pieces = [x for x in _ANYCUT.split(q) if x.strip()]
     if pieces != [q] and all(_quote_present_plain(x, texts) for x in pieces):
         return True
@@ -689,7 +700,7 @@ def _html_texts(raw):
     decoding is added only when it has no entity, so '&copy' can be literal but '&minus;40' is never
     read as '40'."""
     tag = r"<[A-Za-z/!?][^<>]*>"
-    forgiving = re.sub(r"<sup\b[^>]*>.*?</sup\s*>", "", raw, flags=re.I | re.S)
+    forgiving = re.sub(r"<sup\b[^>]*>(?:(?!<sup\b).)*?</sup\s*>", "", raw, flags=re.I | re.S)
     forgiving = re.sub(r"(?<=[^\W\d_])<sub\b[^<>]*>\s*(\d+)\s*</sub\s*>", r"\1", forgiving, flags=re.I)
     forgiving = re.sub(r"</?" + _INLINE + r"\b[^<>]*>", "", forgiving, flags=re.I)
     inline_only = re.sub(r"</?" + _INLINE + r"\b[^<>]*>", "", raw, flags=re.I)
