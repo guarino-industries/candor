@@ -2621,10 +2621,67 @@ def test_truth_regressions_8():
     check("report: 'not informative' applies to gaps only; a rate shows its interval", report._ci({"r_ci": [0.5, 0.5]}, "r") == "50% to 50%")
 
 
+def test_truth_regressions_9():
+    """Findings of the ninth S.A.N.I.T.Y. check (f35b877): '.5' read as '5', other currency, percent
+    and tilde characters, '\u00b1', Unicode forms (NFD, ligatures, soft hyphens, zero-width spaces),
+    scripts without spaces, HTML entities from search, '$ 5', short quotes, more abbreviations and
+    numbered lists; plus inputs for the mutants that check found surviving."""
+    import os
+    import tempfile
+    import candor.truth as t
+    V, C, U, N, F = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED, t.FOUND
+    d=tempfile.mkdtemp(); open(os.path.join(d,"a.txt"),"w",encoding="utf-8").write(
+     "Inflation was .5 percent last year. The fee is \u20b9500 a month for all. Gum costs 50\u00a2 at the shop. "
+     "Turnout rose 5\uff05 last year. Group sizes were 5\uff5e6 people. Sizes were 7\u223c8 people. It was \u00b15 degrees of error today. "
+     "Prices rose 50%\u201360% in May. Revenue hit $ 5 million in May. Le caf\u00e9 est ferm\u00e9 le dimanche. "
+     "The of\ufb01ce opened in May. It was ex\u00adtremely cold. It was zero\u200bwidth here. "
+     "\u653f\u5e9c\u306b\u3088\u308b\u3068\u65e5\u672c\u306e\u9996\u90fd\u306f\u6771\u4eac\u3067\u3059\u3002 "
+     "x 5%of the users left. Attendance 1200 people came. Tickets cost $50 each. Sales rose 12 % in 2025. "
+     "sizes 5 ~ 6 people came. Growth rose 5%, then fell. Profits rose sharply. Sales fell 9%. The temperature was 40\u00b0C today.")
+    ts=t.TruthChecker(sources=[d])
+    src=[('Note: "5 percent last year".',U),('Note: "500 a month for all".',U),('Note: "Gum costs 50".',N),
+     ('Note: "Turnout rose 5".',U),('Note: "Group sizes were 5".',N),('Note: "Sizes were 7".',N),('Note: "5 degrees of error".',U),
+     ('Note: "Prices rose 50% - 60% in May".',N),('Note: "Revenue hit $5 million in May".',N),
+     ('Note: "le cafe\u0301 est ferme\u0301 le dimanche".',F),('Note: "the office opened in May".',F),
+     ('Note: "it was extremely cold".',F),('Note: "it was zerowidth here".',F),
+     ('Note: "\u65e5\u672c\u306e\u9996\u90fd\u306f\u6771\u4eac\u3067\u3059".',N),('Note: "\u65e5\u672c\u306e\u9996\u90fd\u306f\u5927\u962a\u3067\u3059".',U),
+     ('Note: "of the users left".',N),('Note: "200 people came".',U),('Note: "Tickets cost $5".',U),('Note: "Sales rose 12".',U),
+     ('Note: "6 people came".',N),('Note: "growth rose 5%."',F),('He said "profits rose sharply" and "by 90%".',N),
+     ('He said "profits rose sharply" and "by 9%".',N),('Note: "the temperature was 40".',N)]
+    for s,want in src:
+        got=ts.check(s)
+        check(f"truth regression 9 (sources): {s!r} -> {want}", got.label == want, (got.label, got.reason))
+    for text,want in [("Fehler, vgl. 2 + 2 = 5.",["Fehler, vgl. 2 + 2 = 5."]),("Errors, bzw. 2 + 2 = 5 here.",["Errors, bzw. 2 + 2 = 5 here."]),
+                      ("Errors, ca. 2 + 2 = 5 here.",["Errors, ca. 2 + 2 = 5 here."]),("Errors, see Eq. 2 + 2 = 5 here.",["Errors, see Eq. 2 + 2 = 5 here."]),
+                      ("Common errors include, e.g., 1. 2 + 2 = 5 and 2. 3 + 3 = 7.",["Common errors include, e.g., 1. 2 + 2 = 5 and 2. 3 + 3 = 7."]),
+                      ("Fifteen percent of 200 is 40. This plan has a strong market.",["Fifteen percent of 200 is 40.","This plan has a strong market."]),
+                      ("We counted many items, approx. 2 + 2 = 5 here.",["We counted many items, approx. 2 + 2 = 5 here."]),
+                      ("Smith et al. 2 + 2 = 5 here.",["Smith et al. 2 + 2 = 5 here."]),("See nr. 2 + 2 = 5 here.",["See nr. 2 + 2 = 5 here."]),
+                      ("See vol. 2 + 2 = 5 here.",["See vol. 2 + 2 = 5 here."]),("See ch. 2 + 2 = 5 here.",["See ch. 2 + 2 = 5 here."]),
+                      ("See pp. 2 + 2 = 5 here.",["See pp. 2 + 2 = 5 here."]),
+                  ("See resp. 2 + 2 = 5 here.",["See resp. 2 + 2 = 5 here."]),("See NB. 2 + 2 = 5 here.",["See NB. 2 + 2 = 5 here."]),("See sc. 2 + 2 = 5 here.",["See sc. 2 + 2 = 5 here."]),("See ibid. 2 + 2 = 5 here.",["See ibid. 2 + 2 = 5 here."]),("See ff. 2 + 2 = 5 here.",["See ff. 2 + 2 = 5 here."]),("See usw. 2 + 2 = 5 here.",["See usw. 2 + 2 = 5 here."]),("See dh. 2 + 2 = 5 here.",["See dh. 2 + 2 = 5 here."]),("See vgl. 2 + 2 = 5 here.",["See vgl. 2 + 2 = 5 here."]),("See bzw. 2 + 2 = 5 here.",["See bzw. 2 + 2 = 5 here."]),("See ca. 2 + 2 = 5 here.",["See ca. 2 + 2 = 5 here."]),("See eq. 2 + 2 = 5 here.",["See eq. 2 + 2 = 5 here."]),("See approx. 2 + 2 = 5 here.",["See approx. 2 + 2 = 5 here."]),("See al. 2 + 2 = 5 here.",["See al. 2 + 2 = 5 here."])]:
+        got=split_claims(text)
+        check(f"split_claims 9: {text!r}", got == want, got)
+    class R:
+        def __init__(s,b): s.b=b.encode()
+        def read(s): return s.b
+        def __enter__(s): return s
+        def __exit__(s,*a): return False
+    real=t.urllib.request.urlopen
+    try:
+        for page,q in [("<p>We don&#8217;t support the plan</p>",'They said "we don\u2019t support the plan".'),("<p>AT&amp;T reported strong results</p>",'They said "AT&T reported strong results".'),
+                       ("<p>Profits rose&nbsp;sharply</p>",'They said "Profits rose sharply".')]:
+            t.urllib.request.urlopen=lambda *a,b=page,**k: R(b)
+            g=t.TruthChecker(search_url="https://s.example/?q={q}").check(q)
+            check(f"search: HTML entities are decoded ({page!r})", g.label == N, g)
+    finally:
+        t.urllib.request.urlopen=real
+
+
 if __name__ == "__main__":
     tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
              test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates,
-             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8]
+             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9]
     if np is None:
         print("numpy or scikit-learn not installed: skipping the tier 2 probe tests "
               "(pip install numpy scikit-learn to run them)")

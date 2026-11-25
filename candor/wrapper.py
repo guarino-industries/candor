@@ -58,7 +58,8 @@ BLOCKED = "BLOCKED"   # every verify reply for a claim was empty, filtered or re
 # while splitting there can check a framed example on its own ('errors, esp. 2 + 2 = 5.') and
 # contradict it, which is a wrong verdict. Single letters and dotted words ('U.S.', 'e. G.') count too.
 _ABBR = {"e.g", "i.e", "eg", "ie", "z.b", "cf", "vs", "viz", "incl", "ex", "esp", "etc", "no", "mr", "mrs", "ms",
-         "dr", "prof", "st", "jr", "sr", "approx", "fig", "inc", "ltd", "co", "corp", "al", "nr", "vol", "ch", "pp"}
+         "dr", "prof", "st", "jr", "sr", "approx", "fig", "inc", "ltd", "co", "corp", "al", "nr", "vol", "ch", "pp",
+         "vgl", "bzw", "resp", "ca", "nb", "sc", "eq", "ibid", "ff", "usw", "dh", "sog"}
 
 
 def split_claims(text):
@@ -71,6 +72,8 @@ def split_claims(text):
         prev = re.search(r"([A-Za-z][A-Za-z.]*)\.$", before)
         if prev and (prev.group(1).lower() in _ABBR or len(prev.group(1)) == 1 or "." in prev.group(1)):
             continue
+        if re.search(r"(?:^|[\s(])\d{1,3}\.$", before) and re.match(r"\d", text[m.end():]):
+            continue                        # a list number before an item ('e.g., 1. 2 + 2 = 5 and 2. 3 + 3 = 7')
         parts.append(text[start:m.start()])
         start = m.end()
     parts.append(text[start:])
