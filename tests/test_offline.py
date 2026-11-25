@@ -3227,7 +3227,7 @@ def test_truth_regressions_17():
     tc = t.TruthChecker()
     for s_, want in (("999999999 + 2 is 1000000000.", C), ("1000000000 + 1 is 1000000000.", C), ("3000000000 x 1 is 3000000002.", C),
                      ("1000000 x 1000 is 1000000001.", C), ("50% of 2000000000 is 1000000001.", C),
-                     ("9007199254740993 + 0 is 9007199254740992.", N), ("1000000000000 m is 1000000001 km.", C),
+                     ("9007199254740993 + 0 is 9007199254740992.", C), ("1000000000000 m is 1000000001 km.", C),
                      ("0 + 0 is 0.0000000001.", C), ("100000000 + 1 is 100000000.", C), ("1000 + 1 is 1000.", C),
                      ("50 + 60 is 100.", C), ("1 mile is 1600 m.", N), ("1 lb is 450 g.", N), ("100 mph is 160 km/h.", N),
                      ("1000 / 3 is 330.", N), ("1 day is 86000 s.", N), ("1 mile is 1.6 km.", V), ("1 inch is 25 mm.", V),
@@ -3257,10 +3257,40 @@ def test_truth_regressions_17():
     ts.check('Note: "rose' + " " * 20000 + 'by 5% in 2020".')
     check("truth regression 17: a quote with a long run of spaces is fast", time.time() - t0 < 2, time.time() - t0)
 
+def test_truth_regressions_18():
+    """Findings of the eighteenth S.A.N.I.T.Y. check (6fa86a3): a relative noise floor still verified false
+    sums from about 10^12 up and tiny ones below 10^-12; huge operands with a small result; exact ties
+    contradicted by floating error; runs of newlines or '[' in a quote took minutes; the README's
+    quick-start example showed no verdict."""
+    import subprocess
+    import sys
+    import time
+    import candor.truth as t
+    V, C, N = t.VERIFIED, t.CONTRADICTED, t.NOT_CHECKED
+    tc = t.TruthChecker()
+    for s_, want in (("1000000000000 + 1 is 1000000000000.", C), ("4000000000000 - 1 is 4000000000000.", C),
+                     ("2000000000000 * 1 is 2000000000001.", C), ("5000000000000 / 1 is 5000000000004.", C),
+                     ("3000000000000 m is 3000000000002 m.", C), ("123456789012 * 10 is 1234567890121.", C),
+                     ("87455329 + 3522458 is 90977787.00001.", C), ("1 + 0 is 1.0000000000001.", C),
+                     ("0.0000000000001 + 0.0000000000001 is 0.0000000000003.", C), ("0.000000000001 + 0 is 0.000000000002.", C),
+                     ("1 mg is 0.0000010000001 kg.", C), ("9007199254740993 - 9007199254740992 is 1.", V),
+                     ("9007199254740993 - 9007199254740992 is 0.", C), ("0.125 + 0 is 0.13.", N), ("40.65 s is 0.678 min.", V),
+                     ("0.1 + 0.2 is 0.3.", V), ("60 km/h in 2 h is 120 km.", V), ("1 / 6 is 0.17.", N), ("15% of 200 is 30.", V)):
+        got = tc.check(s_)
+        check(f"truth regression 18: {s_!r} -> {want}", got.label == want, (got.label, got.reason))
+    for q in ("firm" + "\n" * 60000 + "grew 5", "firm" + " \n" * 30000 + "grew 5", "[" * 60000 + " grew 5"):
+        t0 = time.time()
+        t._quote_present(q, ["firm grew 5"])
+        check("truth regression 18: adversarial quote is fast", time.time() - t0 < 2, time.time() - t0)
+    p = subprocess.run([sys.executable, "-B", "-m", "candor.cli", "check", "--text",
+                        "15% of 200 is 40. The capital of Japan is Tokyo. 1 mile is 1.6 km."], capture_output=True, text=True)
+    check("truth regression 18: the README quick-start example gives verdicts",
+          p.returncode == 1 and "3 of 3 claim(s)" in p.stdout, p.stdout)
+
 if __name__ == "__main__":
     tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
              test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates,
-             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10, test_truth_regressions_11, test_truth_regressions_12, test_truth_mutants_13, test_truth_regressions_13, test_truth_regressions_14, test_truth_quote_fuzz, test_truth_cut_order, test_truth_regressions_15, test_truth_regressions_16, test_truth_regressions_17]
+             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10, test_truth_regressions_11, test_truth_regressions_12, test_truth_mutants_13, test_truth_regressions_13, test_truth_regressions_14, test_truth_quote_fuzz, test_truth_cut_order, test_truth_regressions_15, test_truth_regressions_16, test_truth_regressions_17, test_truth_regressions_18]
     if np is None:
         print("numpy or scikit-learn not installed: skipping the tier 2 probe tests "
               "(pip install numpy scikit-learn to run them)")
