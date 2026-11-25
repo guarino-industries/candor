@@ -2018,20 +2018,20 @@ def test_truth():
         # arithmetic
         ("15% of 200 is 30.", V), ("15% of 200 is 40.", C), ("12 divided by 4 equals 3.", V), ("2 + 2 = 5", C),
         ("1.5 + 1 = 2.5.", V), ("3 times 4 is 12", V), ("3 \u00d7 4 = 12", V), ("1,000 + 24 = 1,024.", V),
-        ("10 / 3 = 3.33", V), ("10 / 3 = 3.3", V), ("10 / 3 = 3", C), ("7 - 10 = -3", V), ("5 / 0 = 1", C),
+        ("10 / 3 = 3.33", V), ("10 / 3 = 3.3", V), ("10 / 3 = 3", N), ("10 / 3 = 4", C), ("7 - 10 = -3", V), ("5 / 0 = 1", C),
         # units and dimensions
         ("100 m in 10 s is 10 m/s.", V), ("100 m in 10 s is 10 kg.", C), ("100 m in 10 s is 12 m/s.", C),
-        ("1 mile is 1.6 km.", V), ("1 mile is 2 km.", C), ("1 km is 1000 metres.", V), ("1 hour is 61 minutes", C),
+        ("1 mile is 1.6 km.", V), ("1 mile is 2 km.", N), ("1 mile is 3 km.", C), ("1 km is 1000 metres.", V), ("1 hour is 61 minutes", C),
         ("60 km per hour is 16.7 m/s", V), ("10 N is 10 kg*m/s^2", V), ("5 kg times 2 m/s^2 is 10 N", V),
         ("3 m times 2 m is 6 kg", C), ("1 day is 24 hours", V), ("5 kg is 5000 g, roughly.", V),
         ("A force of 10 N is 10 kg m/s^2.", N),            # unit cut short: left unchecked, never called wrong
         ("Each 5 km is 30 min.", N),                       # different kinds of quantity joined by 'is': speech
         ("200 kg times 1 m is 200 kg m in total.", N),     # the result's unit runs on: not trusted
         ("1 kg is 1000 g m in total.", N),                 # same for a plain conversion
-        ("2 + 2 = 4 and the capital of Australia is Sydney.", C),   # a contradiction outranks a verified part
+        ("2 + 2 = 4 and 3 + 3 = 7.", C),   # a contradiction outranks a verified part
         # facts
         ("The capital of Australia is Sydney.", C), ("Canberra is the capital of Australia.", V),
-        ("Paris is the capital of Spain today.", C), ("The capital of Atlantis is Poseidonia.", N),
+        ("Paris is the capital of Spain today.", N), ("Paris is the capital of Spain.", C), ("The capital of Atlantis is Poseidonia.", N),
         # ordinary sentences
         ("This plan has a strong market.", N), ("In 2019 there were 3 offices.", N), ("2 is 2", N),
         ("He ran 5 km in 20 min.", N), ("Version 2.5 is 2.5x faster", N))
@@ -2133,7 +2133,7 @@ def test_truth():
     code, out = run(cli.cmd_check, text="2 + 2 = 4 and that is fine.", file="", sources=[], search_url="", no_truth=False)
     check("cli check: nothing contradicted exits 0", code == 0 and "VERIFIED" in out, (code, out))
     code, _ = run(cli.cmd_check, text="", file="", sources=[], search_url="", no_truth=False)
-    check("cli check: needs --text or --file", isinstance(code, str) and "--text or --file" in code, code)
+    check("cli check: needs --text or --file (a usage error exits 2, not the contradiction code 1)", code == 2, code)
     code, _ = run(cli.cmd_check, text="x", file="", sources=[], search_url="https://s.example/", no_truth=False)
     check("cli check: a search URL without {q} is a one-line error", isinstance(code, str) and "{q}" in code, code)
     p = cli.build_parser()
@@ -2166,7 +2166,7 @@ def test_truth_regressions():
  ("Each 5 km is 30 min.",N),("He is 6 ft 2 in.",N),("12 divided by 4 equals 3.",V),("12 / 4 = 3",V),
  ("Divide 3 by 4 is 0.75.",N),("50% of 80 is 40 percent.",N),("2 x 3 is 6.",V),
  # false claims that must never be verified
- ("1 mile is 2 km.",C),("15% of 200 is 31.",C),("100 m in 10 s is 10 kg.",C),("7 / 0 = 1",C),
+ ("1 mile is 3 km.",C),("15% of 200 is 31.",C),("100 m in 10 s is 10 kg.",C),("7 / 0 = 1",C),
  ("2 + 2 = 5, and 3 + 3 = 6.",C),("3 + 3 = 6, and 2 + 2 = 5.",C),("The capital of Australia is Sydney.",C),
  ("Sydney is the capital of Australia.",C),("1 mile is about 3 km.",C),("10 + 10 is 20.4",C),
  ("1,000 + 1 is 1,002.",C),("1 hour is 60 seconds.",C),
@@ -2176,10 +2176,71 @@ def test_truth_regressions():
         check(f"truth regression: {s!r} -> {want}", got.label == want, (got.label, got.reason))
 
 
+def test_truth_regressions_2():
+    """Wrong verdicts found by the second S.A.N.I.T.Y. check (b7a4f8f), and inputs that kill the
+    mutants the suite let through: run-on quantities, maths words, clock times, negated or reported
+    maths, capitals under report or with qualifiers, 'for' products, correct roundings, ranges,
+    questions, and source matches inside words or inside longer sentences."""
+    import os
+    import tempfile
+    import candor.truth as t
+    V, C, U, N = t.VERIFIED, t.CONTRADICTED, t.UNSUPPORTED, t.NOT_CHECKED
+    tc = t.TruthChecker()
+    cases=[
+     # C1 run-on quantities
+     ("6 ft 2 in is 74 in.",N),("5 ft 10 in is 70 in.",N),("1 h 30 min is 90 min.",N),
+     # C2 a word before the expression
+     ("Twice 4 + 1 is 9.",N),("Negative 5 + 3 is -2.",N),("sqrt 16 + 2 is 6.",N),("\u221a16 + 2 is 6.",N),
+     ("log 100 + 1 is 3.",N),("Twice 2 km is 4000 m.",N),
+     # C3 clock times
+     ("The time 1:30 + 30 is 2:00.",N),
+     # C4 negated, reported or supposed maths
+     ("It is false that 2 + 2 is 5.",N),("It is not true that 7 x 8 is 54.",N),
+     ("Students often think 7 x 8 is 54, but it is 56.",N),("In Orwell's book the Party says 2 + 2 = 5.",N),
+     ("It is a myth that 1 mile is 2 km.",N),("If 2 + 2 is 5, then pigs fly.",N),
+     # C5 capitals under negation or report
+     ("Neither Sydney nor Melbourne is the capital of Australia.",N),("Canberra rather than Sydney is the capital of Australia.",N),
+     ("Canberra instead of Sydney is the capital of Australia.",N),("Tourists guess the capital of Australia is Sydney.",N),
+     ("Tourists sometimes suppose Toronto is the capital of Canada.",N),("A common error: the capital of Australia is Sydney.",N),
+     # C6 qualifiers after the claim
+     ("Milan is the capital of Italy when it comes to fashion.",N),("Toronto is the capital of Canada for hockey fans.",N),
+     ("Kyoto is the capital of Japan in the Heian period.",N),("The capital of France is Paris in Texas.",N),
+     # C7, C8
+     ("Working 8 h for 5 days is 40 h.",N),("Taking 5 mg for 2 days is 10 mg.",N),("1 mile is 1.5 km, roughly.",V),
+     # M1 correct rounding, M2 ranges, M3 questions
+     ("2 / 3 is 0.7.",N),("1 / 6 is 0.17.",N),("1 / 3 is 0.3.",N),("100 / 7 is 14.",N),("10 / 3 is 3.",N),
+     ("7 divided by 2 is 3, remainder 1.",N),("Pages 10-12 is 3.",N),("The capital of Australia is Sydney?",N),
+     # still decided
+     ("2 / 3 is 0.67.",V),("100 / 7 is 14.29.",V),("1000 / 7 is 140.",C),("The capital of Australia is Sydney.",C),
+     ("Sydney is the capital of Australia.",C),("The capital of Australia is Canberra.",V),("10 - 2 is 8.",V),
+     # mutants
+     ("10% of 4 + 2 is 6.",N),("2 ^ 3 + 1 is 9.",N),("1 km is 1000 m + 5 m.",N),("2 / 3 is 0.7.",N),
+     ("1 mile is about 1.8 km.",N),("1 mile is about 1.5 km.",V),("1 mile is about 3 km.",C),("100 m in 0 s is 5 m/s.",C),
+     ("5 km is 30 min.",N),("3.5.1 + 1 is 6.1.",N),("1 Mm is 1000 mm.",N),("2 x 10% of 50 is 5.",N),
+     ("2 x 100 m in 10 s is 10 m/s.",N),
+     ("In fashion, Milan is the capital of Italy.",N),("In fashion, the capital of Italy is Milan.",N),
+     ("2 + 2 = 5?",N),("2 + 1:30 is 3.",N),
+    ]
+    for s,want in cases:
+        got=tc.check(s)
+        check(f"truth regression 2: {s!r} -> {want}", got.label == want, (got.label, got.reason))
+    d=tempfile.mkdtemp(); open(os.path.join(d,"a.txt"),"w").write(
+     "It is not true that the moon is made of green cheese. The committee said the bridge was safe for heavy traffic only after repairs. "
+     "Atom ate the cake at the party yesterday. The heart is longing for the sea. Yes, we can. Water boils at sea level near this town.")
+    ts=t.TruthChecker(sources=[d])
+    src=[("The moon is made of green cheese.",N),("The committee said the bridge was safe for heavy traffic.",N),
+     ("Tom ate the cake at the party yesterday.",N),('He said "art is longing for the sea".',U),('Obama said "Yes we can" there.',V),
+     ('She said "Yes we can, always".',U),('The report "growth was very strong" and 2 + 2 = 5.',C),("Water boils at sea level near this town.",V),('He wrote "the heart is longing".',V),
+     ('He said "no" twice.',N)]
+    for s,want in src:
+        got=ts.check(s)
+        check(f"truth regression 2 (sources): {s!r} -> {want}", got.label == want, (got.label, got.reason))
+
+
 if __name__ == "__main__":
     tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
              test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates,
-             test_no_reply, test_truth, test_truth_regressions]
+             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2]
     if np is None:
         print("numpy or scikit-learn not installed: skipping the tier 2 probe tests "
               "(pip install numpy scikit-learn to run them)")

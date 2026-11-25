@@ -45,9 +45,9 @@ class Finding:
 # ---------------------------------------------------------------- numbers
 # a number: plain digits or comma-grouped thousands, optional decimals; never part of a word,
 # a date, a version or scientific notation
-_NUM = r"(?<![\w.,/])(-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|-?\.\d+)(?!\d|,\d|\.\d|[eE]\d)"
+_NUM = r"(?<![\w.,/:])(-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|-?\.\d+)(?!\d|,\d|\.\d|:\d|[eE]\d)"
 # what may follow a result: the end, punctuation, or a joining word; not a unit, 'percent' or more maths
-_AFTER = r"(?=\s*(?:$|[,;:!?)]|\.(?!\d)|(?:and|but|so|which|because|while|then)\b))"
+_AFTER = r"(?=\s*(?:$|[,;!?)]|\.(?!\d)|(?:and|but|so|which|because|while|then)\b))"
 _IS = r"\s+(?:is|are|equals?|makes|gives|comes to)\s+|\s*=\s*"
 _HEDGE = re.compile(r"\b(?:about|roughly|around|approximately|nearly|almost|approx)\b|~", re.I)
 
@@ -57,41 +57,65 @@ def _num(s):
 
 
 def _close(claimed_text, true, hedged=False):
-    """True if the claimed number matches: within rounding to the digits it was written with,
-    and within 2% of the true value (10% if hedged with 'about', 'roughly' and the like), so
-    '1 mile is 2 km' is wrong even though 1.61 rounds to 2."""
+    """VERIFIED, CONTRADICTED or None (no verdict) for a claimed number against the true value.
+    Not hedged: wrong beyond rounding to the digits written is contradicted; within rounding and
+    within 2% is verified; within rounding but more than 2% off ('1 mile is 2 km', '2/3 is 0.7')
+    is left without a verdict, because a correct rounding and a loose error look the same.
+    Hedged ('about', 'roughly', anywhere in the sentence): within 10% verified, beyond 30%
+    contradicted, between them no verdict."""
     claimed = _num(claimed_text)
     decimals = len(claimed_text.split(".")[1]) if "." in claimed_text else 0
-    err = abs(claimed - true)
-    if err <= 1e-9 * max(1.0, abs(true)):
-        return True
+    err, size = abs(claimed - true), abs(true)
+    if err <= 1e-9 * max(1.0, size):
+        return VERIFIED
     if hedged:
-        return err <= 0.10 * abs(true)
-    return err <= 0.5 * 10 ** -decimals and err <= 0.02 * abs(true)
+        return VERIFIED if err <= 0.10 * size else CONTRADICTED if err > 0.30 * size else None
+    if err > 0.5 * 10 ** -decimals:
+        return CONTRADICTED
+    return VERIFIED if err <= 0.02 * size else None
+
+
+_QUALIFY = (r"plus|minus|times|by|over|of|for|per|each|every|twice|double|triple|half|negative|sqrt|root|log|ln|sin|cos|tan|exp|"
+            r"square|squared|cube|cubed|sum|product|difference|quotient|average|mean|total")
 
 
 def _before_is_maths(text):
-    """True if the text just before an expression ends in an operator, so the expression is part of a chain."""
-    return bool(re.search(r"(?:[-+*/x\u00d7\u00f7=^]|\b(?:plus|minus|times|by|over|of))\s*$", text, re.I))
+    """True if the text just before an expression changes what it means: an operator or a maths word
+    ('twice', 'sqrt', 'of'), so the expression is part of something larger, or a number with a unit
+    ('6 ft' before '2 in'), so the quantity runs on."""
+    if re.search(r"(?:[-+*/x\u00d7\u00f7=^:\u221a]|\b(?:" + _QUALIFY + r"))\s*$", text, re.I):
+        return True
+    m = re.search(r"\d\s*([A-Za-z]+)\.?\s*$", text)
+    return bool(m and _unit_word(m.group(1)) is not None)
+
+
+# arithmetic and units are skipped in a sentence that negates, reports or supposes them
+_MATH_CUES = re.compile(r"\b(?:not|never|no|false|untrue|myth|wrong|wrongly|mistaken|mistakenly|error|think|thinks|"
+                        r"thought|believe|believes|believed|say|says|said|claim|claims|claimed|if|whether|suppose|"
+                        r"supposes|supposed|guess|guesses|assume|assumes|pretend|imagine|often|nor|rather|instead|"
+                        r"remainder)\b|n't", re.I)
 
 
 # ---------------------------------------------------------------- arithmetic
 _OPS = {"+": "+", "plus": "+", "-": "-", "minus": "-", "*": "*", "x": "*", "\u00d7": "*", "times": "*",
         "multiplied by": "*", "/": "/", "\u00f7": "/", "divided by": "/", "over": "/"}
 # '/' only with spaces around it: '3/4' and '24/7' are usually dates, fractions or slogans
-_OP = r"(?:\s*(\+|-|\*|\u00d7|\u00f7)\s*|\s+(x|/|plus|minus|times|multiplied by|divided by|over)\s+)"
+_OP = r"(?:\s*(\+|\*|\u00d7|\u00f7)\s*|\s+(x|/|-|plus|minus|times|multiplied by|divided by|over)\s+)"
 _ARITH = re.compile(_NUM + _OP + _NUM + r"(?:" + _IS + r")" + _NUM + _AFTER, re.I)
 _PCT = re.compile(_NUM + r"\s*(?:%|percent|per cent)\s+of\s+" + _NUM + r"(?:" + _IS + r")" + _NUM + _AFTER, re.I)
 
 
 def check_arithmetic(claim):
-    out = []
+    if _MATH_CUES.search(claim):
+        return []
+    out, hedged = [], bool(_HEDGE.search(claim))
     for m in _PCT.finditer(claim):
         if _before_is_maths(claim[:m.start()]):
             continue
         true = _num(m.group(1)) / 100 * _num(m.group(2))
-        ok = _close(m.group(3), true)
-        out.append(Finding(claim, VERIFIED if ok else CONTRADICTED, "arithmetic", f"{m.group(1)}% of {m.group(2)} is {true:g}"))
+        lab = _close(m.group(3), true, hedged)
+        if lab:
+            out.append(Finding(claim, lab, "arithmetic", f"{m.group(1)}% of {m.group(2)} is {true:g}"))
     for m in _ARITH.finditer(claim):
         if _before_is_maths(claim[:m.start()]):
             continue
@@ -101,9 +125,9 @@ def check_arithmetic(claim):
             out.append(Finding(claim, CONTRADICTED, "arithmetic", "division by zero has no value"))
             continue
         true = {"+": a + b, "-": a - b, "*": a * b, "/": a / b if b else 0}[op]
-        ok = _close(m.group(5), true)
-        out.append(Finding(claim, VERIFIED if ok else CONTRADICTED, "arithmetic",
-                           f"{m.group(1)} {op_text} {m.group(4)} is {true:g}"))
+        lab = _close(m.group(5), true, hedged)
+        if lab:
+            out.append(Finding(claim, lab, "arithmetic", f"{m.group(1)} {op_text} {m.group(4)} is {true:g}"))
     return out
 
 
@@ -176,7 +200,7 @@ _U = r"\s*([A-Za-z][A-Za-z/*\u00b7\u00b2\u00b3^\-\d]*?(?:\s+per\s+[A-Za-z]+)?)"
 _QTY = _NUM + _U
 _UEND = r"(?=[.,;:!?)]?(?:\s|$))"     # a unit ends at a space or the end, after optional punctuation
 _RATE = re.compile(_QTY + r"\s+(?:in|per|/|over|divided by)\s+" + _QTY + r"(?:" + _IS + r")" + _QTY + _UEND)
-_PROD = re.compile(_QTY + r"\s+(?:times|\*|x|for)\s+" + _QTY + r"(?:" + _IS + r")" + _QTY + _UEND)
+_PROD = re.compile(_QTY + r"\s+(?:times|\*|x)\s+" + _QTY + r"(?:" + _IS + r")" + _QTY + _UEND)
 _CONV = re.compile(_QTY + r"\s+(is(?:\s+equal\s+to|\s+about|\s+roughly|\s+around|\s+approximately|\s+nearly)?|equals|=|converts to)\s+"
                    + _QTY + _UEND)
 
@@ -202,7 +226,9 @@ def _runs_on(claim, end):
 
 
 def check_units(claim):
-    out, spans = [], []
+    if _MATH_CUES.search(claim):
+        return []
+    out, spans, hedged = [], [], bool(_HEDGE.search(claim))
     for rx, combine in ((_RATE, "/"), (_PROD, "*")):
         for m in rx.finditer(claim):
             if _runs_on(claim, m.end()) or _before_is_maths(claim[:m.start()]):
@@ -225,8 +251,9 @@ def check_units(claim):
                 out.append(Finding(claim, CONTRADICTED, "units",
                                    f"dimensions do not match: the result is {_dimtext(dims)}, the claim gives {_dimtext(q3[1])}"))
                 continue
-            ok = _close(m.group(5), true)
-            out.append(Finding(claim, VERIFIED if ok else CONTRADICTED, "units", f"the result is {true:g} {m.group(6)}"))
+            lab = _close(m.group(5), true, hedged)
+            if lab:
+                out.append(Finding(claim, lab, "units", f"the result is {true:g} {m.group(6)}"))
     for m in _CONV.finditer(claim):
         if any(a < m.end() and m.start() < b for a, b in spans):
             continue                                     # part of a rate or product already checked
@@ -238,8 +265,9 @@ def check_units(claim):
             # joined by 'is' are left unchecked rather than called wrong
             continue
         true = q1[0] * q1[2] / q3[2]
-        ok = _close(m.group(4), true, hedged=bool(_HEDGE.search(m.group(3))))
-        out.append(Finding(claim, VERIFIED if ok else CONTRADICTED, "units", f"{m.group(1)} {m.group(2)} is {true:g} {m.group(5)}"))
+        lab = _close(m.group(4), true, hedged)
+        if lab:
+            out.append(Finding(claim, lab, "units", f"{m.group(1)} {m.group(2)} is {true:g} {m.group(5)}"))
     return out
 
 
@@ -269,7 +297,8 @@ def _facts():
 _CUES = re.compile(r"\b(?:not|no|never|longer|myth|myths|think|thinks|thought|believe|believes|believed|said|says|"
                    r"say|claim|claims|claimed|some|many|was|were|used|until|former|formerly|moving|move|moved|"
                    r"will|would|might|may|could|if|whether|rumou?r|wrongly|false|mistakenly|mistake|assume|assumed|"
-                   r"misconception|before|after|once|then|historically|\d{3,4})\b|n't", re.I)
+                   r"misconception|before|after|once|then|historically|nor|rather|instead|than|guess|guesses|guessed|"
+                   r"suppose|supposes|supposed|error|errors|wrong|mistaken|sometimes|often|\d{3,4})\b|n't", re.I)
 _CONNECT = {"de", "del", "da", "do", "la", "el", "of", "the"}
 
 
@@ -301,8 +330,14 @@ _CAP_B = re.compile(r"\s+is the capital (?:city )?of (?:the )?(?=[A-Z])")
 
 
 def _ends_cleanly(rest):
-    """After the name: nothing that would change which place is meant ('Paris, Texas', 'France and Texas')."""
-    return not re.match(r"\s*(?:,|&|\band\b|\bor\b)\s*[A-Z]|-", rest)
+    """After the name the sentence must end: anything more ('Paris, Texas', 'Paris in Texas',
+    'Milan ... when it comes to fashion') can change which place or which sense is meant."""
+    return bool(re.fullmatch(r"\s*[.!]?[\"')\]\u201d\u2019]*\s*", rest))
+
+
+def _starts_cleanly(before):
+    """Before the claim only the start of the sentence (an opening quote at most)."""
+    return bool(re.fullmatch(r"[\s\"'(\u201c\u2018]*", before))
 
 
 def check_facts(claim):
@@ -311,6 +346,8 @@ def check_facts(claim):
     caps, names, wrong = _facts()
     out = []
     for m in _CAP_A.finditer(claim):
+        if not _starts_cleanly(claim[:m.start()]):
+            continue
         country, end = _name_at(claim, m.end())
         mi = re.match(r"\s+is\s+(?=[A-Z])", claim[end:])
         if not mi:
@@ -321,7 +358,7 @@ def check_facts(claim):
     for m in _CAP_B.finditer(claim):
         before = claim[:m.start()]
         cm = re.search(r"([A-Z][\w'.-]*(?:\s+(?:(?:de|del|da|do|la|el)\s+)?[A-Z][\w'.-]*)*)$", before)
-        if not cm or re.search(r"(?:,|&|\band|\bor)\s*$", before[:cm.start()]):
+        if not cm or not _starts_cleanly(before[:cm.start()]):
             continue
         country, end = _name_at(claim, m.end())
         if _ends_cleanly(claim[end:]):
@@ -342,8 +379,14 @@ def _capital(claim, country, city, caps, names, wrong):
 
 # ---------------------------------------------------------------- sources and search
 def _norm(text):
-    t = text.replace("\u201c", '"').replace("\u201d", '"').replace("\u2018", "'").replace("\u2019", "'")
-    return " ".join(t.split()).lower()
+    """Words only, lowercased, padded with spaces so a match never starts or ends inside a word
+    ('art' is not found in 'heart'); punctuation does not count ('Yes we can' == 'Yes, we can')."""
+    t = text.replace("\u2019", "'").replace("\u2018", "'").lower()
+    return " " + " ".join(re.findall(r"[^\W_]+(?:'[^\W_]+)?", t)) + " "
+
+
+def _sentences(text):
+    return [_norm(x) for x in re.split(r"(?<=[.!?])[\"'\u201d\u2019)]*\s+|\n\s*\n", text) if x.strip()]
 
 
 _QUOTE = re.compile(r'["\u201c]([^"\u201d]{8,})["\u201d]')
@@ -375,8 +418,10 @@ def check_sources(claim, corpus):
                        Finding(claim, UNSUPPORTED, "sources", f"quoted passage not found in the sources: {q!r}"))
         return out
     if len(claim.split()) >= 6:
-        sentence = claim.strip().rstrip(".")
-        hit = next((name for name, text in corpus if _norm(sentence) in _norm(text)), None)
+        # the whole claim must be a whole sentence of a source, so 'It is not true that X.' never
+        # verifies X, and a sentence with a condition cut off never matches its shorter form
+        sentence = _norm(claim)
+        hit = next((name for name, text in corpus if sentence in _sentences(text)), None)
         if hit:
             return [Finding(claim, VERIFIED, "sources", "the sentence appears in the sources", hit)]
     return []
@@ -437,6 +482,8 @@ class TruthChecker:
         """One label for the sentence from every part checked: contradicted if any part is wrong;
         otherwise unsupported if any quote was not found; otherwise verified if any part was
         confirmed; otherwise not checked."""
+        if claim.rstrip().rstrip("\"'\u201d\u2019)").endswith("?"):
+            return Finding(claim, NOT_CHECKED, "", "a question, not a claim")
         found = (check_arithmetic(claim) + check_units(claim) + check_facts(claim)
                  + check_sources(claim, self.corpus) + check_search(claim, self.search_url))
         for label in (CONTRADICTED, UNSUPPORTED, VERIFIED):

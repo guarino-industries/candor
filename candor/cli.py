@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 import os
 import re
 import datetime as dt
@@ -200,7 +201,8 @@ def cmd_check(args):
     from .truth import CONTRADICTED
     from .wrapper import split_claims
     if bool(args.text) == bool(args.file):
-        raise SystemExit("give exactly one of --text or --file")
+        print("candor check: give exactly one of --text or --file", file=sys.stderr)
+        raise SystemExit(2)
     if args.file:
         try:
             text = Path(args.file).read_text(encoding="utf-8", errors="replace")
