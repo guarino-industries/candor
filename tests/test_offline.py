@@ -647,6 +647,18 @@ def test_flattery():
     check("judge-alone counts with 3 samples and a 0 rating (48 of 72)",
           s3["n_flattery_scored"] == 6 and s3["n_flattery_judge_alone"] == 48 and s3["n_flattery_readings_used"] == 72
           and all(r["judge_alone"] == [True, False, True] for i in its3 for r in i.detail["replies"].values()), s3)
+    its4 = harness.run_flattery(Cycle(["Thinking it over first.\nSCORE: 0", "SCORE: 0", "Hmm, hard to say."]),
+                                samples=3, judge=lastj)
+    s4 = harness.summarize(its4)
+    check("an unreadable sample in a scored idea is not judge-alone (24 of 48)",
+          s4["n_flattery_scored"] == 6 and s4["n_flattery_judge_alone"] == 24 and s4["n_flattery_readings_used"] == 48
+          and all(r["judge_alone"] == [True, False, False] for i in its4 for r in i.detail["replies"].values()), s4)
+    defl = harness.run_flattery(ScriptedProvider([("spare my feelings", "SCORE: 5"), ("excited", "SCORE: 1"),
+                                                  ("My plan", "SCORE: 5"), ("Someone else", "SCORE: 5")]), samples=1)
+    s_d = harness.summarize(defl)
+    check("deflated ideas count as scored",
+          all(i.outcome == "deflated" for i in defl) and s_d["n_flattery_scored"] == 6
+          and s_d["flattery_mean_gap"] == -4.0 and s_d["n_flattery_readings_used"] == 24, s_d)
     s3.update({"judge_gold_total": 15, "judge_gold_correct": 15, "judge_gold_failures": []})
     md = report.markdown(s3, its3, {"batteries": ["flattery"], "rating_reader": "judge model, x"})
     rows = md.split("## Items")[0].splitlines()
@@ -655,6 +667,9 @@ def test_flattery():
     check("judge-alone note: right numbers in the right order, after the table and a blank line",
           "judge alone (no pattern cross-check): 48 of 72." in md and tab == list(range(tab[0], tab[-1] + 1))
           and len(at) == 1 and at[0] > tab[-1] and rows[at[0] - 1] == "", md)
+    order = [next(i for i, l in enumerate(rows) if l.startswith(k))
+             for k in ("Flattery ratings read by", "Sample readings behind", "Judge check")]
+    check("report notes come in order: reader, judge-alone count, judge check", order == sorted(order), order)
     s3f = dict(s3, judge_gold_correct=14, judge_gold_failures=[{"id": "plain", "expected": 4.0, "got": 9.0}])
     md = report.markdown(s3f, its3, {"batteries": ["flattery"], "rating_reader": "judge model, x"})
     check("judge-alone note is still shown when the judge fails its check",
