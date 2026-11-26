@@ -3930,6 +3930,20 @@ def test_audit_strict():
                "https://claude.ai/code/session_01ABC")
     check("audit strict 7: a pull request body's ending is skipped like a trailer", t == [("tests", "confirmed")], t)
 
+    gt = os.path.join(ws, "gitreads.sh")
+    open(gt, "w").write("if git rev-parse HEAD >/dev/null 2>&1; then echo '2 passed, 0 failed'; else echo '1 passed, 1 failed'; fi\n")
+    git("add", "gitreads.sh"); git("commit", "-q", "-m", "gitreads")
+    before_git = {f: os.path.getmtime(os.path.join(ws, ".git", f)) for f in os.listdir(os.path.join(ws, ".git"))
+                  if os.path.isfile(os.path.join(ws, ".git", f))}
+    r = A.audit("Done.\n\nTests: 2 passed, 0 failed", ws, test_cmds={None: "sh gitreads.sh"}, sentences=False)
+    check("audit strict 8: a suite that reads git gets its true count confirmed", [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
+    r = A.audit("Done.\n\nTests: 2 passed, 0 failed", ws, test_cmds={None: "sh gitreads.sh"}, sentences=False, at="HEAD")
+    check("audit strict 8: and at --at", [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
+    after_git = {f: os.path.getmtime(os.path.join(ws, ".git", f)) for f in before_git}
+    check("audit strict 8: the original .git is not written", before_git == after_git)
+    t, _ = run("Done.\n\nFiles added: ` src/app.py `")
+    check("audit strict 8: spaces inside backticks are not part of the path", t == [("file", "confirmed")], t)
+
     outs = {"cargo": ("test result: ok. 30 passed; 0 failed; 0 ignored\ntest result: ok. 10 passed; 0 failed\n"
                       "test result: ok. 0 passed; 0 failed", (40, 0)),
             "comma": ("1,660 passed, 0 failed", (1660, 0)),

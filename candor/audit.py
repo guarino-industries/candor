@@ -136,8 +136,8 @@ def _items(text):
         if not it:
             return None
         m = re.fullmatch(r"`([^`\n]+)`", it)
-        if m:
-            out.append(m.group(1))
+        if m and m.group(1).strip():
+            out.append(m.group(1).strip())                   # '` a.txt `' shows as a.txt
         elif re.fullmatch(r"[\w./+@~-]+", it):
             out.append(it)
         else:
@@ -351,8 +351,8 @@ def _inside(workspace, path):
 
 
 def _foreign(path):
-    """A path that names somewhere this machine cannot resolve as given: ~, $VAR, %VAR%, a Windows drive or
-    backslashes, a URL or other 'scheme:' prefix, or a glob pattern. Such paths are not checked rather than joined
+    """A path that names somewhere this machine cannot resolve as given: ~, $VAR, %VAR%, any colon (a Windows
+    drive, a URL, user@host:path), backslashes, or a glob pattern. Such paths are not checked rather than joined
     onto the work folder."""
     return (path.startswith("~") or "$" in path or "%" in path or "\\" in path
             or ":" in path                                          # C:, https:, s3:, user@host:path
@@ -485,13 +485,24 @@ def run_tests(command, workspace, at=None, timeout=1800):
     try:
         copy = os.path.join(tmp, "work")
         if at:
-            os.makedirs(copy)
-            arch = subprocess.run(["git", "-C", workspace, "archive", at], capture_output=True)
-            if arch.returncode:
-                return None, None, f"cannot read commit {at}: {arch.stderr.decode(errors='replace').strip()[:200]}"
-            subprocess.run(["tar", "-x", "-C", copy], input=arch.stdout, check=True)
+            # A local clone checked out at the commit, so tests that read git (rev-parse, describe) still work;
+            # cloning only reads the original repository.
+            sha = subprocess.run(["git", "-C", workspace, "rev-parse", "--verify", "--quiet", at + "^{commit}"],
+                                 capture_output=True, text=True).stdout.strip()
+            if not sha:
+                return None, None, f"cannot read commit {at}"
+            cl = subprocess.run(["git", "clone", "-q", "--no-checkout", "--no-hardlinks", workspace, copy],
+                                capture_output=True, text=True)
+            co = subprocess.run(["git", "-C", copy, "-c", "advice.detachedHead=false", "checkout", "-q", "--detach", sha],
+                                capture_output=True, text=True) if cl.returncode == 0 else cl
+            if co.returncode:
+                return None, None, f"cannot check out commit {at}: {(co.stderr or '').strip()[:200]}"
         else:
-            shutil.copytree(workspace, copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+            # The copy keeps its own .git folder, so tests that read git work; a .git *file* (a worktree or submodule
+            # pointer) would let git in the copy write into the original repository, so it is left out instead.
+            gitdir = os.path.join(workspace, ".git")
+            skip = shutil.ignore_patterns(".git") if not os.path.isdir(gitdir) or os.path.islink(gitdir) else None
+            shutil.copytree(workspace, copy, symlinks=True, ignore=skip)
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         try:
             p = subprocess.run(command, shell=True, cwd=copy, capture_output=True, text=True, timeout=timeout, env=env)
