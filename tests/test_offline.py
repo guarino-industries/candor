@@ -3734,6 +3734,13 @@ def test_audit_sanity_1():
     t = labels("47 regression assertions added: 12 offline assertions pass.", "ok.py")
     check("audit S1: 'N assertions added' is not a total", t == [("tests", "confirmed")], t)
 
+    t = labels("Tests: 12 offline assertions pass (12 without numpy or\nscikit-learn).", "ok.py")
+    check("audit S1: a claim wrapped across lines keeps its bracket", t == [("tests", "confirmed"), ("tests", "not checked")]
+          and "no test command" in A.audit("12 tests pass (12 without numpy or\nscikit-learn).", ws,
+                                           sentences=False)["claims"][1]["reason"], t)
+    t = labels("Bare totals ('626 assertions') are read. I don't know; 12 tests pass.", "ok.py")
+    check("audit S1: a single-quoted example is a quotation, an apostrophe is not", t == [("tests", "confirmed"), ("tests", "not checked")], t)
+
     class Reviewer:
         name = "stub"
         def __init__(self, reply): self.reply = reply

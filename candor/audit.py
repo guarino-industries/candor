@@ -75,10 +75,13 @@ def _hexy(s):
     return bool(re.search(r"[a-f]", s, re.I)) and bool(re.search(r"\d", s))
 
 
+_BREAK = re.compile(r"(?<=[.!?;])\s+|\n\s*\n|\n(?=\s*(?:[-*\u2022]|\d+[.)])\s)")   # a single newline is only wrapping
+
+
 def _sentence_at(report, pos):
-    starts = [m.end() for m in re.finditer(r"(?<=[.!?;])\s+|\n+", report) if m.end() <= pos]
+    starts = [m.end() for m in _BREAK.finditer(report) if m.end() <= pos]
     start = starts[-1] if starts else 0
-    m = re.compile(r"(?<=[.!?;])\s|\n").search(report, pos)
+    m = _BREAK.search(report, pos)
     return report[start:m.start() if m else len(report)], start
 
 
@@ -87,9 +90,10 @@ def _not_now(report, m):
     or qualified outside the 'N (M without X)' form), or None."""
     sent, start = _sentence_at(report, m.start())
     before = sent[:m.start() - start]
-    if before.count('"') % 2 or before.count("\u201c") > before.count("\u201d") or before.count("`") % 2:
+    if before.count('"') % 2 or before.count("\u201c") > before.count("\u201d") or before.count("`") % 2 \
+            or any(q.start() < m.start() - start < q.end() for q in re.finditer(r"(?<!\w)'[^'\n]+'(?!\w)", sent)):
         return "the count is inside a quotation"
-    bare = re.sub(r"\([^)]*\)", " ", sent)
+    bare = re.sub(r"\([^)]*(?:\)|$)", " ", sent)
     if _NOT_NOW.search(bare):
         return "the sentence is about another time or a condition, not the work as it is"
     if _QUALIFIER.search(bare):
