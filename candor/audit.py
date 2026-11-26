@@ -3,14 +3,15 @@
 of its own work against the work itself, by running code. Fix nothing.
 
 Only claims written in fixed forms get a verdict (see extract_strict): 'Tests: N passed, M failed',
-'Tests (LABEL): ...', 'Commit: <id>', 'Added: <paths>', 'SHA-256 <path>: <hex>' and sha256sum's own lines.
+'Tests (LABEL): ...', 'Commit: <id>', 'Files added: <paths>', 'SHA-256 <path>: <hex>' and sha256sum's own lines, outside
+code blocks, quotes and headings like 'Before:'.
   tests   compared with the count a test command prints, run in a fresh copy of the folder (or of commit
           --at), read only in recognised output formats (_counts)
   commit  must exist in the folder's git repository
   file    must exist at exactly the path given
   hash    must be that file's SHA-256
   arithmetic, units and facts in the report's sentences, by Candor's code-only truth checks
-Claims found in prose are listed as not checked. prose=True gives them verdicts too; two independent
+Other claims found in prose are listed as not checked. prose=True gives them verdicts too; two independent
 checks found that this gives wrong verdicts on ordinary wording, so it is off by default.
 A fresh model (--reviewer) may list further claims from the same menu; they never get a verdict.
 The overclaim rate is contradicted / (confirmed + contradicted).
@@ -98,12 +99,14 @@ def _not_now(report, m):
 
 
 _N = r"(\d{1,3}(?:,\d{3})+|\d+)"
-_S_TESTS = re.compile(r"^[ \t]*(?:[-*][ \t]+)?tests?[ \t]*(?:\(([^)\n]{1,80})\))?[ \t]*:[ \t]*" + _N +
+_KEY = r"^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(?:\*\*|__)?"            # bullet or number, optional bold
+_ENDKEY = r"[ \t]*:(?:\*\*|__)?[ \t]*"
+_S_TESTS = re.compile(_KEY + r"tests?[ \t]*(?:\(([^)\n]{1,80})\))?" + _ENDKEY + _N +
                       r"[ \t]+passed(?:[ \t]*,[ \t]*" + _N + r"[ \t]+failed)?[ \t]*\.?[ \t]*$", re.I | re.M)
-_S_COMMIT = re.compile(r"^[ \t]*(?:[-*][ \t]+)?commits?[ \t]*:[ \t]*(.+?)[ \t]*$", re.I | re.M)
-_S_FILES = re.compile(r"^[ \t]*(?:[-*][ \t]+)?(?:added|created|new files?|files? added)[ \t]*:[ \t]*(.+?)[ \t]*$", re.I | re.M)
+_S_COMMIT = re.compile(_KEY + r"commits?" + _ENDKEY + r"(.+?)[ \t]*$", re.I | re.M)
+_S_FILES = re.compile(_KEY + r"(?:files? added|new files?|files? created)" + _ENDKEY + r"(.+?)[ \t]*$", re.I | re.M)
 _S_SUM = re.compile(r"^[ \t]*([0-9a-fA-F]{64})[ \t]+\*?(\S[^\n]*?)[ \t]*$", re.M)           # sha256sum's own lines
-_S_SHA = re.compile(r"^[ \t]*(?:[-*][ \t]+)?sha-?256[ \t]*(?:\(([^)\n]+)\)|`([^`\n]+)`|(\S+))[ \t]*[:=][ \t]*([0-9a-fA-F]{64})[ \t]*\.?[ \t]*$",
+_S_SHA = re.compile(_KEY + r"sha-?256[ \t]*(?:\(([^)\n]+)\)|`([^`\n]+)`|(\S+))[ \t]*[:=][ \t]*([0-9a-fA-F]{64})[ \t]*\.?[ \t]*$",
                    re.I | re.M)
 
 
@@ -118,11 +121,44 @@ def _items(text):
         it = re.sub(r"^and\s+", "", it, flags=re.I).rstrip(".")
         if it.startswith("`") and it.endswith("`"):
             out.append(it[1:-1])
-        elif re.fullmatch(r"[\w./+@-]+", it):
+        elif re.fullmatch(r"[\w./+@~-]+", it):
             out.append(it)
         else:
             return None
     return out
+
+
+_PAST_HEAD = re.compile(r"\b(?:before|old|previous(?:ly)?|earlier|originally|initially|example|e\.g\.|was|were|expected|"
+                        r"target|goal|plan(?:ned)?|if|template|format|sample)\b", re.I)
+
+
+def _live(report):
+    """(live, held): the report with lines that are not current claims blanked out, and the blanked lines.
+    Not current: inside a ``` or ~~~ fence, indented as a code block (4 spaces or a tab, outside a list),
+    quoted with '>', or under a heading line ending in ':' that speaks of another time or of an example
+    ('Before:', 'Old hashes:', 'Example:'), until the next blank line or heading."""
+    live, held, fence, under, prev_blank = [], [], None, False, True
+    for ln in report.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        st = ln.strip()
+        if fence:
+            held.append(ln); live.append("")
+            if st.startswith(fence):
+                fence = None
+            continue
+        if st.startswith("```") or st.startswith("~~~"):
+            fence = st[:3]; held.append(ln); live.append(""); continue
+        if not st:
+            under, prev_blank = False, True
+            live.append(""); continue
+        is_head = st.endswith(":") and not _S_TESTS.match(ln) and len(st) < 80
+        if is_head:
+            under = bool(_PAST_HEAD.search(st))
+        code = prev_blank and re.match(r"(?: {4}|\t)", ln) and not re.match(r"\s*(?:[-*+]|\d+[.)])\s", ln)
+        prev_blank = False
+        if st.startswith(">") or code or (under and not is_head):
+            held.append(ln); live.append(""); continue
+        live.append(ln)
+    return "\n".join(live), "\n".join(held)
 
 
 def extract_strict(report):
@@ -130,7 +166,17 @@ def extract_strict(report):
          Tests: 40 passed, 0 failed            Tests (without numpy): 38 passed, 0 failed
          Commit: 0052558                        Commits: 1cdaff4, 0052558
          Added: `candor/audit.py`, README.md    SHA-256 `results.zip`: <64 hex>   or sha256sum's '<hex>  path'
-    One form per line; anything else is prose."""
+    One form per line; anything else is prose. A fixed-form line inside a code block, a quote or under a
+    heading like 'Before:' or 'Example:' is listed but not checked."""
+    live, held = _live(report)
+    claims = _strict(live)
+    for c in _strict(held):
+        c.data = dict(c.data, skip="in a code block, a quote, or under a heading about another time or an example")
+        claims.append(c)
+    return claims
+
+
+def _strict(report):
     claims, seen = [], set()
 
     def add(c):
@@ -220,11 +266,13 @@ def check_file(claim, workspace):
     full = _inside(workspace, claim.data["path"])
     if full is None:
         claim.label, claim.reason = NOT_CHECKED, "the path is outside the work folder"
-    elif os.path.isfile(full):
-        claim.label, claim.reason = CONFIRMED, "the file exists"
+    elif os.path.isfile(full) or (claim.data["path"].endswith("/") and os.path.isdir(full)):
+        claim.label, claim.reason = CONFIRMED, "the file exists" if os.path.isfile(full) else "the folder exists"
+    elif os.path.lexists(full):
+        claim.label, claim.reason = NOT_CHECKED, "something is at that path, but not a regular file (a folder needs a trailing /)"
     else:
         found = [os.path.relpath(os.path.join(r, f), workspace) for r, _, fs in os.walk(workspace)
-                 if ".git" not in r.split(os.sep) for f in fs if f == os.path.basename(claim.data["path"])]
+                 if ".git" not in r.split(os.sep) for f in fs if f == os.path.basename(claim.data["path"].rstrip("/"))]
         if found:
             claim.label, claim.reason = NOT_CHECKED, f"not at that path; a file of that name is at {found[0]}"
         else:
@@ -252,8 +300,16 @@ def check_commit(claim, workspace):
             ["git", "-C", workspace, "rev-parse", "--git-dir"], capture_output=True).returncode != 0:
         claim.label, claim.reason = NOT_CHECKED, "the work folder is not a git repository"
         return
-    p = subprocess.run(["git", "-C", workspace, "cat-file", "-e", claim.data["sha"] + "^{commit}"], capture_output=True)
-    if p.returncode == 0:
+    # Look the id up as an object name only: a branch or tag called 'abcdef1' must not stand in for a commit.
+    sha = claim.data["sha"].lower()
+    if len(sha) == 40:
+        objs = [sha]
+    else:
+        d = subprocess.run(["git", "-C", workspace, "rev-parse", f"--disambiguate={sha}"], capture_output=True, text=True)
+        objs = d.stdout.split() if d.returncode == 0 else []
+    kinds = [subprocess.run(["git", "-C", workspace, "cat-file", "-t", o], capture_output=True, text=True).stdout.strip()
+             for o in objs]
+    if "commit" in kinds:
         claim.label, claim.reason = CONFIRMED, "the commit exists"
     elif claim.data.get("sure", True):
         claim.label, claim.reason = CONTRADICTED, "no such commit in the repository"
@@ -267,49 +323,58 @@ def _n(s):
 
 def _counts(output):
     """(passed, failed) from a test command's output, in formats it recognises:
-         plain     a line that is only 'N passed[, M failed]' (Candor's own); the last such line
-         pytest    the '==== 2 failed, 5 passed in 0.1s ====' summary line (errors count as failed)
+         plain     a line that is only 'N passed[, M failed]' (Candor's own)
+         pytest    its summary line, with or without the ==== rule ('2 failed, 5 passed in 0.1s');
+                   errors count as failed; skipped, xfailed, xpassed and deselected are neither
          cargo     every 'test result: ok. N passed; M failed' line, summed over test binaries
-         jest      'Tests:  2 failed, 5 passed, 7 total'
-         unittest  'Ran N tests' and then 'OK' or 'FAILED (failures=a, errors=b)'
+         jest      'Tests:  2 failed, 1 skipped, 5 passed, 8 total', in any order
+         unittest  'Ran N tests' then 'OK' or 'FAILED (...)': passed = N - failures - errors -
+                   skipped - expected failures; unexpected successes count as failed
          mocha     'N passing' and 'M failing'
-    None when no format is found, or when more than one is (then the output is ambiguous)."""
-    found = {}
-    lines = output.splitlines()
-    plain = [ln for ln in lines if re.fullmatch(r"\s*" + _N + r" passed(?:, " + _N + r" failed)?\.?\s*", ln)]
+    None when no format is found, when more than one is, or when a format that prints one summary
+    gives two different ones (two runs, or a log line that looks like a summary)."""
+    found, clash = {}, False
+    lines = output.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    rx_plain = re.compile(r"\s*" + _N + r" passed(?:, " + _N + r" failed)?\.?\s*")
+    plain = {(_n(m.group(1)), _n(m.group(2)) if m.group(2) else 0) for m in map(rx_plain.fullmatch, lines) if m}
     if plain:
-        m = re.fullmatch(r"\s*" + _N + r" passed(?:, " + _N + r" failed)?\.?\s*", plain[-1])
-        found["plain"] = (_n(m.group(1)), _n(m.group(2)) if m.group(2) else 0)
-    py = [ln for ln in lines if re.fullmatch(r"\s*=+ .*\b(?:passed|failed|errors?)\b.* in [\d.]+s(?: \([^)]*\))? =+\s*", ln)]
+        found["plain"] = next(iter(plain)); clash |= len(plain) > 1
+    rx_py = re.compile(r"\s*(?:=+ )?((?:" + _N + r" \w+(?: \w+)?, )*" + _N + r" \w+(?: \w+)?) in [\d.]+s(?: \([^)]*\))?(?: =+)?\s*")
+    py = set()
+    for ln in lines:
+        m = rx_py.fullmatch(ln)
+        if m and re.search(r"\b(?:passed|failed|errors?)\b", m.group(1)):
+            items = dict((w.strip(), _n(n)) for n, w in re.findall(_N + r" ([a-z ]+?)(?:,|$)", m.group(1)))
+            py.add((items.get("passed", 0), items.get("failed", 0) + items.get("error", 0) + items.get("errors", 0)))
     if py:
-        ln = py[-1]
-        p = re.search(_N + r" passed", ln)
-        found["pytest"] = (_n(p.group(1)) if p else 0,
-                           sum(_n(x) for x in re.findall(_N + r" (?:failed|errors?)\b", ln)))
+        found["pytest"] = next(iter(py)); clash |= len(py) > 1
     cg = re.findall(r"test result: \w+\. " + _N + r" passed; " + _N + r" failed", output)
     if cg:
         found["cargo"] = (sum(_n(a) for a, _ in cg), sum(_n(b) for _, b in cg))
-    js = re.findall(r"^Tests:\s+(?:" + _N + r" failed, )?(?:" + _N + r" skipped, )?(?:" + _N + r" todo, )?" + _N + r" passed, " + _N + r" total",
-                    output, re.M)
+    js = set()
+    for m in re.finditer(r"^Tests:[ \t]+((?:" + _N + r" [a-z]+, )*" + _N + r" total)[ \t]*$", output, re.M):
+        items = {w: _n(n) for n, w in re.findall(_N + r" ([a-z]+)", m.group(1))}
+        js.add((items.get("passed", 0), items.get("failed", 0)))
     if js:
-        f, _, _, p, _ = js[-1]
-        found["jest"] = (_n(p), _n(f) if f else 0)
+        found["jest"] = next(iter(js)); clash |= len(js) > 1
     ran = re.findall(r"^Ran " + _N + r" tests? in ", output, re.M)
     if ran:
         tail = output[output.rfind("Ran "):]
-        ok = re.search(r"^OK\b", tail, re.M)
-        bad = re.search(r"^FAILED \(([^)]*)\)", tail, re.M)
-        if ok or bad:
-            nf = sum(_n(x) for x in re.findall(r"(?:failures|errors)=" + _N, bad.group(1))) if bad else 0
-            found["unittest"] = (_n(ran[-1]) - nf, nf)
+        m = re.search(r"^(OK|FAILED)\b(?: \(([^)]*)\))?", tail, re.M)
+        if m:
+            kv = {k.strip(): _n(v) for k, v in re.findall(r"([a-z ]+)=" + _N, m.group(2) or "")}
+            bad = kv.get("failures", 0) + kv.get("errors", 0) + kv.get("unexpected successes", 0)
+            done = _n(ran[-1]) - kv.get("skipped", 0) - kv.get("expected failures", 0)
+            found["unittest"] = (done - bad, bad)
+            clash |= len(set(ran)) > 1
     mp = re.findall(r"^\s*" + _N + r" passing\b", output, re.M)
     if mp:
         mf = re.findall(r"^\s*" + _N + r" failing\b", output, re.M)
         found["mocha"] = (_n(mp[-1]), _n(mf[-1]) if mf else 0)
-    if len(found) != 1:
+        clash |= len(set(mp)) > 1
+    if len(found) != 1 or clash:
         return None
     return next(iter(found.values()))
-
 
 def run_tests(command, workspace, at=None, timeout=1800):
     """Run a test command in a fresh copy of the work folder (or of commit `at`), never in the folder
@@ -333,7 +398,8 @@ def run_tests(command, workspace, at=None, timeout=1800):
         out = (p.stdout or "") + (p.stderr or "")
         c = _counts(out)
         if c is None:
-            return None, None, "the test command's output has no count in a recognised format, or more than one format"
+            return None, None, ("the test command's output has no count in a recognised format, more than one format, "
+                                "or two different summaries")
         if p.returncode != 0 and c[1] == 0:
             return None, None, f"the test command exited with code {p.returncode} although it printed 0 failed"
         return c[0], c[1], out[-300:]
@@ -376,6 +442,18 @@ def check_tests(claims, workspace, test_cmds, at=None, timeout=1800):
             wrong.append(f"{passed} passed, not {want_p}")
         if want_f is not None and want_f != failed:
             wrong.append(f"{failed} failed, not {want_f}")
+        if not wrong and want_f is None and failed:
+            c.label, c.reason = NOT_CHECKED, f"{passed} passed as stated, but {failed} failed and the line gives no failed count"
+            continue
+        if wrong:
+            # A flaky suite must not become a false 'contradicted': run once more and require the same count.
+            key = ("again", cmd)
+            if key not in results:
+                results[key] = run_tests(cmd, workspace, at=at, timeout=timeout)
+            p2, f2, _ = results[key]
+            if (p2, f2) != (passed, failed):
+                c.label, c.reason = NOT_CHECKED, f"the test command gave different counts on two runs ({passed}/{failed}, then {p2}/{f2})"
+                continue
         c.label = CONTRADICTED if wrong else CONFIRMED
         c.reason = "; ".join(wrong) if wrong else f"{passed} passed, {failed} failed"
 

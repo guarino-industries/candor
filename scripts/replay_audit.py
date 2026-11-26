@@ -1,6 +1,9 @@
 """Replay `candor audit` over every commit message of a repository, each at its own commit.
 
-Usage: python scripts/replay_audit.py REPO OUT.json   (put OUT.json outside REPO) [--test-cmd CMD] [--test-cmd-for LABEL=CMD ...]
+Usage: python scripts/replay_audit.py REPO OUT.json [--prose]   (put OUT.json outside REPO)
+
+Without --prose only fixed-form lines get a verdict (see candor/audit.py); messages that state counts in
+sentences need --prose, which is experimental. [--test-cmd CMD] [--test-cmd-for LABEL=CMD ...]
 
 With no --test-cmd, Candor's own suites are used: the offline tests, and the same
 tests with numpy and scikit-learn hidden for counts qualified "without numpy or

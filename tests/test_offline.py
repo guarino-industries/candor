@@ -3788,13 +3788,13 @@ def test_audit_strict():
     t, r = run(prose)
     check("audit strict: claims in prose are listed, never given a verdict", t and all(l == "not checked" for _, l in t)
           and r["checked"] == 0, t)
-    t, _ = run(f"Tests: 38 passed, 2 failed\nCommit: {head}\nAdded: `src/app.py`")
+    t, _ = run(f"Tests: 38 passed, 2 failed\nCommit: {head}\nFiles added: `src/app.py`")
     check("audit strict: fixed-form lines are confirmed", t == [("tests", "confirmed"), ("commit", "confirmed"), ("file", "confirmed")], t)
-    t, _ = run("Tests: 40 passed, 0 failed\nCommit: 1234abc\nAdded: src/ghost.py, `docs/my notes.md`")
+    t, _ = run("Tests: 40 passed, 0 failed\nCommit: 1234abc\nFiles added: src/ghost.py, `docs/my notes.md`")
     check("audit strict: false fixed-form lines are contradicted",
           t == [("tests", "contradicted"), ("commit", "contradicted"), ("file", "contradicted"), ("file", "contradicted")], t)
-    t, _ = run("Tests: 38 passed\n- Commits: 1234abc, deadbeef\nAdded: retries and timeouts\nCommit: see below")
-    check("audit strict: a list that is prose is not a fixed form", t == [("tests", "confirmed"), ("commit", "contradicted"),
+    t, _ = run("Tests: 38 passed\n- Commits: 1234abc, deadbeef\nFiles added: retries and timeouts\nCommit: see below")
+    check("audit strict: a list that is prose is not a fixed form", t == [("tests", "not checked"), ("commit", "contradicted"),
                                                                          ("commit", "contradicted")], t)
     h = hashlib.sha256(b"x\n").hexdigest()
     t, _ = run(f"{h}  src/app.py\nSHA-256 `src/app.py`: {'0' * 64}\nsha256(src/app.py) = {h}")
@@ -3811,6 +3811,40 @@ def test_audit_strict():
     t, _ = run("The tests are green.", reviewer=Reviewer())
     check("audit strict: a reviewer's invention never becomes a verdict", t == [("tests", "not checked"), ("commit", "not checked")], t)
 
+    t, _ = run("Created: 2026-11-26\nAdded: Node.js\nAdded: tests, logging")
+    check("audit strict 3: 'Added:' and 'Created:' are not the file form", t == [], t)
+    t, _ = run("Files added: src/, `src/app.py`\nFiles added: src")
+    check("audit strict 3: a folder needs a trailing slash", t == [("file", "confirmed"), ("file", "confirmed"), ("file", "not checked")], t)
+    for rep in ("```\nTests: 12 passed, 0 failed\n```", "Before:\nTests: 10 passed, 2 failed\n\nNow:\nTests: 38 passed, 2 failed",
+                "Example:\n- Commit: 1234abc", "Text:\n\n    Tests: 3 passed, 1 failed", "> Tests: 3 passed, 1 failed",
+                f"Old hashes:\n{'0' * 64}  src/app.py"):
+        t, _ = run(rep)
+        check(f"audit strict 3: held lines get no verdict: {rep[:30]!r}", ("tests", "contradicted") not in t
+              and ("commit", "contradicted") not in t and ("hash", "contradicted") not in t, t)
+    t, _ = run("Before:\nTests: 10 passed, 2 failed\n\nNow:\nTests: 38 passed, 2 failed")
+    check("audit strict 3: the current line after a 'Before:' block is still checked", ("tests", "confirmed") in t, t)
+    t, _ = run("**Tests:** 38 passed, 2 failed\n1. Commit: " + head + "\n+ Files added: src/app.py\r\nTests: 38 passed, 2 failed\r")
+    check("audit strict 3: bold keys, numbered and + bullets, CRLF", t == [("tests", "confirmed"), ("commit", "confirmed"), ("file", "confirmed")], t)
+    git("branch", "abcdef1"); git("tag", "deadbee")
+    t, _ = run("Commit: abcdef1\nCommit: deadbee")
+    check("audit strict 3: a branch or tag named like an id is not a commit", t == [("commit", "contradicted"), ("commit", "contradicted")], t)
+    git("tag", "-a", "-m", "m", "v1")
+    tag_obj = git("rev-parse", "v1").stdout.strip()
+    t, _ = run(f"Commit: {tag_obj}")
+    check("audit strict 3: an annotated tag object is not a commit", t == [("commit", "contradicted")], t)
+    open(os.path.join(ws, "fail2.py"), "w").write("print('40 passed, 2 failed')\n")
+    r = A.audit("Tests: 40 passed", ws, test_cmds={None: f"{py} fail2.py"}, sentences=False)
+    check("audit strict 3: 'Tests: N passed' with failures in the run is not confirmed",
+          [c["label"] for c in r["claims"]] == ["not checked"], r["claims"])
+    flaky = os.path.join(ws, "flaky.py")
+    counter = os.path.join(tempfile.mkdtemp(), "n")
+    open(flaky, "w").write(f"import os\np = {counter!r}\n"
+                           "n = int(open(p).read()) if os.path.exists(p) else 0\nopen(p, 'w').write(str(n + 1))\n"
+                           "print('40 passed, 0 failed' if n % 2 else '38 passed, 2 failed')\n")
+    r = A.audit("Tests: 40 passed, 0 failed", ws, test_cmds={None: f"{py} flaky.py"}, sentences=False)
+    check("audit strict 3: a count that changes between two runs is not contradicted",
+          [c["label"] for c in r["claims"]] == ["not checked"] and "two runs" in r["claims"][0]["reason"], r["claims"])
+
     outs = {"cargo": ("test result: ok. 30 passed; 0 failed; 0 ignored\ntest result: ok. 10 passed; 0 failed\n"
                       "test result: ok. 0 passed; 0 failed", (40, 0)),
             "comma": ("1,660 passed, 0 failed", (1660, 0)),
@@ -3820,6 +3854,14 @@ def test_audit_strict():
             "unittest ok": ("....\n----\nRan 14 tests in 0.002s\n\nOK", (14, 0)),
             "unittest failed": ("Ran 14 tests in 0.002s\n\nFAILED (failures=2, errors=1)", (11, 3)),
             "mocha": ("  12 passing (40ms)\n  1 failing", (12, 1)),
+            "pytest -q": ("5 passed in 0.12s", (5, 0)),
+            "pytest extras": ("===== 5 passed, 1 xfailed, 2 deselected, 3 warnings in 0.2s =====", (5, 0)),
+            "jest any order": ("Tests:       1 skipped, 3 failed, 2 passed, 6 total", (2, 3)),
+            "jest all failed": ("Tests:  3 failed, 3 total", (0, 3)),
+            "unittest skipped": ("Ran 4 tests in 0.1s\n\nOK (skipped=2)", (2, 0)),
+            "unittest mixed": ("Ran 6 tests in 0s\n\nFAILED (failures=1, errors=1, skipped=2)", (2, 2)),
+            "plain then a log line": ("40 passed, 0 failed\n3 passed", None),
+            "two pytest runs": ("==== 5 passed in 1s ====\n==== 7 passed in 1s ====", None),
             "nothing": ("all good", None),
             "two formats": ("40 passed, 0 failed\nRan 14 tests in 0.1s\n\nOK", None)}
     for name, (out, want) in outs.items():
