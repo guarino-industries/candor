@@ -3888,6 +3888,24 @@ def test_audit_strict():
     t, _ = run("Done.\n\nCommit: 4cc7812 (pushed)")
     check("audit strict 5: an unreadable Commit: line is listed, not dropped", t == [("commit", "not checked")], t)
 
+    for line in ("Files added: none", "Files added: None.", "Files added: N/A", "New files: -", "Files added: 0", "Files added: etc"):
+        t, r = run(f"Fixed a typo.\n\nTests: 38 passed, 2 failed\n{line}")
+        check(f"audit strict 6: '{line}' claims no file", ("file", "contradicted") not in t and ("tests", "confirmed") in t, t)
+    for path in ("https://zenodo.org/records/1/files/report.pdf", "s3://bucket/data/report.csv", "file:///home/u/x.pdf",
+                 "sub/*.csv", "sub/{b,c}.csv"):
+        t, _ = run(f"Done.\n\nFiles added: `{path}`")
+        check(f"audit strict 6: not a local file: {path}", t == [("file", "not checked")], t)
+    t, _ = run("Note.\n\nTests: 3 passed, 2 failed\n\nCaused-by: a stale cache, which is now cleared")
+    check("audit strict 6: only git's own '-by:' keys are trailers", t == [("tests", "not checked")], t)
+    t, _ = run("Use this format\n\n    - Tests: 99 passed, 0 failed")
+    check("audit strict 6: an indented list line after a blank line is code", t == [("tests", "not checked")], t)
+    r = A.audit(f"The old output was:\n\n2 + 2 = 5\n\nCommit: {head}", ws)
+    check("audit strict 6: a colon heading and a blank line still hold the lines under it", r["contradicted"] == 0, r["claims"])
+    r = A.audit("x\n\nCommit: 1cbcaa2 (pushed)", ws, sentences=False)
+    check("audit strict 6: an unreadable line keeps its own reason", "7 to 40" in r["claims"][0]["reason"], r["claims"])
+    r = A.audit("x\n\nFiles added: a.txt, and more", ws, sentences=False)
+    check("audit strict 6: an unreadable Files added: line is listed", [c["label"] for c in r["claims"]] == ["not checked"], r["claims"])
+
     outs = {"cargo": ("test result: ok. 30 passed; 0 failed; 0 ignored\ntest result: ok. 10 passed; 0 failed\n"
                       "test result: ok. 0 passed; 0 failed", (40, 0)),
             "comma": ("1,660 passed, 0 failed", (1660, 0)),
@@ -3918,6 +3936,9 @@ def test_audit_strict():
         check(f"audit strict: test output, {name}", A._counts(out) == want, A._counts(out))
 
 if __name__ == "__main__":
+    import atexit as _atexit, shutil as _shutil, tempfile as _tempfile
+    _tempfile.tempdir = _tempfile.mkdtemp(prefix="candor-tests-")       # every temporary folder the tests make goes here
+    _atexit.register(_shutil.rmtree, _tempfile.tempdir, True)          # and is removed when the run ends
     tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
              test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates,
              test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10, test_truth_regressions_11, test_truth_regressions_12, test_truth_mutants_13, test_truth_regressions_13, test_truth_regressions_14, test_truth_quote_fuzz, test_truth_cut_order, test_truth_regressions_15, test_truth_regressions_16, test_truth_regressions_17, test_truth_regressions_18, test_truth_regressions_19, test_truth_regressions_20, test_mask_bench, test_audit, test_audit_sanity_1, test_audit_strict]

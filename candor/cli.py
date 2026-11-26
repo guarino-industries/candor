@@ -385,7 +385,7 @@ def build_parser():
     pa.add_argument("--test-cmd", dest="test_cmd", help="command whose 'N passed, M failed' output checks test counts")
     pa.add_argument("--test-cmd-for", dest="test_cmd_for", action="append",
                     help="LABEL=COMMAND for a qualified count, e.g. 'without numpy or scikit-learn=python ...'")
-    pa.add_argument("--at", help="check test counts and commits at this commit instead of the folder as it is")
+    pa.add_argument("--at", help="run the test commands at this commit instead of the folder as it is (files and hashes are then not checked; commit ids are looked up in the whole repository)")
     pa.add_argument("--reviewer", help="optional fresh model that proposes further claims from the fixed menu")
     pa.add_argument("--timeout", type=int, default=1800, help="seconds allowed for each test command")
     pa.add_argument("--prose", action="store_true", help="also give verdicts on claims found in prose (experimental: known to give wrong verdicts on ordinary wording)")

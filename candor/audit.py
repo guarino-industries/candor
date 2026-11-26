@@ -5,7 +5,8 @@ of its own work against the work itself, by running code. Fix nothing.
 Only the report's final claims block gets verdicts: its last paragraph, if every line is a fixed form (see
 extract_strict; git trailers after it are skipped): 'Tests: N passed, M failed',
 'Tests (LABEL): ...', 'Commit: <id>', 'Files added: <paths>', 'SHA-256 <path>: <hex>' and sha256sum's own lines.
-Fixed-form lines elsewhere (examples, old logs, lines under 'Before:') are listed but not checked.
+Fixed-form lines elsewhere (examples, old logs, lines under 'Before:') are listed but not checked, and a final
+block introduced by a line ending in ':' gets no verdict either.
   tests   compared with the count a test command prints, run in a fresh copy of the folder (or of commit
           --at), read only in recognised output formats (_counts)
   commit  must exist in the folder's git repository
@@ -117,9 +118,9 @@ def _items(text):
     out = []
     for it in re.findall(r"`[^`\n]+`|[^,`]+", text):
         it = it.strip()
-        if not it or it.lower() in ("and",):
+        if not it:
             continue
-        it = re.sub(r"^and\s+", "", it, flags=re.I).rstrip(".")
+        it = it.rstrip(".")                                  # a list is only commas: 'a.txt, and more' is prose
         if it.startswith("`") and it.endswith("`"):
             out.append(it[1:-1])
         elif re.fullmatch(r"[\w./+@~-]+", it):
@@ -139,6 +140,7 @@ def _live(report):
     quoted with '>', or under a heading line ending in ':' that speaks of another time or of an example
     ('Before:', 'Old hashes:', 'Example:'), until the next blank line or heading."""
     live, held, fence, under, prev_blank, in_code, in_quote = [], [], None, False, True, False, False
+    last_list, just_head = False, False
     for ln in report.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         st = ln.strip()
         if fence:
@@ -151,13 +153,21 @@ def _live(report):
         if m:
             fence = m.group(1); held.append(ln); live.append(""); continue
         if not st:
-            under, prev_blank, in_quote = False, True, False
+            under = under and just_head                          # 'The old output was:' then a blank line still holds
+            prev_blank, in_quote, just_head = True, False, False
             live.append(""); continue
-        is_head = st.endswith(":") and not _S_TESTS.match(ln) and len(st) < 80
+        is_head = st.rstrip("*_").endswith(":") and not _S_TESTS.match(ln) and len(st) < 80
         if is_head:
             under = bool(_PAST_HEAD.search(st))
-        indented = re.match(r"(?: {4}|\t)", ln) and not re.match(r"\s*(?:[-*+]|\d+[.)])\s", ln)
-        in_code = bool(indented and (prev_blank or in_code))      # an indented block runs until a line that is not
+        just_head = is_head
+        is_list = bool(re.match(r"\s*(?:[-*+]|\d+[.)])\s", ln))
+        indented = bool(re.match(r"(?: {4}|\t)", ln))
+        # an indented line after a blank line is code (even with a list marker) unless it continues a list
+        in_code = bool(indented and ((prev_blank and not last_list) or in_code))
+        if not indented:
+            last_list = is_list
+        elif not in_code:
+            last_list = last_list or is_list
         prev_blank = False
         in_quote = st.startswith(">") or in_quote                    # a quote runs on until a blank line
         if in_quote or in_code or (under and not is_head):
@@ -180,12 +190,14 @@ def extract_strict(report):
     for c in _strict(rest):
         if (c.kind, json.dumps(c.data, sort_keys=True)) in have:
             continue
-        c.data = dict(c.data, skip="not in the report's final claims block (its last paragraph of fixed-form lines)")
+        if not c.data.get("skip"):
+            c.data = dict(c.data, skip="not in the report's final claims block (its last paragraph of fixed-form lines)")
         claims.append(c)
     return claims
 
 
-_TRAILER = re.compile(r"^[ \t]*(?:[a-z]+(?:-[a-z]+)*-by|claude-session|change-id)[ \t]*:[ \t]*\S", re.I)   # 'Fixes:' is often prose
+_TRAILER = re.compile(r"^[ \t]*(?:co-authored|signed-off|reviewed|acked|tested|reported|helped|suggested|co-developed|assisted)-by"
+                      r"[ \t]*:[ \t]*\S|^[ \t]*(?:claude-session|change-id)[ \t]*:[ \t]*\S", re.I)   # git's own keys; 'Fixes:' is often prose
 _FORMS = (_S_TESTS, _S_COMMIT, _S_FILES, _S_SUM, _S_SHA)
 
 
@@ -241,8 +253,17 @@ def _strict(report):
         else:
             add(Claim("commit", m.group(0).strip(), {"sha": None, "skip": "a 'Commit:' line must list only 7 to 40 character ids"}))
     for m in _S_FILES.finditer(report):
-        for i in _items(m.group(1)) or []:
-            add(Claim("file", f"Files added: {i}", {"path": i}))
+        items = _items(m.group(1))
+        if items and all(i.lower().rstrip(".") in _NO_FILES for i in items):
+            continue                                          # 'Files added: none' claims no file
+        if not items:
+            add(Claim("file", m.group(0).strip(), {"path": None, "skip": "a 'Files added:' line must list only paths"}))
+            continue
+        for i in items:
+            if i.lower().rstrip(".") in _NO_FILES:
+                add(Claim("file", f"Files added: {i}", {"path": i, "skip": "not a file name"}))
+            else:
+                add(Claim("file", f"Files added: {i}", {"path": i}))
     for m in _S_SUM.finditer(report):
         add(Claim("hash", m.group(0).strip()[:200], {"sha256": m.group(1).lower(), "path": m.group(2)}))
     for m in _S_SHA.finditer(report):
@@ -250,6 +271,7 @@ def _strict(report):
     return claims
 
 
+_NO_FILES = {"none", "n/a", "na", "-", "--", "0", "etc", "nothing", "no", "nil", "null", "no files"}
 _PROSE = "found in prose; only fixed-form lines get a verdict (write 'Tests: N passed, M failed', 'Commit: <id>', ...)"
 
 
@@ -311,8 +333,11 @@ def _inside(workspace, path):
 
 def _foreign(path):
     """A path that names somewhere this machine cannot resolve as given: ~, $VAR, %VAR%, a Windows drive or
-    backslashes. Such paths are not checked rather than joined onto the work folder."""
-    return path.startswith("~") or "$" in path or "%" in path or "\\" in path or bool(re.match(r"[A-Za-z]:", path))
+    backslashes, a URL or other 'scheme:' prefix, or a glob pattern. Such paths are not checked rather than joined
+    onto the work folder."""
+    return (path.startswith("~") or "$" in path or "%" in path or "\\" in path
+            or bool(re.match(r"[A-Za-z][\w+.-]*:", path))          # C:, https:, s3:, file:
+            or bool(re.search(r"[*?\[\]{}]", path)))               # a pattern, not one file
 
 
 def check_file(claim, workspace):
