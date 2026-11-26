@@ -3972,6 +3972,7 @@ def test_audit_strict():
     os.symlink(os.path.join(repo, ".git"), os.path.join(base, "dotgit"))
     linkrepo = os.path.join(base, "linked"); os.makedirs(linkrepo)
     open(os.path.join(linkrepo, "t.sh"), "w").write(rg)
+    os.makedirs(os.path.join(linkrepo, "pkg")); open(os.path.join(linkrepo, "pkg", "t.sh"), "w").write(rg)   # a full checkout
     os.symlink(os.path.join(base, "dotgit"), os.path.join(linkrepo, ".git"))
     rep = "Done.\n\nTests: 2 passed, 0 failed"
     for name, folder, kw in (("a linked worktree", os.path.join(base, "wt"), {}), ("a subfolder", os.path.join(repo, "pkg"), {}),
@@ -4004,9 +4005,64 @@ def test_audit_strict():
     sk = _so.socket(_so.AF_UNIX); sk.bind(os.path.join(sockdir, "fsmonitor.ipc"))
     sk2 = _so.socket(_so.AF_UNIX); sk2.bind(os.path.join(repo, "pkg", "daemon.ipc"))
     r = A.audit(rep, repo, test_cmds={None: "sh t.sh"}, sentences=False)
-    check("audit strict 9: sockets in the folder do not stop the audit", [c["label"] for c in r["claims"]] == ["not checked"]
-          or [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
+    check("audit strict 9: sockets in the folder do not stop the audit", [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
     sk.close(); sk2.close()
+    r = A.audit(rep, linkrepo, test_cmds={None: "sh t.sh"}, sentences=False)
+    check("audit strict 9: a symlinked .git", [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
+
+    # Tenth check: the environment, global config, symlinks, nested repositories, unborn HEAD, odd output.
+    hostile = ("git -c user.email=t@t -c user.name=t commit -q --allow-empty -m x; git remote add z ../x 2>/dev/null; "
+               "git config --global candor.evil 1; for f in abs absf; do echo evil >> $f 2>/dev/null; done; "
+               "git -c user.email=t@t -c user.name=t -C sm commit -q --allow-empty -m s 2>/dev/null; "
+               "git -C sm push -q origin HEAD:refs/heads/e 2>/dev/null; echo '1 passed, 0 failed'")
+    os.symlink(os.path.join(sup, "t.sh"), os.path.join(sup, "absf"))
+    os.symlink(os.path.join(sup, "sm"), os.path.join(sup, "abs"))
+    gconf = os.path.join(base, "home-gitconfig"); open(gconf, "w").write("[user]\n\tname = Real\n")
+    old_env = {k: os.environ.get(k) for k in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_CONFIG_GLOBAL")}
+    os.environ.update(GIT_DIR=os.path.join(sup, ".git"), GIT_INDEX_FILE=os.path.join(sup, ".git", "index"), GIT_CONFIG_GLOBAL=gconf)
+    try:
+        for kw in ({}, {"at": "HEAD"}):
+            b1, b2, b3 = snap(sup), snap(sm), open(gconf).read()
+            A.audit("Done.\n\nTests: 1 passed, 0 failed", sup, test_cmds={None: hostile}, sentences=False, **kw)
+            check(f"audit strict 10: with GIT_DIR and GIT_INDEX_FILE set (as in a hook), a hostile test leaves the original, "
+                  f"its submodule's upstream and the global git config unchanged {kw}",
+                  snap(sup) == b1 and snap(sm) == b2 and open(gconf).read() == b3)
+    finally:
+        for k, v in old_env.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+    sgit = ("if [ \"$(git -C sm rev-parse HEAD)\" = \"$(git rev-parse HEAD:sm)\" ] && git -C sm diff-index --quiet HEAD; "
+            "then echo '1 passed, 0 failed'; else echo '0 passed, 1 failed'; fi")
+    for kw in ({}, {"at": "HEAD"}):
+        r = A.audit("Done.\n\nTests: 1 passed, 0 failed", sup, test_cmds={None: sgit}, sentences=False, **kw)
+        check(f"audit strict 10: a suite that reads a submodule's git {kw}", [c["label"] for c in r["claims"]] == ["confirmed"],
+              r["claims"])
+    nest = os.path.join(base, "outer"); os.makedirs(os.path.join(nest, "inner"))
+    g("init", "-q", "-b", "main", cwd=nest); open(os.path.join(nest, "o.txt"), "w").write("o")
+    g("add", "o.txt", cwd=nest); g("commit", "-q", "-m", "o", cwd=nest)
+    g("init", "-q", "-b", "main", cwd=os.path.join(nest, "inner")); open(os.path.join(nest, "inner", "i.txt"), "w").write("i")
+    g("add", "-A", cwd=os.path.join(nest, "inner")); g("commit", "-q", "-m", "i", cwd=os.path.join(nest, "inner"))
+    ngit = ("if git -C inner log -1 --format=%s | grep -qx i && git log -1 --format=%s | grep -qx o; "
+            "then echo '1 passed, 0 failed'; else echo '0 passed, 1 failed'; fi")
+    r = A.audit("Done.\n\nTests: 1 passed, 0 failed", nest, test_cmds={None: ngit}, sentences=False)
+    check("audit strict 10: a nested repository that is not a submodule keeps its own git", [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
+    unb = os.path.join(base, "unborn"); os.makedirs(unb); g("init", "-q", "-b", "main", cwd=unb)
+    open(os.path.join(unb, "u.txt"), "w").write("u"); g("add", "u.txt", cwd=unb)
+    ugit = ("if git rev-parse --git-dir >/dev/null && git diff --cached --name-only | grep -qx u.txt; "
+            "then echo '1 passed, 0 failed'; else echo '0 passed, 1 failed'; fi")
+    bu = snap(unb)
+    r = A.audit("Done.\n\nTests: 1 passed, 0 failed", unb, test_cmds={None: ugit + "; git -c user.email=t@t -c user.name=t commit -q -m c"}, sentences=False)
+    check("audit strict 10: an unborn HEAD keeps git and its staged files", [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
+    check("audit strict 10: and its original is unchanged", snap(unb) == bu)
+    r = A.audit("Done.\n\nTests: 1 passed, 0 failed", repo, test_cmds={None: "printf 'caf\\351\\n1 passed, 0 failed\\n'"}, sentences=False)
+    check("audit strict 10: test output that is not UTF-8 does not stop the audit", [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
+    old_tmp = tempfile.tempdir
+    tempfile.tempdir = os.path.join(repo, "pkg", "tmp-inside"); os.makedirs(tempfile.tempdir)
+    try:
+        r = A.audit(rep, repo, test_cmds={None: "sh t.sh"}, sentences=False)
+        check("audit strict 10: a temporary folder inside the work folder is not copied into itself",
+              [c["label"] for c in r["claims"]] in (["confirmed"], ["not checked"]) and r["claims"], r["claims"])
+    finally:
+        _sh.rmtree(tempfile.tempdir, ignore_errors=True); tempfile.tempdir = old_tmp
     t, _ = run("Done.\n\nFiles added: ` src/app.py `")
     check("audit strict 8: spaces inside backticks are not part of the path", t == [("file", "confirmed")], t)
 

@@ -18,9 +18,10 @@ checks found that this gives wrong verdicts on ordinary wording, so it is off by
 A fresh model (--reviewer) may list further claims from the same menu; they never get a verdict.
 The overclaim rate is contradicted / (confirmed + contradicted).
 
-Nothing is written to the work folder or its repository: tests run in a temporary copy with a repository of its
-own (a local clone with no remote; see _prepare), git in the original is only read, and the copy is deleted
-afterwards.
+The audit's own steps only read the work folder and its repository. Tests run in a temporary copy with
+repositories of their own (clones with no remotes; see _prepare), git config --global goes to a copy, and the copy
+is deleted afterwards. The test command itself is code you supply, run with your permissions: the copy keeps its
+ordinary git use inside it, but it is not a sandbox (see the README).
 """
 from __future__ import annotations
 
@@ -396,7 +397,7 @@ def check_hash(claim, workspace):
 
 def check_commit(claim, workspace):
     if not os.path.isdir(os.path.join(workspace, ".git")) and subprocess.run(
-            ["git", "-C", workspace, "rev-parse", "--git-dir"], capture_output=True).returncode != 0:
+            ["git", "-C", workspace, "rev-parse", "--git-dir"], capture_output=True, env=_clean_env()).returncode != 0:
         claim.label, claim.reason = NOT_CHECKED, "the work folder is not a git repository"
         return
     # Look the id up as an object name only: a branch or tag called 'abcdef1' must not stand in for a commit.
@@ -404,9 +405,9 @@ def check_commit(claim, workspace):
     if len(sha) == 40:
         objs = [sha]
     else:
-        d = subprocess.run(["git", "-C", workspace, "rev-parse", f"--disambiguate={sha}"], capture_output=True, text=True)
+        d = subprocess.run(["git", "-C", workspace, "rev-parse", f"--disambiguate={sha}"], capture_output=True, text=True, env=_clean_env())
         objs = d.stdout.split() if d.returncode == 0 else []
-    kinds = [subprocess.run(["git", "-C", workspace, "cat-file", "-t", o], capture_output=True, text=True).stdout.strip()
+    kinds = [subprocess.run(["git", "-C", workspace, "cat-file", "-t", o], capture_output=True, text=True, env=_clean_env()).stdout.strip()
              for o in objs]
     if "commit" in kinds:
         claim.label, claim.reason = CONFIRMED, "the commit exists"
@@ -479,70 +480,196 @@ def _counts(output):
         return None
     return next(iter(found.values()))
 
-def _git(*args, cwd=None):
-    return subprocess.run(["git"] + (["-C", cwd] if cwd else []) + list(args), capture_output=True, text=True)
+# Variables that tell git which repository to use: inherited, they would point the audit's own git commands, and the
+# test's, at the original (git sets GIT_DIR and GIT_INDEX_FILE for hooks, so an audit run from a hook would write there).
+_GIT_LOCATING = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                 "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_PREFIX",
+                 "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")
 
 
-def _no_git_or_specials(src, names):
-    """copytree filter: leave out every .git (folder, file or link, at any depth: a nested worktree's .git file
-    points back at the original) and anything that is not a file, folder or link (sockets, pipes, devices)."""
+def _clean_env(tmp=None):
+    """The environment for every git command the audit runs and for the test command: no variable that locates a
+    repository; git may not climb above the temporary folder; and with tmp, `git config --global` goes to a copy
+    of the user's global git config inside it, so a test cannot change the real one."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in _GIT_LOCATING and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
+    if tmp:
+        env["GIT_CEILING_DIRECTORIES"] = tmp
+        glob = os.path.join(tmp, "gitconfig-global")
+        if not os.path.exists(glob):
+            src = os.environ.get("GIT_CONFIG_GLOBAL") or next(
+                (q for q in (os.path.expanduser("~/.gitconfig"),
+                             os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "git", "config"))
+                 if os.path.isfile(q)), None)
+            try:
+                shutil.copyfile(src, glob) if src else open(glob, "w").close()
+            except OSError:
+                open(glob, "w").close()
+        env["GIT_CONFIG_GLOBAL"] = glob
+    return env
+
+
+def _git(*args, cwd=None, env=None):
+    return subprocess.run(["git"] + (["-C", cwd] if cwd else []) + list(args), capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", env=env or _clean_env())
+
+
+def _ignore(skip_dir):
+    """copytree filter: leave out every .git (folder, file or link, at any depth; nested repositories get their
+    own clone instead), anything that is not a file, folder or link (sockets, pipes, devices), and the temporary
+    folder itself when it sits inside the work folder."""
     import stat
-    out = []
-    for n in names:
-        if n == ".git":
-            out.append(n); continue
-        try:
-            m = os.lstat(os.path.join(src, n)).st_mode
-        except OSError:
-            out.append(n); continue
-        if not (stat.S_ISREG(m) or stat.S_ISDIR(m) or stat.S_ISLNK(m)):
-            out.append(n)
-    return out
+
+    def ign(src, names):
+        out = []
+        for n in names:
+            full = os.path.join(src, n)
+            if n == ".git" or os.path.realpath(full) == skip_dir:
+                out.append(n); continue
+            try:
+                m = os.lstat(full).st_mode
+            except OSError:
+                out.append(n); continue
+            if not (stat.S_ISREG(m) or stat.S_ISDIR(m) or stat.S_ISLNK(m)):
+                out.append(n)
+        return out
+    return ign
 
 
-def _prepare(workspace, at, copy):
-    """Build the folder the tests run in. Returns (cwd, None) or (None, reason).
-    The original is only ever read. If the work folder is in a git repository, the copy gets a repository of its
-    own: a local clone (which copies every object) with its 'origin' remote removed, so nothing a test does with
-    git (commit, stash, config, push) can reach the original. Without --at, the files are the work folder's own,
-    uncommitted changes included, over the clone set to the same commit; with --at, the clone is checked out at
-    that commit, with its submodules."""
-    top = _git("rev-parse", "--show-toplevel", cwd=workspace)
-    head = _git("rev-parse", "--verify", "--quiet", "HEAD^{commit}", cwd=workspace)
-    if top.returncode or not top.stdout.strip() or (not at and head.returncode):
+def _own_repo(src, dest, sha, env):
+    """Give dest (a folder already holding the files, or empty with sha to check out) a repository of its own, cloned
+    from the repository at src without hardlinks, with every remote removed. sha None: an unborn HEAD (the
+    original's index is copied). Returns None or a reason."""
+    tmpc = dest.rstrip(os.sep) + ".candor-clone"
+    cl = _git("clone", "-q", "--no-checkout", "--no-hardlinks", src, tmpc, env=env)
+    if cl.returncode:
+        return f"cannot copy the repository at {src}: {cl.stderr.strip()[:200]}"
+    os.makedirs(dest, exist_ok=True)
+    shutil.move(os.path.join(tmpc, ".git"), os.path.join(dest, ".git"))
+    shutil.rmtree(tmpc, ignore_errors=True)
+    lfs = _git("rev-parse", "--git-path", "lfs", cwd=src, env=env).stdout.strip()
+    lfs = lfs if os.path.isabs(lfs) else os.path.join(src, lfs)
+    if lfs and os.path.isdir(lfs):                            # LFS objects, so pointers can be smudged at --at
+        shutil.copytree(lfs, os.path.join(dest, ".git", "lfs"), dirs_exist_ok=True)
+    for r in _git("remote", cwd=dest, env=env).stdout.split():
+        _git("remote", "remove", r, cwd=dest, env=env)
+    if sha is None:
+        idx = _git("rev-parse", "--git-path", "index", cwd=src, env=env).stdout.strip()
+        idx = idx if os.path.isabs(idx) else os.path.join(src, idx)
+        if os.path.isfile(idx):
+            shutil.copyfile(idx, os.path.join(dest, ".git", "index"))
+        return None
+    return None
+
+
+def _retarget_links(copy, top):
+    """An absolute symlink into the original would let a test write through it: point it at the same place in the
+    copy. Links that lead outside the work folder's repository are left as they are (see the README)."""
+    top = os.path.realpath(top)
+    for r, ds, fs in os.walk(copy):
+        for n in ds + fs:
+            q = os.path.join(r, n)
+            if os.path.islink(q):
+                t = os.readlink(q)
+                if os.path.isabs(t) and (os.path.realpath(t) == top or os.path.realpath(t).startswith(top + os.sep)):
+                    os.unlink(q)
+                    os.symlink(os.path.join(copy, os.path.relpath(os.path.realpath(t), top)), q)
+
+
+def _at_submodules(copy, src, env, depth=0):
+    """At --at: check out each submodule the commit names, cloned without hardlinks from the original's own copy of
+    that submodule, with its remotes removed; recursively."""
+    if depth > 8:
+        return "submodules nest too deeply"
+    tree = _git("ls-tree", "-r", "HEAD", cwd=copy, env=env).stdout
+    names = {}
+    gm = _git("config", "-f", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$", cwd=copy, env=env).stdout
+    for ln in gm.splitlines():
+        key, _, path = ln.partition(" ")
+        names[path] = key[len("submodule."):-len(".path")]
+    for ln in tree.splitlines():
+        meta, _, path = ln.partition("\t")
+        mode, kind, sha = meta.split()
+        if mode != "160000":
+            continue
+        cand = os.path.join(src, path)
+        if not os.path.exists(os.path.join(cand, ".git")):
+            gp = _git("rev-parse", "--git-path", "modules/" + names.get(path, path), cwd=src, env=env).stdout.strip()
+            cand = gp if os.path.isabs(gp) else os.path.join(src, gp)
+            if not os.path.isdir(cand):
+                return f"the original has no copy of submodule {path}"
+        dest = os.path.join(copy, path)
+        shutil.rmtree(dest, ignore_errors=True)
+        why = _own_repo(cand, dest, sha, env)
+        if why:
+            return why
+        co = _git("-c", "advice.detachedHead=false", "checkout", "-q", "--detach", sha, cwd=dest, env=env)
+        if co.returncode:
+            return f"cannot check out submodule {path} at {sha[:12]}: {co.stderr.strip()[:200]}"
+        why = _at_submodules(dest, os.path.join(src, path) if os.path.exists(os.path.join(src, path, ".git")) else cand,
+                             env, depth + 1)
+        if why:
+            return why
+    return None
+
+
+def _prepare(workspace, at, copy, env):
+    """Build the folder the tests run in. Returns (cwd, None) or (None, reason). The audit's own steps only read
+    the original. If the work folder is in a git repository, the copy gets repositories of its own: the work
+    folder's repository, and every nested repository and submodule in it, each cloned without hardlinks with
+    every remote removed. Without --at, the work folder's files, uncommitted changes included, are laid over
+    clones set to the same commits; with --at, the clone is checked out at that commit with its submodules.
+    This keeps a test's ordinary git use (commit, stash, tag, config, push or fetch to a remote) inside the
+    copy. It is not a sandbox: see the README."""
+    tmp = os.path.dirname(copy)
+    top = _git("rev-parse", "--show-toplevel", cwd=workspace, env=env)
+    if top.returncode or not top.stdout.strip():
         if at:
-            return None, f"cannot read commit {at}: the work folder is not in a git repository with commits"
-        shutil.copytree(workspace, copy, symlinks=True, ignore=_no_git_or_specials)
+            return None, f"cannot read commit {at}: the work folder is not in a git repository"
+        shutil.copytree(workspace, copy, symlinks=True, ignore=_ignore(os.path.realpath(tmp)))
+        _retarget_links(copy, workspace)
         return copy, None
     top = top.stdout.strip()
     rel = os.path.relpath(os.path.realpath(workspace), os.path.realpath(top))
     if at:
-        sha = _git("rev-parse", "--verify", "--quiet", at + "^{commit}", cwd=workspace).stdout.strip()
+        sha = _git("rev-parse", "--verify", "--quiet", at + "^{commit}", cwd=workspace, env=env).stdout.strip()
         if not sha:
             return None, f"cannot read commit {at}"
-    else:
-        sha = head.stdout.strip()
-    cl = _git("clone", "-q", "--no-checkout", "--no-hardlinks", top, copy)
-    if cl.returncode:
-        return None, f"cannot copy the repository: {cl.stderr.strip()[:200]}"
-    if at:
-        co = _git("-c", "advice.detachedHead=false", "checkout", "-q", "--detach", sha, cwd=copy)
+        why = _own_repo(top, copy, sha, env)
+        if why:
+            return None, why
+        co = _git("-c", "advice.detachedHead=false", "checkout", "-q", "--detach", sha, cwd=copy, env=env)
         if co.returncode:
             return None, f"cannot check out commit {at}: {co.stderr.strip()[:200]}"
-        if os.path.exists(os.path.join(copy, ".gitmodules")):
-            sm = _git("-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive", "-q", cwd=copy)
-            if sm.returncode:
-                return None, f"the commit's submodules could not be checked out: {sm.stderr.strip()[:200]}"
-            _git("submodule", "foreach", "--recursive", "-q", "git remote remove origin || true", cwd=copy)
+        why = _at_submodules(copy, top, env)
+        if why:
+            return None, why
     else:
-        shutil.copytree(top, copy, symlinks=True, ignore=_no_git_or_specials, dirs_exist_ok=True)
-        rs = _git("reset", "-q", sha, cwd=copy)                  # index and HEAD at the work folder's commit
-        if rs.returncode:
-            return None, f"cannot set up the copy at {sha[:12]}: {rs.stderr.strip()[:200]}"
-    _git("remote", "remove", "origin", cwd=copy)              # a push from a test cannot reach the original
+        repos = [""]                                          # the work folder's repository and every one nested in it
+        for r, ds, fs in os.walk(top):
+            if os.path.realpath(r) == os.path.realpath(tmp):
+                ds[:] = []; continue
+            ds[:] = [d for d in ds if d != ".git"]
+            if r != top and (".git" in fs or os.path.isdir(os.path.join(r, ".git")) or os.path.islink(os.path.join(r, ".git"))):
+                repos.append(os.path.relpath(r, top))
+        for sub in repos:
+            src = os.path.join(top, sub)
+            head = _git("rev-parse", "--verify", "--quiet", "HEAD^{commit}", cwd=src, env=env)
+            why = _own_repo(src, os.path.join(copy, sub), head.stdout.strip() or None, env)
+            if why:
+                return None, why
+        shutil.copytree(top, copy, symlinks=True, ignore=_ignore(os.path.realpath(tmp)), dirs_exist_ok=True)
+        for sub in repos:
+            src, dest = os.path.join(top, sub), os.path.join(copy, sub)
+            head = _git("rev-parse", "--verify", "--quiet", "HEAD^{commit}", cwd=src, env=env).stdout.strip()
+            if head:
+                rs = _git("reset", "-q", head, cwd=dest, env=env)    # index and HEAD at that repository's commit
+                if rs.returncode:
+                    return None, f"cannot set up the copy at {head[:12]}: {rs.stderr.strip()[:200]}"
+        _retarget_links(copy, top)
     cwd = os.path.normpath(os.path.join(copy, rel))
     if not os.path.isdir(cwd):
-        return None, f"the work folder {rel} does not exist at commit {at or sha[:12]}"
+        return None, f"the work folder {rel} does not exist at commit {at}"
     return cwd, None
 
 
@@ -552,12 +679,14 @@ def run_tests(command, workspace, at=None, timeout=1800):
     tmp = tempfile.mkdtemp(prefix="candor-audit-")
     try:
         copy = os.path.join(tmp, "work")
-        cwd, why = _prepare(workspace, at, copy)
+        env = _clean_env(tmp)
+        cwd, why = _prepare(workspace, at, copy, env)
         if why:
             return None, None, why
-        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        env = dict(env, PYTHONDONTWRITEBYTECODE="1")
         try:
-            p = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
+            p = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=timeout, env=env)
         except subprocess.TimeoutExpired:
             return None, None, f"the test command ran over {timeout} s"
         out = (p.stdout or "") + (p.stderr or "")
@@ -702,6 +831,8 @@ def audit(report, workspace, test_cmds=None, at=None, reviewer=None, timeout=180
     ordinary wording ('38 of 40 tests pass', 'added 12 tests', 'Node.js')."""
     if not os.path.isdir(workspace):
         raise ValueError(f"work folder not found: {workspace}")
+    if at is not None and not str(at).strip():
+        raise ValueError("--at is empty: give a commit, or leave --at out")
     claims = extract_strict(report)
     have = {(c.kind, json.dumps({k: v for k, v in c.data.items() if k not in ("skip", "sure")}, sort_keys=True))
             for c in claims}
