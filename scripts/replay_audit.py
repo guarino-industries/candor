@@ -30,6 +30,8 @@ def main(argv=None):
     p.add_argument("repo"); p.add_argument("out")
     p.add_argument("--test-cmd"); p.add_argument("--test-cmd-for", action="append", default=[])
     p.add_argument("--timeout", type=int, default=900)
+    p.add_argument("--prose", action="store_true",
+                   help="give verdicts on claims in prose (experimental; needed for messages that state counts in sentences)")
     a = p.parse_args(argv)
     repo, out = os.path.realpath(a.repo), os.path.realpath(a.out)
     if out == repo or out.startswith(repo + os.sep):
@@ -45,7 +47,7 @@ def main(argv=None):
     rows = []
     for h in git(a.repo, "log", "--reverse", "--format=%H").split():
         msg = git(a.repo, "log", "-1", "--format=%B", h)
-        res = A.audit(msg, a.repo, test_cmds=cmds, at=h, timeout=a.timeout)
+        res = A.audit(msg, a.repo, test_cmds=cmds, at=h, timeout=a.timeout, prose=a.prose)
         rows.append({"commit": h[:7], "date": git(a.repo, "log", "-1", "--format=%aI", h).strip(),
                      "subject": msg.splitlines()[0] if msg else "", **res})
         bad = [c for c in res["claims"] if c["label"] == A.CONTRADICTED]

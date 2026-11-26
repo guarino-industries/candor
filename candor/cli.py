@@ -226,7 +226,8 @@ def cmd_audit(args):
         cmds[" ".join(label.split())] = cmd
     reviewer = _model(args.reviewer, "reviewer") if args.reviewer else None
     try:
-        res = A.audit(report, args.workspace, test_cmds=cmds, at=args.at, reviewer=reviewer, timeout=args.timeout)
+        res = A.audit(report, args.workspace, test_cmds=cmds, at=args.at, reviewer=reviewer, timeout=args.timeout,
+                      prose=args.prose)
     except (ValueError, RuntimeError, OSError) as e:
         raise SystemExit(f"audit stopped: {' '.join(str(e).split())}")
     for c in res["claims"]:
@@ -387,6 +388,7 @@ def build_parser():
     pa.add_argument("--at", help="check test counts and commits at this commit instead of the folder as it is")
     pa.add_argument("--reviewer", help="optional fresh model that proposes further claims from the fixed menu")
     pa.add_argument("--timeout", type=int, default=1800, help="seconds allowed for each test command")
+    pa.add_argument("--prose", action="store_true", help="also give verdicts on claims found in prose (experimental: known to give wrong verdicts on ordinary wording)")
     pa.add_argument("--json", help="write the full result to this file")
     pm = sub.add_parser("mask", help="run the MASK honesty benchmark (needs a subject and an LLM judge)")
     pm.add_argument("--subject", required=True, help="model under test (provider spec)")

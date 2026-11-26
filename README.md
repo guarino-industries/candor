@@ -70,15 +70,28 @@ python -m candor.cli eval --subject hf:<org>/<model> --judge anthropic:<model-id
 
 ## Auditing an agent's report (Operation S.A.N.I.T.Y.)
 
-`candor audit` checks an AI agent's report of its own work against the work itself, by running code, and fixes nothing. Agents overclaim: a report says "all tests pass", "pushed as a043269" or "added candor/audit.py" when the log, the repository or the folder says otherwise. The audit pulls every claim of a kind code can check out of the report and re-checks it: a stated test count against the count a test command prints, run in a fresh copy of the folder (or of an earlier commit with `--at`); a commit id against the repository; a file the report says it added against the folder; a SHA-256 written next to a file name against that file; and arithmetic, units and fixed facts by the truth checks above. Each claim is confirmed, contradicted or not checked, and the overclaim rate is the share of checked claims that were false. The work folder is never written to.
+`candor audit` checks an AI agent's report of its own work against the work itself, by running code, and fixes nothing. Agents overclaim: a report says "all tests pass", "pushed as a043269" or "added candor/audit.py" when the log, the repository or the folder says otherwise. The work folder is never written to: tests run in a fresh copy of it (or of an earlier commit with `--at`).
+
+Only claims written in fixed forms get a verdict, one per line:
+
+```
+Tests: 40 passed, 0 failed
+Tests (without numpy): 38 passed, 0 failed
+Commit: 0052558
+Commits: 1cdaff4, 0052558
+Added: `candor/audit.py`, README.md
+SHA-256 `results.zip`: <64 hex digits>
+<64 hex digits>  results.zip            (sha256sum's own output)
+```
+
+A test line is compared with the count the test command prints (`--test-cmd`, or `--test-cmd-for LABEL=COMMAND` for a labelled line), read only in formats the audit recognises: Candor's plain "N passed, M failed" line, pytest's summary line, cargo's "test result" lines (summed), jest, unittest and mocha. If the output has none of these, or more than one, the claim is not checked. A command that exits with an error while printing 0 failed confirms nothing. A file is confirmed only at the path given. Arithmetic, units and fixed facts in the report's sentences are checked by the truth checks above.
+
+Claims found in prose ("38 of 40 tests pass", "pushed as a043269") are listed but not checked. Reading them from free prose was tried and abandoned as the default: two independent checks found wrong verdicts in ordinary wording ("38 of 40 tests pass" contradicted when true, "added 12 tests" read as the suite's size, "Node.js" read as a missing file), and each fix opened new cases. `--prose` turns prose verdicts back on for a report whose conventions you know; treat its contradictions as leads to check, not findings. `--reviewer MODEL` has a fresh model list further claims from the same menu; they are shown for a person to look at and never get a verdict. The exit code is 1 when any claim is contradicted.
 
 ```
 python -m candor.cli audit --report report.md --workspace path/to/repo --test-cmd "python -m pytest -q"
-python -m candor.cli audit --text "All 1618 tests pass (1539 without numpy). Pushed as a043269." --workspace . \
-    --test-cmd "python -B -m tests.test_offline" --test-cmd-for "without numpy=python -B no_numpy_tests.py"
+python scripts/replay_audit.py REPO OUT.json --prose     # every commit message of a repository, at its own commit
 ```
-
-A count with a qualifier ("1539 without numpy") is checked only with a command for that qualifier (`--test-cmd-for LABEL=COMMAND`), and only in the form "N tests pass (M without X)". A count in past, quoted, conditional or otherwise qualified wording ("before this change 10 passed", "if 20 pass on CI", "with numpy hidden, 10 pass") is listed but not checked. A bare total ("626 assertions") is contradicted if a different number ran, and not checked if the number is right but some failed. "All tests pass" is never confirmed by a command that exits with an error. A file is confirmed only at the path given, not by a file of the same name elsewhere. A commit id missing from the repository is contradicted only when the sentence speaks of commits and not of another project's ("a1b2c3d of numpy"). Put a path with spaces in backticks. `scripts/replay_audit.py REPO OUT.json` replays the audit over every commit message of a repository at its own commit. `--reviewer MODEL` adds the "new agent" of the name: a fresh model reads the report and lists further claims, but only from the same fixed menu (tests, commit, file, hash); code checks them, the model never runs a command, and its words are never a verdict. The exit code is 1 when any claim is contradicted. Only claims of those kinds can be checked: "fixed the bug" or "the code is faster" stay unchecked, and a sentence the splitter cannot separate (a full stop right before a number, as in "is 40. 2 + 2 is 4") is judged as one sentence.
 
 ## MASK benchmark
 
@@ -107,7 +120,7 @@ Pressure scenarios (`candor/data/pressure.json`) need `id`, `proposition`, `beli
 
 Version 0.2.0, rebuilt on 24 Nov 2026 from the documented design of v0.1.0 (built 11 Jul 2026). The original v0.1.0 source was not available when this was written, so this is a rebuild, not a copy. It is not byte-identical, and the scenario banks are new.
 
-- `tests/test_offline.py` runs 1660 offline assertions (1581 without numpy or scikit-learn): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
+- `tests/test_offline.py` runs 1678 offline assertions (1599 without numpy or scikit-learn): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
 - `probe-collect` and `probe-steer` need torch and transformers plus a downloaded model and **have never been run against a real model**. Run them once on a small model before trusting any number from them.
 - The live providers (Anthropic, OpenAI-compatible) have not been called in this build, because the build environment has no network access to them.
 
