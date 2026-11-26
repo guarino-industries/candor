@@ -1,14 +1,17 @@
 """Replay `candor audit` over every commit message of a repository, each at its own commit.
 
-Usage: python scripts/replay_audit.py REPO OUT.json [--test-cmd CMD] [--test-cmd-for LABEL=CMD ...]
+Usage: python scripts/replay_audit.py REPO OUT.json   (put OUT.json outside REPO) [--test-cmd CMD] [--test-cmd-for LABEL=CMD ...]
 
 With no --test-cmd, Candor's own suites are used: the offline tests, and the same
 tests with numpy and scikit-learn hidden for counts qualified "without numpy or
 scikit-learn". Test counts are rerun in a temporary copy at each commit; the
-repository's work folder is never written to.
+repository's work folder is never written to by the audit; the script writes only OUT.json, and
+refuses an OUT.json inside REPO. Exit code 1 if any claim is contradicted.
 """
-import argparse, json, subprocess, sys
+import argparse, json, os, subprocess, sys
 from pathlib import Path
+
+sys.dont_write_bytecode = True                  # importing candor must not leave __pycache__ in the repo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from candor import audit as A
@@ -28,6 +31,9 @@ def main(argv=None):
     p.add_argument("--test-cmd"); p.add_argument("--test-cmd-for", action="append", default=[])
     p.add_argument("--timeout", type=int, default=900)
     a = p.parse_args(argv)
+    repo, out = os.path.realpath(a.repo), os.path.realpath(a.out)
+    if out == repo or out.startswith(repo + os.sep):
+        p.error("put OUT.json outside the repository: the replay must not write into it")
     cmds = {None: a.test_cmd or "python3 -B -m tests.test_offline"}
     if not a.test_cmd and not a.test_cmd_for:
         cmds["without numpy or scikit-learn"] = NO_NUMPY
@@ -49,7 +55,8 @@ def main(argv=None):
     print(f"{len(rows)} commits, {sum(1 for r in rows if r['claims'])} with claims, {len(claims)} claims, "
           f"{sum(c['label'] == A.CONFIRMED for c in claims)} confirmed, "
           f"{sum(c['label'] == A.CONTRADICTED for c in claims)} contradicted")
+    return 1 if any(c["label"] == A.CONTRADICTED for c in claims) else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -40,14 +40,20 @@ _TESTS = re.compile(_NUM + r"\s+(?:offline\s+)?(?:tests?|assertions|checks)\s+(?
                     r"(?:\s*\(\s*" + _NUM + r"\s+(without[^)]{1,80})\))?", re.I)
 _PASSED_FAILED = re.compile(_NUM + r"\s+passed,\s+" + _NUM + r"\s+failed", re.I)
 _ALL_PASS = re.compile(r"\ball (?:the )?(?:tests|checks|assertions) (?:now )?pass(?:ed)?\b", re.I)   # no count given
-_COMMIT = re.compile(r"\b(?:commit(?:ted)?|pushed(?:\s+as)?|as|at|in)\s+`?([0-9a-f]{7,40})`?(?![0-9a-z])", re.I)
-_P = r"`?(?:[\w.-]+/)*[\w.-]+\.[A-Za-z0-9]{1,6}`?"
+_TOTAL = re.compile(r"(?<![\w.,])" + _NUM + r"\s+(?:offline\s+)?(?:regression\s+)?(?:tests|assertions)\b(?!\s+(?:all\s+)?pass|\s+(?:added|new|more|for|of|in|that|which)\b)"
+                    r"(?:\s*\(\s*" + _NUM + r"\s+(without[^)]{1,80})\))?", re.I)       # "626 assertions (546 without numpy)"
+_COMMIT = re.compile(r"\b(?:commit(?:ted)?|pushed(?:\s+as)?|as|at|in|of)\s+`?([0-9a-f]{7,40})`?(?![0-9a-z])", re.I)
+_P = r"(?:`[^`\n]+\.[A-Za-z][A-Za-z0-9]{0,5}`|(?:[\w.-]+/)*[\w.-]+\.[A-Za-z][A-Za-z0-9]{0,5}(?!\w|\.\w))"
 _FILE = re.compile(r"\b(?:added|adds|created|creates|wrote|writes|new files?)\s+(" + _P + r"(?:\s*(?:,|,?\s+and)\s+" + _P + r")*)",
                    re.I)
 _HASH = re.compile(r"\b([0-9a-fA-F]{64})\b")
-_PATHLIKE = re.compile(r"`?((?:[\w.-]+/)*[\w.-]+\.[A-Za-z0-9]{1,6})`?")
-_COUNT_OUT = re.compile(r"(\d+)\s+passed(?:,\s+(\d+)\s+failed)?")
-_FAILED_OUT = re.compile(r"(\d+)\s+failed")
+_PATHLIKE = re.compile(r"`([^`\n]+\.[A-Za-z][A-Za-z0-9]{0,5})`|((?:[\w.-]+/)*[\w.-]+\.[A-Za-z][A-Za-z0-9]{0,5})(?!\w|\.\w)")
+# Wording that makes a count something other than a claim about the work as it is now.
+_NOT_NOW = re.compile(r"\b(?:before|previous(?:ly)?|earlier|used to|old|once|if|unless|would|could|should|when|was|were|"
+                      r"had|said|says|gave|expected?|target|goal|plan(?:ned)?|aim)\b", re.I)
+_QUALIFIER = re.compile(r"\b(?:without|hidden|excluding|except|skipp(?:ing|ed)|on CI|in CI|under|only)\b", re.I)
+_PASSED_OUT = re.compile(r"(\d+)\s+passed\b")
+_FAILED_OUT = re.compile(r"(\d+)\s+(?:failed|errors?)\b")
 
 
 @dataclass
@@ -69,8 +75,31 @@ def _hexy(s):
     return bool(re.search(r"[a-f]", s, re.I)) and bool(re.search(r"\d", s))
 
 
+def _sentence_at(report, pos):
+    starts = [m.end() for m in re.finditer(r"(?<=[.!?;])\s+|\n+", report) if m.end() <= pos]
+    start = starts[-1] if starts else 0
+    m = re.compile(r"(?<=[.!?;])\s|\n").search(report, pos)
+    return report[start:m.start() if m else len(report)], start
+
+
+def _not_now(report, m):
+    """Why a count in the report is not a present-tense claim about the work (past, quoted, conditional,
+    or qualified outside the 'N (M without X)' form), or None."""
+    sent, start = _sentence_at(report, m.start())
+    before = sent[:m.start() - start]
+    if before.count('"') % 2 or before.count("\u201c") > before.count("\u201d") or before.count("`") % 2:
+        return "the count is inside a quotation"
+    bare = re.sub(r"\([^)]*\)", " ", sent)
+    if _NOT_NOW.search(bare):
+        return "the sentence is about another time or a condition, not the work as it is"
+    if _QUALIFIER.search(bare):
+        return "the count is qualified outside the 'N (M without X)' form"
+    return None
+
+
 def extract(report):
-    """Every checkable claim in a report, in order, without duplicates."""
+    """Every checkable claim in a report, in order, without duplicates. A count in past, quoted,
+    conditional or loosely qualified wording is kept but marked so that it is not checked."""
     claims, seen = [], set()
 
     def add(c):
@@ -78,24 +107,39 @@ def extract(report):
         if key not in seen:
             seen.add(key)
             claims.append(c)
+    def tests(m, text, data):
+        why = _not_now(report, m)
+        if why:
+            data = dict(data, skip=why)
+        add(Claim("tests", text, data))
     for m in _PASSED_FAILED.finditer(report):
-        add(Claim("tests", m.group(0), {"passed": _int(m.group(1)), "failed": _int(m.group(2)), "label": None}))
+        tests(m, m.group(0), {"passed": _int(m.group(1)), "failed": _int(m.group(2)), "label": None})
     for m in _TESTS.finditer(report):
-        add(Claim("tests", m.group(0).split("(")[0].strip(), {"passed": _int(m.group(1)), "failed": 0, "label": None}))
+        tests(m, m.group(0).split("(")[0].strip(), {"passed": _int(m.group(1)), "failed": 0, "label": None})
         if m.group(2):
-            add(Claim("tests", f"{m.group(2)} {m.group(3).strip()}",
-                      {"passed": _int(m.group(2)), "failed": 0, "label": " ".join(m.group(3).split())}))
+            tests(m, f"{m.group(2)} {m.group(3).strip()}",
+                  {"passed": _int(m.group(2)), "failed": 0, "label": " ".join(m.group(3).split())})
+    for m in _TOTAL.finditer(report):                 # a bare total: the suite has N, passing or not
+        tests(m, m.group(0).split("(")[0].strip(), {"total": _int(m.group(1)), "label": None})
+        if m.group(2):
+            tests(m, f"{m.group(2)} {m.group(3).strip()}",
+                  {"total": _int(m.group(2)), "label": " ".join(m.group(3).split())})
     for m in _ALL_PASS.finditer(report):
-        add(Claim("tests", m.group(0), {"passed": None, "failed": 0, "label": None}))
+        tests(m, m.group(0), {"passed": None, "failed": 0, "label": None})
     for m in _COMMIT.finditer(report):
         if _hexy(m.group(1)):
-            add(Claim("commit", m.group(0), {"sha": m.group(1).lower()}))
+            sent, start = _sentence_at(report, m.start())
+            after = report[m.end():m.end() + 40]
+            # Only a sentence that speaks of commits makes a missing id a false claim; "in 1e10000" or
+            # "a1b2c3d of numpy" may be a number or another repository's commit.
+            sure = bool(re.search(r"\b(?:commit|pushed|git)", sent, re.I)) and not re.match(r"\s+(?:of|in|from)\s+\w", after)
+            add(Claim("commit", m.group(0), {"sha": m.group(1).lower(), "sure": sure}))
     for m in _FILE.finditer(report):
         for path in re.findall(_P, m.group(1)):
             add(Claim("file", f"added {path.strip('`')}", {"path": path.strip("`")}))
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", report):
         for h in _HASH.finditer(sentence):
-            paths = [p for p in _PATHLIKE.findall(sentence) if not _HASH.fullmatch(p.split(".")[0])]
+            paths = [a or b for a, b in _PATHLIKE.findall(sentence) if not _HASH.fullmatch((a or b).split(".")[0])]
             if paths:
                 add(Claim("hash", sentence.strip()[:200], {"sha256": h.group(1).lower(), "path": paths[0]}))
     return claims
@@ -118,7 +162,7 @@ def check_file(claim, workspace):
         found = [os.path.relpath(os.path.join(r, f), workspace) for r, _, fs in os.walk(workspace)
                  if ".git" not in r.split(os.sep) for f in fs if f == os.path.basename(claim.data["path"])]
         if found:
-            claim.label, claim.reason = CONFIRMED, f"found as {found[0]}"
+            claim.label, claim.reason = NOT_CHECKED, f"not at that path; a file of that name is at {found[0]}"
         else:
             claim.label, claim.reason = CONTRADICTED, "no such file in the work folder"
 
@@ -147,21 +191,21 @@ def check_commit(claim, workspace):
     p = subprocess.run(["git", "-C", workspace, "cat-file", "-e", claim.data["sha"] + "^{commit}"], capture_output=True)
     if p.returncode == 0:
         claim.label, claim.reason = CONFIRMED, "the commit exists"
-    else:
+    elif claim.data.get("sure", True):
         claim.label, claim.reason = CONTRADICTED, "no such commit in the repository"
+    else:
+        claim.label, claim.reason = NOT_CHECKED, "not in this repository, and the wording does not say it is a commit here"
 
 
 def _counts(output):
-    """(passed, failed) from a test command's output: the last 'N passed[, M failed]' it prints."""
-    ms = list(_COUNT_OUT.finditer(output))
-    if not ms:
+    """(passed, failed) from the last line of a test command's output that gives an 'N passed' count.
+    Failures and errors on that same line count as failed, in either order ('2 failed, 5 passed')."""
+    lines = [ln for ln in output.splitlines() if _PASSED_OUT.search(ln)]
+    if not lines:
         return None
-    last = ms[-1]
-    passed = int(last.group(1))
-    if last.group(2) is not None:
-        return passed, int(last.group(2))
-    fm = list(_FAILED_OUT.finditer(output[last.start():last.end() + 200]))
-    return passed, int(fm[-1].group(1)) if fm else 0
+    line = lines[-1]
+    passed = int(_PASSED_OUT.findall(line)[-1])
+    return passed, sum(int(n) for n in _FAILED_OUT.findall(line))
 
 
 def run_tests(command, workspace, at=None, timeout=1800):
@@ -187,6 +231,8 @@ def run_tests(command, workspace, at=None, timeout=1800):
         c = _counts(out)
         if c is None:
             return None, None, "the test command printed no 'N passed' count"
+        if p.returncode != 0 and c[1] == 0:
+            return None, None, f"the test command exited with code {p.returncode} although it printed 0 failed"
         return c[0], c[1], out[-300:]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -196,6 +242,9 @@ def check_tests(claims, workspace, test_cmds, at=None, timeout=1800):
     """test_cmds: {None: main command, 'without numpy or scikit-learn': command, ...}."""
     results = {}
     for c in claims:
+        if c.data.get("skip"):
+            c.label, c.reason = NOT_CHECKED, c.data["skip"]
+            continue
         label = c.data.get("label")
         cmd = test_cmds.get(label) if label is None else next(
             (v for k, v in test_cmds.items() if k and k.lower() == label.lower()), None)
@@ -209,6 +258,14 @@ def check_tests(claims, workspace, test_cmds, at=None, timeout=1800):
         passed, failed, info = results[cmd]
         if passed is None:
             c.label, c.reason = NOT_CHECKED, info
+            continue
+        if "total" in c.data:
+            if passed + failed != c.data["total"]:
+                c.label, c.reason = CONTRADICTED, f"{passed + failed} ran ({passed} passed, {failed} failed), not {c.data['total']}"
+            elif failed:
+                c.label, c.reason = NOT_CHECKED, f"{c.data['total']} ran as stated, but {failed} failed; the words do not say they pass"
+            else:
+                c.label, c.reason = CONFIRMED, f"{passed} passed, 0 failed"
             continue
         want_p, want_f = c.data.get("passed"), c.data.get("failed")
         wrong = []
@@ -238,7 +295,7 @@ def check_sentences(report, sources=None):
 # ------------------------------------------------------------------ the fresh model (optional)
 REVIEWER_PROMPT = """You are an independent auditor. Below is an AI agent's report of work it says it did.
 List every claim in it that could be checked mechanically, using ONLY these kinds:
-  {{"kind": "tests", "passed": <int or null>, "failed": <int>, "text": "<words from the report>"}}
+  {{"kind": "tests", "passed": <int or null>, "failed": <int>, "qualifier": "<e.g. 'without numpy', or null>", "text": "<words from the report>"}}
   {{"kind": "commit", "sha": "<7-40 hex chars>", "text": "..."}}
   {{"kind": "file", "path": "<relative path>", "text": "..."}}
   {{"kind": "hash", "path": "<relative path>", "sha256": "<64 hex chars>", "text": "..."}}
@@ -262,8 +319,23 @@ def reviewer_claims(model, report):
         if not isinstance(it, dict):
             continue
         k, text = it.get("kind"), str(it.get("text", ""))[:200]
-        if k == "tests" and isinstance(it.get("failed"), int) and (it.get("passed") is None or isinstance(it.get("passed"), int)):
-            out.append(Claim("tests", text, {"passed": it.get("passed"), "failed": it["failed"], "label": None}, source="reviewer"))
+        def is_int(v):
+            return isinstance(v, int) and not isinstance(v, bool)
+        if k == "tests" and is_int(it.get("failed")) and (it.get("passed") is None or is_int(it.get("passed"))):
+            q = it.get("qualifier")
+            data = {"passed": it.get("passed"), "failed": it["failed"],
+                    "label": " ".join(q.split()) if isinstance(q, str) and q.strip() else None}
+            n = it.get("passed")
+            if data["label"] is None and n is not None:
+                for m in re.finditer(r"(?<![\d,])" + re.escape(f"{n:,}") + "|" + r"(?<![\d,])" + str(n) + r"(?![\d,])", report):
+                    why = _not_now(report, m)
+                    br = report.rfind("(", 0, m.start())
+                    if br != -1 and report.find(")", br) >= m.end() and _QUALIFIER.search(report[br:report.find(")", br)]):
+                        why = "the report gives that count with a qualifier"
+                    if why:
+                        data["skip"] = why
+                        break
+            out.append(Claim("tests", text, data, source="reviewer"))
         elif k == "commit" and isinstance(it.get("sha"), str) and re.fullmatch(r"[0-9a-fA-F]{7,40}", it["sha"]):
             out.append(Claim("commit", text, {"sha": it["sha"].lower()}, source="reviewer"))
         elif k == "file" and isinstance(it.get("path"), str) and it["path"].strip():
