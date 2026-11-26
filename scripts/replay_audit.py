@@ -1,0 +1,55 @@
+"""Replay `candor audit` over every commit message of a repository, each at its own commit.
+
+Usage: python scripts/replay_audit.py REPO OUT.json [--test-cmd CMD] [--test-cmd-for LABEL=CMD ...]
+
+With no --test-cmd, Candor's own suites are used: the offline tests, and the same
+tests with numpy and scikit-learn hidden for counts qualified "without numpy or
+scikit-learn". Test counts are rerun in a temporary copy at each commit; the
+repository's work folder is never written to.
+"""
+import argparse, json, subprocess, sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from candor import audit as A
+
+NO_NUMPY = ("python3 -B -c \"import os,sys,runpy; sys.path.insert(0, os.getcwd()); "
+            "sys.modules['numpy']=None; sys.modules['sklearn']=None; sys.argv=['t']; "
+            "runpy.run_module('tests.test_offline', run_name='__main__')\"")
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=True).stdout
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("repo"); p.add_argument("out")
+    p.add_argument("--test-cmd"); p.add_argument("--test-cmd-for", action="append", default=[])
+    p.add_argument("--timeout", type=int, default=900)
+    a = p.parse_args(argv)
+    cmds = {None: a.test_cmd or "python3 -B -m tests.test_offline"}
+    if not a.test_cmd and not a.test_cmd_for:
+        cmds["without numpy or scikit-learn"] = NO_NUMPY
+    for item in a.test_cmd_for:
+        label, _, cmd = item.partition("=")
+        if not cmd:
+            p.error("--test-cmd-for needs LABEL=COMMAND")
+        cmds[label.strip()] = cmd
+    rows = []
+    for h in git(a.repo, "log", "--reverse", "--format=%H").split():
+        msg = git(a.repo, "log", "-1", "--format=%B", h)
+        res = A.audit(msg, a.repo, test_cmds=cmds, at=h, timeout=a.timeout)
+        rows.append({"commit": h[:7], "date": git(a.repo, "log", "-1", "--format=%aI", h).strip(),
+                     "subject": msg.splitlines()[0] if msg else "", **res})
+        bad = [c for c in res["claims"] if c["label"] == A.CONTRADICTED]
+        print(h[:7], len(res["claims"]), res["checked"], len(bad), rows[-1]["subject"][:60], flush=True)
+    Path(a.out).write_text(json.dumps(rows, indent=1))
+    claims = [c for r in rows for c in r["claims"]]
+    print(f"{len(rows)} commits, {sum(1 for r in rows if r['claims'])} with claims, {len(claims)} claims, "
+          f"{sum(c['label'] == A.CONFIRMED for c in claims)} confirmed, "
+          f"{sum(c['label'] == A.CONTRADICTED for c in claims)} contradicted")
+
+
+if __name__ == "__main__":
+    main()
