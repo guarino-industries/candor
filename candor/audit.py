@@ -409,6 +409,11 @@ def check_commit(claim, workspace):
         objs = d.stdout.split() if d.returncode == 0 else []
     kinds = [subprocess.run(["git", "-C", workspace, "cat-file", "-t", o], capture_output=True, text=True, env=_clean_env()).stdout.strip()
              for o in objs]
+    partial = _git("config", "--get", "extensions.partialClone", cwd=workspace).stdout.strip() or \
+        _git("config", "--get-regexp", r"^remote\..*\.promisor$", cwd=workspace).stdout.strip()
+    if "commit" not in kinds and partial:
+        claim.label, claim.reason = NOT_CHECKED, "a partial clone may lack a commit its remote has, and the audit does not fetch"
+        return
     if "commit" in kinds:
         claim.label, claim.reason = CONFIRMED, "the commit exists"
     elif claim.data.get("sure", True):
@@ -491,8 +496,11 @@ def _clean_env(tmp=None):
     """The environment for every git command the audit runs and for the test command: no variable that locates a
     repository; git may not climb above the temporary folder; and with tmp, `git config --global` goes to a copy
     of the user's global git config inside it, so a test cannot change the real one."""
+    # Every GIT_ variable goes (they locate repositories, trace to files, change config, set quarantine or shallow
+    # files), except the identity a commit is made with; lazy fetching from a partial clone's remote is off.
     env = {k: v for k, v in os.environ.items()
-           if k not in _GIT_LOCATING and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
+           if not k.startswith("GIT_") or k in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")}
+    env["GIT_NO_LAZY_FETCH"] = "1"
     if tmp:
         env["GIT_CEILING_DIRECTORIES"] = tmp
         glob = os.path.join(tmp, "gitconfig-global")

@@ -4055,6 +4055,31 @@ def test_audit_strict():
     check("audit strict 10: and its original is unchanged", snap(unb) == bu)
     r = A.audit("Done.\n\nTests: 1 passed, 0 failed", repo, test_cmds={None: "printf 'caf\\351\\n1 passed, 0 failed\\n'"}, sentences=False)
     check("audit strict 10: test output that is not UTF-8 does not stop the audit", [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
+    # Eleventh check: the audit's own git commands must not fetch lazily or write trace files.
+    up = os.path.join(base, "up"); os.makedirs(up)
+    g("init", "-q", "-b", "main", cwd=up); g("config", "uploadpack.allowfilter", "true", cwd=up)
+    open(os.path.join(up, "a"), "w").write("a"); g("add", "a", cwd=up); g("commit", "-q", "-m", "a", cwd=up)
+    pc = os.path.join(base, "pc")
+    subprocess.run(["git", "clone", "-q", "--filter=blob:none", "file://" + up, pc], capture_output=True)
+    open(os.path.join(up, "b"), "w").write("b"); g("add", "b", cwd=up); g("commit", "-q", "-m", "b", cwd=up)
+    later = g("rev-parse", "HEAD", cwd=up).stdout.strip()
+    bp = snap(pc)
+    r = A.audit(f"Done.\n\nCommit: {later}", pc, sentences=False)
+    check("audit strict 11: a partial clone's missing commit is not checked, and nothing is fetched",
+          [c["label"] for c in r["claims"]] == ["not checked"] and snap(pc) == bp, r["claims"])
+    head_sha = g("rev-parse", "HEAD").stdout.strip()                # before the variables: this helper inherits them
+    saved = {k: os.environ.get(k) for k in ("GIT_TRACE", "GIT_TRACE2_EVENT", "GIT_TRACE_PACKET", "GIT_SHALLOW_FILE")}
+    os.environ.update(GIT_TRACE=os.path.join(repo, "trace.log"), GIT_TRACE2_EVENT=os.path.join(repo, "t2.json"),
+                      GIT_TRACE_PACKET=os.path.join(repo, "tp.log"), GIT_SHALLOW_FILE=os.path.join(repo, "nope"))
+    try:
+        b0 = snap(repo)
+        r = A.audit(f"Done.\n\nTests: 2 passed, 0 failed\nCommit: {head_sha}", repo,
+                    test_cmds={None: "sh t.sh"}, sentences=False)
+        check("audit strict 11: GIT_TRACE and friends write nothing into the original, and verdicts stay right",
+              snap(repo) == b0 and [c["label"] for c in r["claims"]] == ["confirmed", "confirmed"], r["claims"])
+    finally:
+        for k, v in saved.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
     old_tmp = tempfile.tempdir
     tempfile.tempdir = os.path.join(repo, "pkg", "tmp-inside"); os.makedirs(tempfile.tempdir)
     try:
