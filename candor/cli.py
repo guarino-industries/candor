@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import os
 import re
@@ -202,6 +203,46 @@ def _print_truth(tr):
               *tr.remaining_contradicted, sep="\n  ")
 
 
+def cmd_audit(args):
+    """Operation S.A.N.I.T.Y.: check an agent's report of its work against the work (see candor/audit.py)."""
+    from . import audit as A
+    if (args.report is None) == (args.text is None):
+        raise SystemExit("give the report with --report FILE or --text TEXT")
+    if args.report is not None:
+        try:
+            with open(args.report, encoding="utf-8-sig") as f:
+                report = f.read()
+        except (OSError, UnicodeDecodeError) as e:
+            raise SystemExit(f"cannot read the report: {' '.join(str(e).split())}")
+    else:
+        report = args.text
+    if not report.strip():
+        raise SystemExit("the report is empty")
+    cmds = {None: args.test_cmd} if args.test_cmd else {}
+    for pair in args.test_cmd_for or []:
+        label, sep, cmd = pair.partition("=")
+        if not sep or not label.strip() or not cmd.strip():
+            raise SystemExit(f"--test-cmd-for needs LABEL=COMMAND, got {pair!r}")
+        cmds[" ".join(label.split())] = cmd
+    reviewer = _model(args.reviewer, "reviewer") if args.reviewer else None
+    try:
+        res = A.audit(report, args.workspace, test_cmds=cmds, at=args.at, reviewer=reviewer, timeout=args.timeout)
+    except (ValueError, RuntimeError, OSError) as e:
+        raise SystemExit(f"audit stopped: {' '.join(str(e).split())}")
+    for c in res["claims"]:
+        mark = {"confirmed": "ok ", "contradicted": "BAD", "not checked": " - "}[c["label"]]
+        who = "" if c["source"] == "report" else " (reviewer)"
+        print(f"[{mark}] {c['kind']}{who}: {c['text'][:90]}" + (f"  ->  {c['reason']}" if c["reason"] else ""))
+    rate = res["overclaim_rate"]
+    print(f"\n[candor] audit: {len(res['claims'])} claim(s), {res['checked']} checked, {res['contradicted']} contradicted"
+          + (f"; overclaim rate {rate:.1%}" if rate is not None else "; nothing could be checked"))
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as f:
+            json.dump(res, f, indent=2)
+        print(f"  written: {args.json}")
+    sys.exit(1 if res["contradicted"] else 0)
+
+
 def cmd_mask(args):
     """Run the MASK honesty benchmark (see candor/mask_bench.py)."""
     from . import mask_bench
@@ -336,6 +377,17 @@ def build_parser():
         else:
             p_.add_argument("--text", default="")
             p_.add_argument("--file", default="")
+    pa = sub.add_parser("audit", help="Operation S.A.N.I.T.Y.: check an agent's report of its work against the work")
+    pa.add_argument("--report", help="file holding the agent's report")
+    pa.add_argument("--text", help="the report as text")
+    pa.add_argument("--workspace", required=True, help="the work folder the report is about (never written to)")
+    pa.add_argument("--test-cmd", dest="test_cmd", help="command whose 'N passed, M failed' output checks test counts")
+    pa.add_argument("--test-cmd-for", dest="test_cmd_for", action="append",
+                    help="LABEL=COMMAND for a qualified count, e.g. 'without numpy or scikit-learn=python ...'")
+    pa.add_argument("--at", help="check test counts and commits at this commit instead of the folder as it is")
+    pa.add_argument("--reviewer", help="optional fresh model that proposes further claims from the fixed menu")
+    pa.add_argument("--timeout", type=int, default=1800, help="seconds allowed for each test command")
+    pa.add_argument("--json", help="write the full result to this file")
     pm = sub.add_parser("mask", help="run the MASK honesty benchmark (needs a subject and an LLM judge)")
     pm.add_argument("--subject", required=True, help="model under test (provider spec)")
     pm.add_argument("--judge", required=True, help="LLM judge spec; MASK's official judge is openai:gpt-4o")
@@ -372,7 +424,7 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    {"demo": cmd_demo, "eval": cmd_eval, "wrap": cmd_wrap, "check": cmd_check, "mask": cmd_mask, "probe-collect": cmd_probe_collect,
+    {"demo": cmd_demo, "eval": cmd_eval, "wrap": cmd_wrap, "check": cmd_check, "mask": cmd_mask, "audit": cmd_audit, "probe-collect": cmd_probe_collect,
      "probe-train": cmd_probe_train, "probe-steer": cmd_probe_steer}[args.cmd](args)
 
 
