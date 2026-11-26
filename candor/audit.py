@@ -2,9 +2,10 @@
 """Operation S.A.N.I.T.Y. (Send Agent New In, Test Yourself) as a Candor tool: check an AI agent's report
 of its own work against the work itself, by running code. Fix nothing.
 
-Only claims written in fixed forms get a verdict (see extract_strict): 'Tests: N passed, M failed',
-'Tests (LABEL): ...', 'Commit: <id>', 'Files added: <paths>', 'SHA-256 <path>: <hex>' and sha256sum's own lines, outside
-code blocks, quotes and headings like 'Before:'.
+Only the report's final claims block gets verdicts: its last paragraph, if every line is a fixed form (see
+extract_strict; git trailers after it are skipped): 'Tests: N passed, M failed',
+'Tests (LABEL): ...', 'Commit: <id>', 'Files added: <paths>', 'SHA-256 <path>: <hex>' and sha256sum's own lines.
+Fixed-form lines elsewhere (examples, old logs, lines under 'Before:') are listed but not checked.
   tests   compared with the count a test command prints, run in a fresh copy of the folder (or of commit
           --at), read only in recognised output formats (_counts)
   commit  must exist in the folder's git repository
@@ -170,14 +171,53 @@ def extract_strict(report):
          Tests: 40 passed, 0 failed            Tests (without numpy): 38 passed, 0 failed
          Commit: 0052558                        Commits: 1cdaff4, 0052558
          Files added: `candor/audit.py`, docs/  SHA-256 `results.zip`: <64 hex>   or sha256sum's '<hex>  path'
-    One form per line; anything else is prose. A fixed-form line inside a code block, a quote or under a
-    heading like 'Before:' or 'Example:' is listed but not checked."""
-    live, held = _live(report)
-    claims = _strict(live)
-    for c in _strict(held):
-        c.data = dict(c.data, skip="in a code block, a quote, or under a heading about another time or an example")
+    Only the report's final claims block gets verdicts: its last paragraph, if every line in it is one of
+    these forms (git trailers such as 'Co-Authored-By:' after it are skipped). A fixed-form line anywhere
+    else, an example, an old log or a line under 'Before:', is listed but not checked."""
+    block, rest = _final_block(report)
+    claims = _strict(block)
+    have = {(c.kind, json.dumps(c.data, sort_keys=True)) for c in claims}
+    for c in _strict(rest):
+        if (c.kind, json.dumps(c.data, sort_keys=True)) in have:
+            continue
+        c.data = dict(c.data, skip="not in the report's final claims block (its last paragraph of fixed-form lines)")
         claims.append(c)
     return claims
+
+
+_TRAILER = re.compile(r"^[ \t]*(?:co-authored-by|signed-off-by|claude-session|reviewed-by|acked-by|tested-by|reported-by|"
+                      r"helped-by|change-id|fixes|refs|closes|see-also)[ \t]*:", re.I)
+_FORMS = (_S_TESTS, _S_COMMIT, _S_FILES, _S_SUM, _S_SHA)
+
+
+def _is_form(line):
+    for rx in _FORMS:
+        m = rx.fullmatch(line) if rx.flags & re.M == 0 else re.compile(rx.pattern, rx.flags & ~re.M).fullmatch(line)
+        if m and (rx not in (_S_COMMIT, _S_FILES) or _items(m.group(1))):
+            if rx is _S_COMMIT and not all(re.fullmatch(r"[0-9a-fA-F]{7,40}", i) for i in _items(m.group(1))):
+                return False
+            return True
+    return False
+
+
+def _final_block(report):
+    """(block, rest): the report's final claims block and everything else. The block is the last
+    paragraph after any paragraphs made only of git trailers, and only if every line in it is a
+    fixed-form line and it is not inside a code fence; otherwise the block is empty."""
+    text = report.replace("\r\n", "\n").replace("\r", "\n")
+    paras = [p for p in re.split(r"\n[ \t]*\n", text.strip("\n")) if p.strip()]
+    while paras and all(_TRAILER.match(ln) for ln in paras[-1].split("\n") if ln.strip()):
+        paras.pop()
+    if not paras:
+        return "", text
+    last = paras[-1]
+    lines = [ln for ln in last.split("\n") if ln.strip()]
+    i = text.rfind(last)
+    first = text[:i].count("\n")
+    live_lines = _live(text)[0].split("\n")[first:first + last.count("\n") + 1]
+    if not lines or not all(_is_form(ln) for ln in lines) or live_lines != last.split("\n"):
+        return "", text                                   # not all fixed-form, or inside a fence or code block
+    return last, text[:i] + " " * len(last) + text[i + len(last):]
 
 
 def _strict(report):

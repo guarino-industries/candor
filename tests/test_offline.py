@@ -3607,6 +3607,11 @@ def test_audit():
     open(os.path.join(ws, "run_tests.py"), "w").write("print('13 passed, 1 failed')\n")
     git("commit", "-q", "-am", "second")
     second = git("rev-parse", "--short", "HEAD").stdout.strip()
+    k = 0
+    while not A._hexy(second):          # prose reads an id as a commit only with a letter and a digit (1234567 is a number)
+        k += 1
+        git("commit", "-q", "--amend", "-m", f"second {k}")
+        second = git("rev-parse", "--short", "HEAD").stdout.strip()
     sha = hashlib.sha256(b"hello\n").hexdigest()
 
     def snapshot():
@@ -3794,14 +3799,13 @@ def test_audit_strict():
     check("audit strict: false fixed-form lines are contradicted",
           t == [("tests", "contradicted"), ("commit", "contradicted"), ("file", "contradicted"), ("file", "contradicted")], t)
     t, _ = run("Tests: 38 passed\n- Commits: 1234abc, deadbeef\nFiles added: retries and timeouts\nCommit: see below")
-    check("audit strict: a list that is prose is not a fixed form", t == [("tests", "not checked"), ("commit", "contradicted"),
-                                                                         ("commit", "contradicted")], t)
+    check("audit strict: a final paragraph with prose in it is not a claims block", t and all(l == "not checked" for _, l in t), t)
     h = hashlib.sha256(b"x\n").hexdigest()
     t, _ = run(f"{h}  src/app.py\nSHA-256 `src/app.py`: {'0' * 64}\nsha256(src/app.py) = {h}")
     check("audit strict: sha256sum lines and SHA-256 lines", t == [("hash", "confirmed"), ("hash", "contradicted")], t)
     t, _ = run("Tests (without numpy): 38 passed, 2 failed")
     check("audit strict: a labelled line with no command for its label is not checked", t == [("tests", "not checked")], t)
-    t, _ = run("Tests: 38 passed, 2 failed\nI ran it: 38 passed, 2 failed.")
+    t, _ = run("I ran it: 38 passed, 2 failed.\n\nTests: 38 passed, 2 failed")
     check("audit strict: a prose copy of a fixed-form claim is not listed twice", t == [("tests", "confirmed")], t)
 
     class Reviewer:
@@ -3821,8 +3825,8 @@ def test_audit_strict():
         t, _ = run(rep)
         check(f"audit strict 3: held lines get no verdict: {rep[:30]!r}", ("tests", "contradicted") not in t
               and ("commit", "contradicted") not in t and ("hash", "contradicted") not in t, t)
-    t, _ = run("Before:\nTests: 10 passed, 2 failed\n\nNow:\nTests: 38 passed, 2 failed")
-    check("audit strict 3: the current line after a 'Before:' block is still checked", ("tests", "confirmed") in t, t)
+    t, _ = run("Before:\nTests: 10 passed, 2 failed\n\nTests: 38 passed, 2 failed")
+    check("audit strict 3: the final block after a 'Before:' block is checked", t == [("tests", "confirmed"), ("tests", "not checked")], t)
     t, _ = run("**Tests:** 38 passed, 2 failed\n1. Commit: " + head + "\n+ Files added: src/app.py\r\nTests: 38 passed, 2 failed\r")
     check("audit strict 3: bold keys, numbered and + bullets, CRLF", t == [("tests", "confirmed"), ("commit", "confirmed"), ("file", "confirmed")], t)
     git("branch", "abcdef1"); git("tag", "deadbee")
@@ -3850,7 +3854,7 @@ def test_audit_strict():
           and ("commit", "contradicted") not in t, t)
     t, _ = run("> The old report said\nTests: 3 passed, 0 failed\n\nTests: 38 passed, 2 failed")
     check("audit strict 4: a quote runs on until a blank line", t == [("tests", "confirmed"), ("tests", "not checked")], t)
-    t, _ = run("````\n```\nTests: 3 passed, 0 failed\n```\n````\nTests: 38 passed, 2 failed")
+    t, _ = run("````\n```\nTests: 3 passed, 0 failed\n```\n````\n\nTests: 38 passed, 2 failed")
     check("audit strict 4: a four-backtick fence is not closed by three", t == [("tests", "confirmed"), ("tests", "not checked")], t)
     t, _ = run("Files added: ~/Downloads/report.pdf")
     check("audit strict 4: a ~ path is outside the work folder", t == [("file", "not checked")], t)
@@ -3858,6 +3862,16 @@ def test_audit_strict():
     check("audit strict 4: held lines are not truth-checked", r["contradicted"] == 0, r["claims"])
     r = A.audit("2 + 2 = 5.", ws)
     check("audit strict 4: live sentences still are", r["contradicted"] == 1, r["claims"])
+
+    for rep in ("**Before:**\nTests: 3 passed, 0 failed\n\nDone.", "## Before the fix\n\nTests: 3 passed, 0 failed\n\nAll good now.",
+                "Baseline:\n\nTests: 3 passed, 0 failed\n\nFixed it.", "Tests: 3 passed, 0 failed\nmore words"):
+        t, _ = run(rep)
+        check(f"audit final block: a line outside the final claims block gets no verdict: {rep[:24]!r}",
+              t and all(l == "not checked" for _, l in t), t)
+    t, _ = run(f"Fixed it.\n\n- Tests: 38 passed, 2 failed\n- Commit: {head}\n\nCo-Authored-By: A <a@b>\nClaude-Session: https://x")
+    check("audit final block: git trailers after the block are skipped", t == [("tests", "confirmed"), ("commit", "confirmed")], t)
+    t, _ = run("Notes.\n\n```\nTests: 3 passed, 0 failed\n```")
+    check("audit final block: a final block inside a fence gets no verdict", t == [("tests", "not checked")], t)
 
     outs = {"cargo": ("test result: ok. 30 passed; 0 failed; 0 ignored\ntest result: ok. 10 passed; 0 failed\n"
                       "test result: ok. 0 passed; 0 failed", (40, 0)),
