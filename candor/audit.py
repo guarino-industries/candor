@@ -116,17 +116,32 @@ def _items(text):
     """The comma-separated items of a fixed-form line, or None if any item is not a single token or a
     backticked path (then the line is prose, not a list)."""
     out = []
-    for it in re.findall(r"`[^`\n]+`|[^,`]+", text):
+    text = text.strip()
+    if text.endswith("."):
+        text = text[:-1]                                     # the full stop that ends the line, not part of a name
+    # Split on commas outside backticks; each segment must be exactly one backticked span or one bare token.
+    segs, cur, tick = [], "", False
+    for ch in text:
+        if ch == "`":
+            tick = not tick
+        if ch == "," and not tick:
+            segs.append(cur); cur = ""
+        else:
+            cur += ch
+    if tick:
+        return None
+    segs.append(cur)
+    for it in segs:
         it = it.strip()
         if not it:
-            continue
-        it = it.rstrip(".")                                  # a list is only commas: 'a.txt, and more' is prose
-        if it.startswith("`") and it.endswith("`"):
-            out.append(it[1:-1])
+            return None
+        m = re.fullmatch(r"`([^`\n]+)`", it)
+        if m:
+            out.append(m.group(1))
         elif re.fullmatch(r"[\w./+@~-]+", it):
             out.append(it)
         else:
-            return None
+            return None                                      # 'a.txt and b.txt', '`a` plus `b`', 'and more': prose
     return out
 
 
@@ -163,7 +178,8 @@ def _live(report):
         is_list = bool(re.match(r"\s*(?:[-*+]|\d+[.)])\s", ln))
         indented = bool(re.match(r"(?: {4}|\t)", ln))
         # an indented line after a blank line is code (even with a list marker) unless it continues a list
-        in_code = bool(indented and ((prev_blank and not last_list) or in_code))
+        deep = bool(re.match(r"(?: {8}|\t\t| {4}\t|\t {4})", ln))             # code inside a list item
+        in_code = bool(indented and ((prev_blank and (not last_list or deep)) or in_code))
         if not indented:
             last_list = is_list
         elif not in_code:
@@ -197,7 +213,9 @@ def extract_strict(report):
 
 
 _TRAILER = re.compile(r"^[ \t]*(?:co-authored|signed-off|reviewed|acked|tested|reported|helped|suggested|co-developed|assisted)-by"
-                      r"[ \t]*:[ \t]*\S|^[ \t]*(?:claude-session|change-id)[ \t]*:[ \t]*\S", re.I)   # git's own keys; 'Fixes:' is often prose
+                      r"[ \t]*:[ \t]*\S|^[ \t]*(?:claude-session|change-id)[ \t]*:[ \t]*\S"
+                      r"|^[ \t]*(?:\U0001F916[ \t]*)?Generated with \[?Claude Code\]?(?:\([^)\s]*\))?[ \t]*$"     # a PR body's ending
+                      r"|^[ \t]*https://claude\.ai/code/session_\w+[ \t]*$", re.I)   # git's own keys; 'Fixes:' is often prose
 _FORMS = (_S_TESTS, _S_COMMIT, _S_FILES, _S_SUM, _S_SHA)
 
 
@@ -254,13 +272,14 @@ def _strict(report):
             add(Claim("commit", m.group(0).strip(), {"sha": None, "skip": "a 'Commit:' line must list only 7 to 40 character ids"}))
     for m in _S_FILES.finditer(report):
         items = _items(m.group(1))
-        if items and all(i.lower().rstrip(".") in _NO_FILES for i in items):
+        bare = [i for i in items or [] if not re.search(r"`" + re.escape(i) + "`", m.group(1))]
+        if items and bare == items and all(i.lower().rstrip(".") in _NO_FILES for i in items):
             continue                                          # 'Files added: none' claims no file
         if not items:
             add(Claim("file", m.group(0).strip(), {"path": None, "skip": "a 'Files added:' line must list only paths"}))
             continue
         for i in items:
-            if i.lower().rstrip(".") in _NO_FILES:
+            if i in bare and i.lower().rstrip(".") in _NO_FILES:
                 add(Claim("file", f"Files added: {i}", {"path": i, "skip": "not a file name"}))
             else:
                 add(Claim("file", f"Files added: {i}", {"path": i}))
@@ -336,18 +355,19 @@ def _foreign(path):
     backslashes, a URL or other 'scheme:' prefix, or a glob pattern. Such paths are not checked rather than joined
     onto the work folder."""
     return (path.startswith("~") or "$" in path or "%" in path or "\\" in path
-            or bool(re.match(r"[A-Za-z][\w+.-]*:", path))          # C:, https:, s3:, file:
+            or ":" in path                                          # C:, https:, s3:, user@host:path
             or bool(re.search(r"[*?\[\]{}]", path)))               # a pattern, not one file
 
 
 def check_file(claim, workspace):
     full = None if _foreign(claim.data["path"]) else _inside(workspace, claim.data["path"])
     if full is None:
-        claim.label, claim.reason = NOT_CHECKED, "the path is outside the work folder"
-    elif os.path.isfile(full) or (claim.data["path"].endswith("/") and os.path.isdir(full)):
+        claim.label, claim.reason = NOT_CHECKED, ("the path cannot be resolved here as written (outside the work folder, "
+                                                  "a URL or remote path, a pattern, or a variable)")
+    elif (os.path.isdir(full) if claim.data["path"].endswith("/") else os.path.isfile(full)):
         claim.label, claim.reason = CONFIRMED, "the file exists" if os.path.isfile(full) else "the folder exists"
     elif os.path.lexists(full):
-        claim.label, claim.reason = NOT_CHECKED, "something is at that path, but not a regular file (a folder needs a trailing /)"
+        claim.label, claim.reason = NOT_CHECKED, "something else is at that path (a file where a folder was claimed, a folder named without a trailing /, or a link)"
     else:
         found = [os.path.relpath(os.path.join(r, f), workspace) for r, _, fs in os.walk(workspace)
                  if ".git" not in r.split(os.sep) for f in fs if f == os.path.basename(claim.data["path"].rstrip("/"))]

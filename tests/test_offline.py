@@ -3906,6 +3906,30 @@ def test_audit_strict():
     r = A.audit("x\n\nFiles added: a.txt, and more", ws, sentences=False)
     check("audit strict 6: an unreadable Files added: line is listed", [c["label"] for c in r["claims"]] == ["not checked"], r["claims"])
 
+    open(os.path.join(ws, "README.md"), "w").write("r\n")
+    open(os.path.join(ws, ".env.example"), "w").write("e\n")
+    open(os.path.join(ws, "docsf"), "w").write("f\n")
+    for line in ("Files added: `README.md` and `.env.example`", "Files added: `README.md`, `src/app.py`, and `.env.example`",
+                 "Files added: `README.md` plus `.env.example`"):
+        t, _ = run(f"Done.\n\n{line}")
+        check(f"audit strict 7: a list joined by a word is prose, never a file named after the word: {line[13:40]!r}",
+              ("file", "contradicted") not in t, t)
+    t, _ = run("Done.\n\nFiles added: `README.md`, `.env.example`, src/app.py.")
+    check("audit strict 7: a comma list with a final full stop", t == [("file", "confirmed")] * 3, t)
+    for path in ("deploy@server:/srv/x.py", "git@github.com:org/repo.git", "a:b.txt"):
+        t, r = run(f"Done.\n\nFiles added: `{path}`")
+        check(f"audit strict 7: remote or colon path not checked: {path}", t == [("file", "not checked")]
+              and "cannot be resolved" in r["claims"][0]["reason"], t)
+    t, _ = run("Done.\n\nFiles added: docsf/")
+    check("audit strict 7: 'x/' for a file is never confirmed as a folder", t == [("file", "not checked")], t)
+    t, _ = run("Done.\n\nFiles added: `none`")
+    check("audit strict 7: a backticked 'none' is a file name", t == [("file", "contradicted")], t)
+    t, _ = run("- item\n\n        Files added: nope.txt")
+    check("audit strict 7: code nested in a list item is held", t == [("file", "not checked")], t)
+    t, _ = run("Done.\n\nTests: 38 passed, 2 failed\n\n\U0001F916 Generated with [Claude Code](https://claude.com/claude-code)\n\n"
+               "https://claude.ai/code/session_01ABC")
+    check("audit strict 7: a pull request body's ending is skipped like a trailer", t == [("tests", "confirmed")], t)
+
     outs = {"cargo": ("test result: ok. 30 passed; 0 failed; 0 ignored\ntest result: ok. 10 passed; 0 failed\n"
                       "test result: ok. 0 passed; 0 failed", (40, 0)),
             "comma": ("1,660 passed, 0 failed", (1660, 0)),
