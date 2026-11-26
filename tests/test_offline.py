@@ -3941,6 +3941,72 @@ def test_audit_strict():
     check("audit strict 8: and at --at", [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
     after_git = {f: os.path.getmtime(os.path.join(ws, ".git", f)) for f in before_git}
     check("audit strict 8: the original .git is not written", before_git == after_git)
+
+    # Ninth check: the copy must never let git reach the original, and must give git to worktrees and subfolders.
+    import hashlib as _h, socket as _so, shutil as _sh
+    def snap(root):
+        out = {}
+        for r, ds, fs in os.walk(root):
+            for f in fs:
+                q = os.path.join(r, f)
+                if os.path.islink(q) or not os.path.isfile(q):
+                    out[q] = "special"; continue
+                out[q] = (_h.sha256(open(q, "rb").read()).hexdigest(), os.path.getmtime(q))
+            for d in ds:
+                out[os.path.join(r, d)] = "dir"
+        return out
+    base = tempfile.mkdtemp()
+    repo = os.path.join(base, "repo")
+    os.makedirs(os.path.join(repo, "pkg"))
+    def g(*a, cwd=repo):
+        return subprocess.run(["git", "-C", cwd, "-c", "user.email=t@t", "-c", "user.name=t", "-c", "protocol.file.allow=always"]
+                              + list(a), capture_output=True, text=True)
+    g("init", "-q", "-b", "main")
+    rg = ("if git rev-parse HEAD >/dev/null 2>&1 && git diff-index --quiet HEAD -- . ; then echo '2 passed, 0 failed'; "
+          "else echo '1 passed, 1 failed'; fi\n")
+    for d in ("", "pkg"):
+        open(os.path.join(repo, d, "t.sh"), "w").write(rg)
+    g("add", "-A"); g("commit", "-q", "-m", "one")
+    g("worktree", "add", "-q", os.path.join(base, "wt"))                       # a linked worktree (its .git is a file)
+    g("worktree", "add", "-q", os.path.join(repo, "nested"), "-b", "wx")        # a worktree nested inside the repo
+    os.symlink(os.path.join(repo, ".git"), os.path.join(base, "dotgit"))
+    linkrepo = os.path.join(base, "linked"); os.makedirs(linkrepo)
+    open(os.path.join(linkrepo, "t.sh"), "w").write(rg)
+    os.symlink(os.path.join(base, "dotgit"), os.path.join(linkrepo, ".git"))
+    rep = "Done.\n\nTests: 2 passed, 0 failed"
+    for name, folder, kw in (("a linked worktree", os.path.join(base, "wt"), {}), ("a subfolder", os.path.join(repo, "pkg"), {}),
+                             ("a subfolder at --at", os.path.join(repo, "pkg"), {"at": "HEAD"}),
+                             ("a worktree at --at", os.path.join(base, "wt"), {"at": "main"})):
+        r = A.audit(rep, folder, test_cmds={None: "sh t.sh"}, sentences=False, **kw)
+        check(f"audit strict 9: a suite that reads git works in {name}", [c["label"] for c in r["claims"]] == ["confirmed"],
+              r["claims"])
+    writer = ("(cd nested && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m from-test) ; "
+              "git -c user.email=t@t -c user.name=t commit -q --allow-empty -m x ; git push -q origin HEAD:refs/heads/pushed 2>/dev/null ; "
+              "git stash -q 2>/dev/null ; git config candor.x 1 ; git tag tagged ; echo '1 passed, 0 failed'")
+    for kw in ({}, {"at": "HEAD"}):
+        before = snap(repo)
+        A.audit("Done.\n\nTests: 1 passed, 0 failed", repo, test_cmds={None: writer}, sentences=False, **kw)
+        check(f"audit strict 9: a test that commits, pushes, stashes, tags and configures writes nothing to the original {kw}",
+              snap(repo) == before)
+    sm = os.path.join(base, "sm"); os.makedirs(sm)
+    g("init", "-q", "-b", "main", cwd=sm); open(os.path.join(sm, "a.txt"), "w").write("a")
+    g("add", "-A", cwd=sm); g("commit", "-q", "-m", "s", cwd=sm)
+    sup = os.path.join(base, "sup"); os.makedirs(sup)
+    g("init", "-q", "-b", "main", cwd=sup); g("submodule", "-q", "add", sm, "sm", cwd=sup)
+    open(os.path.join(sup, "t.sh"), "w").write("if [ -f sm/a.txt ]; then echo '1 passed, 0 failed'; else echo '0 passed, 1 failed'; fi\n")
+    g("add", "-A", cwd=sup); g("commit", "-q", "-m", "sup", cwd=sup)
+    before_sm = snap(sm)
+    for kw in ({}, {"at": "HEAD"}):
+        r = A.audit("Done.\n\nTests: 1 passed, 0 failed", sup, test_cmds={None: "sh t.sh"}, sentences=False, **kw)
+        check(f"audit strict 9: submodule files are present {kw}", [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
+    check("audit strict 9: the submodule's own repository is not written", snap(sm) == before_sm)
+    sockdir = os.path.join(repo, ".git")
+    sk = _so.socket(_so.AF_UNIX); sk.bind(os.path.join(sockdir, "fsmonitor.ipc"))
+    sk2 = _so.socket(_so.AF_UNIX); sk2.bind(os.path.join(repo, "pkg", "daemon.ipc"))
+    r = A.audit(rep, repo, test_cmds={None: "sh t.sh"}, sentences=False)
+    check("audit strict 9: sockets in the folder do not stop the audit", [c["label"] for c in r["claims"]] == ["not checked"]
+          or [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
+    sk.close(); sk2.close()
     t, _ = run("Done.\n\nFiles added: ` src/app.py `")
     check("audit strict 8: spaces inside backticks are not part of the path", t == [("file", "confirmed")], t)
 

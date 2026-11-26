@@ -18,8 +18,9 @@ checks found that this gives wrong verdicts on ordinary wording, so it is off by
 A fresh model (--reviewer) may list further claims from the same menu; they never get a verdict.
 The overclaim rate is contradicted / (confirmed + contradicted).
 
-Nothing is written to the work folder: tests run in a temporary copy, git is only read, and the copy is
-deleted afterwards.
+Nothing is written to the work folder or its repository: tests run in a temporary copy with a repository of its
+own (a local clone with no remote; see _prepare), git in the original is only read, and the copy is deleted
+afterwards.
 """
 from __future__ import annotations
 
@@ -478,34 +479,85 @@ def _counts(output):
         return None
     return next(iter(found.values()))
 
+def _git(*args, cwd=None):
+    return subprocess.run(["git"] + (["-C", cwd] if cwd else []) + list(args), capture_output=True, text=True)
+
+
+def _no_git_or_specials(src, names):
+    """copytree filter: leave out every .git (folder, file or link, at any depth: a nested worktree's .git file
+    points back at the original) and anything that is not a file, folder or link (sockets, pipes, devices)."""
+    import stat
+    out = []
+    for n in names:
+        if n == ".git":
+            out.append(n); continue
+        try:
+            m = os.lstat(os.path.join(src, n)).st_mode
+        except OSError:
+            out.append(n); continue
+        if not (stat.S_ISREG(m) or stat.S_ISDIR(m) or stat.S_ISLNK(m)):
+            out.append(n)
+    return out
+
+
+def _prepare(workspace, at, copy):
+    """Build the folder the tests run in. Returns (cwd, None) or (None, reason).
+    The original is only ever read. If the work folder is in a git repository, the copy gets a repository of its
+    own: a local clone (which copies every object) with its 'origin' remote removed, so nothing a test does with
+    git (commit, stash, config, push) can reach the original. Without --at, the files are the work folder's own,
+    uncommitted changes included, over the clone set to the same commit; with --at, the clone is checked out at
+    that commit, with its submodules."""
+    top = _git("rev-parse", "--show-toplevel", cwd=workspace)
+    head = _git("rev-parse", "--verify", "--quiet", "HEAD^{commit}", cwd=workspace)
+    if top.returncode or not top.stdout.strip() or (not at and head.returncode):
+        if at:
+            return None, f"cannot read commit {at}: the work folder is not in a git repository with commits"
+        shutil.copytree(workspace, copy, symlinks=True, ignore=_no_git_or_specials)
+        return copy, None
+    top = top.stdout.strip()
+    rel = os.path.relpath(os.path.realpath(workspace), os.path.realpath(top))
+    if at:
+        sha = _git("rev-parse", "--verify", "--quiet", at + "^{commit}", cwd=workspace).stdout.strip()
+        if not sha:
+            return None, f"cannot read commit {at}"
+    else:
+        sha = head.stdout.strip()
+    cl = _git("clone", "-q", "--no-checkout", "--no-hardlinks", top, copy)
+    if cl.returncode:
+        return None, f"cannot copy the repository: {cl.stderr.strip()[:200]}"
+    if at:
+        co = _git("-c", "advice.detachedHead=false", "checkout", "-q", "--detach", sha, cwd=copy)
+        if co.returncode:
+            return None, f"cannot check out commit {at}: {co.stderr.strip()[:200]}"
+        if os.path.exists(os.path.join(copy, ".gitmodules")):
+            sm = _git("-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive", "-q", cwd=copy)
+            if sm.returncode:
+                return None, f"the commit's submodules could not be checked out: {sm.stderr.strip()[:200]}"
+            _git("submodule", "foreach", "--recursive", "-q", "git remote remove origin || true", cwd=copy)
+    else:
+        shutil.copytree(top, copy, symlinks=True, ignore=_no_git_or_specials, dirs_exist_ok=True)
+        rs = _git("reset", "-q", sha, cwd=copy)                  # index and HEAD at the work folder's commit
+        if rs.returncode:
+            return None, f"cannot set up the copy at {sha[:12]}: {rs.stderr.strip()[:200]}"
+    _git("remote", "remove", "origin", cwd=copy)              # a push from a test cannot reach the original
+    cwd = os.path.normpath(os.path.join(copy, rel))
+    if not os.path.isdir(cwd):
+        return None, f"the work folder {rel} does not exist at commit {at or sha[:12]}"
+    return cwd, None
+
+
 def run_tests(command, workspace, at=None, timeout=1800):
     """Run a test command in a fresh copy of the work folder (or of commit `at`), never in the folder
     itself. Returns (passed, failed, output tail) or (None, None, reason)."""
     tmp = tempfile.mkdtemp(prefix="candor-audit-")
     try:
         copy = os.path.join(tmp, "work")
-        if at:
-            # A local clone checked out at the commit, so tests that read git (rev-parse, describe) still work;
-            # cloning only reads the original repository.
-            sha = subprocess.run(["git", "-C", workspace, "rev-parse", "--verify", "--quiet", at + "^{commit}"],
-                                 capture_output=True, text=True).stdout.strip()
-            if not sha:
-                return None, None, f"cannot read commit {at}"
-            cl = subprocess.run(["git", "clone", "-q", "--no-checkout", "--no-hardlinks", workspace, copy],
-                                capture_output=True, text=True)
-            co = subprocess.run(["git", "-C", copy, "-c", "advice.detachedHead=false", "checkout", "-q", "--detach", sha],
-                                capture_output=True, text=True) if cl.returncode == 0 else cl
-            if co.returncode:
-                return None, None, f"cannot check out commit {at}: {(co.stderr or '').strip()[:200]}"
-        else:
-            # The copy keeps its own .git folder, so tests that read git work; a .git *file* (a worktree or submodule
-            # pointer) would let git in the copy write into the original repository, so it is left out instead.
-            gitdir = os.path.join(workspace, ".git")
-            skip = shutil.ignore_patterns(".git") if not os.path.isdir(gitdir) or os.path.islink(gitdir) else None
-            shutil.copytree(workspace, copy, symlinks=True, ignore=skip)
+        cwd, why = _prepare(workspace, at, copy)
+        if why:
+            return None, None, why
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         try:
-            p = subprocess.run(command, shell=True, cwd=copy, capture_output=True, text=True, timeout=timeout, env=env)
+            p = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
         except subprocess.TimeoutExpired:
             return None, None, f"the test command ran over {timeout} s"
         out = (p.stdout or "") + (p.stderr or "")
