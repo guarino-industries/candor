@@ -3873,6 +3873,21 @@ def test_audit_strict():
     t, _ = run("Notes.\n\n```\nTests: 3 passed, 0 failed\n```")
     check("audit final block: a final block inside a fence gets no verdict", t == [("tests", "not checked")], t)
 
+    for path in ("$HOME/.bashrc", "${HOME}/x", "%USERPROFILE%\\Downloads\\x.pdf", "C:\\Users\\B\\x.pdf", "C:/x.pdf"):
+        t, _ = run(f"Done.\n\nFiles added: `{path}`")
+        check(f"audit strict 5: a path this machine cannot resolve is not checked: {path}", t == [("file", "not checked")], t)
+    for rep in ("Before:\n\nTests: 3 passed, 0 failed", "To report, end your message with a block like this:\n\nTests: 3 passed, 0 failed",
+                "**Old run:**\n\nTests: 3 passed, 0 failed",
+                "Old run:\n\nTests: 3 passed, 0 failed\n\nRefs: this is the run before the fix, now 38 pass",
+                "Tests: 3 passed, 0 failed\n\nFixes: the bug, now Tests: 38 passed, 2 failed",
+                "Show:\n\n    ```\n\n```\n\nTests: 3 passed, 0 failed"):
+        t, _ = run(rep)
+        check(f"audit strict 5: no verdict: {rep[:28]!r}", t and all(l == "not checked" for _, l in t), t)
+    t, _ = run("Fixed it.\n\nTests: 38 passed, 2 failed\n\nCo-developed-by: A <a@b>\nAssisted-by: B\nClaude-Session: https://x")
+    check("audit strict 5: any '-by:' trailer is skipped", t == [("tests", "confirmed")], t)
+    t, _ = run("Done.\n\nCommit: 4cc7812 (pushed)")
+    check("audit strict 5: an unreadable Commit: line is listed, not dropped", t == [("commit", "not checked")], t)
+
     outs = {"cargo": ("test result: ok. 30 passed; 0 failed; 0 ignored\ntest result: ok. 10 passed; 0 failed\n"
                       "test result: ok. 0 passed; 0 failed", (40, 0)),
             "comma": ("1,660 passed, 0 failed", (1660, 0)),
@@ -3893,6 +3908,7 @@ def test_audit_strict():
             "mocha two runs": ("5 passing\n1 failing\n5 passing", None),
             "custom runner with 'tests passed in'": ("40 tests passed in 1.2s", None),
             "custom runner, two counts": ("37 tests passed, 3 tests failed in 1s", None),
+            "unittest OK with unexpected successes": ("Ran 5 tests in 0s\n\nOK (unexpected successes=1)", None),
             "pytest with skipped": ("==== 3 passed, 1 skipped in 0.5s ====", (3, 0)),
             "plain then a log line": ("40 passed, 0 failed\n3 passed", None),
             "two pytest runs": ("==== 5 passed in 1s ====\n==== 7 passed in 1s ====", None),

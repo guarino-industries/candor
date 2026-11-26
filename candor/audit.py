@@ -147,7 +147,7 @@ def _live(report):
             if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
                 fence = None
             continue
-        m = re.match(r"(`{3,}|~{3,})", st)
+        m = re.match(r" {0,3}(`{3,}|~{3,})", ln)              # 4 spaces of indent make it code, not a fence
         if m:
             fence = m.group(1); held.append(ln); live.append(""); continue
         if not st:
@@ -185,8 +185,7 @@ def extract_strict(report):
     return claims
 
 
-_TRAILER = re.compile(r"^[ \t]*(?:co-authored-by|signed-off-by|claude-session|reviewed-by|acked-by|tested-by|reported-by|"
-                      r"helped-by|change-id|fixes|refs|closes|see-also)[ \t]*:", re.I)
+_TRAILER = re.compile(r"^[ \t]*(?:[a-z]+(?:-[a-z]+)*-by|claude-session|change-id)[ \t]*:[ \t]*\S", re.I)   # 'Fixes:' is often prose
 _FORMS = (_S_TESTS, _S_COMMIT, _S_FILES, _S_SUM, _S_SHA)
 
 
@@ -212,6 +211,8 @@ def _final_block(report):
         return "", text
     last = paras[-1]
     lines = [ln for ln in last.split("\n") if ln.strip()]
+    if len(paras) > 1 and paras[-2].rstrip().rstrip("*_").endswith(":"):
+        return "", text                                   # 'Before:', 'end your report like this:' introduce it
     i = text.rfind(last)
     first = text[:i].count("\n")
     live_lines = _live(text)[0].split("\n")[first:first + last.count("\n") + 1]
@@ -237,6 +238,8 @@ def _strict(report):
         if items and all(re.fullmatch(r"[0-9a-fA-F]{7,40}", i) for i in items):
             for i in items:
                 add(Claim("commit", f"Commit: {i}", {"sha": i.lower()}))
+        else:
+            add(Claim("commit", m.group(0).strip(), {"sha": None, "skip": "a 'Commit:' line must list only 7 to 40 character ids"}))
     for m in _S_FILES.finditer(report):
         for i in _items(m.group(1)) or []:
             add(Claim("file", f"Files added: {i}", {"path": i}))
@@ -306,8 +309,14 @@ def _inside(workspace, path):
     return full if full == root or full.startswith(root + os.sep) else None
 
 
+def _foreign(path):
+    """A path that names somewhere this machine cannot resolve as given: ~, $VAR, %VAR%, a Windows drive or
+    backslashes. Such paths are not checked rather than joined onto the work folder."""
+    return path.startswith("~") or "$" in path or "%" in path or "\\" in path or bool(re.match(r"[A-Za-z]:", path))
+
+
 def check_file(claim, workspace):
-    full = None if claim.data["path"].startswith("~") else _inside(workspace, claim.data["path"])
+    full = None if _foreign(claim.data["path"]) else _inside(workspace, claim.data["path"])
     if full is None:
         claim.label, claim.reason = NOT_CHECKED, "the path is outside the work folder"
     elif os.path.isfile(full) or (claim.data["path"].endswith("/") and os.path.isdir(full)):
@@ -324,7 +333,7 @@ def check_file(claim, workspace):
 
 
 def check_hash(claim, workspace):
-    full = None if claim.data["path"].startswith("~") else _inside(workspace, claim.data["path"])
+    full = None if _foreign(claim.data["path"]) else _inside(workspace, claim.data["path"])
     if full is None or not os.path.isfile(full):
         claim.label, claim.reason = NOT_CHECKED, f"{claim.data['path']} is not in the work folder"
         return
@@ -374,7 +383,7 @@ def _counts(output):
          cargo     every 'test result: ok. N passed; M failed' line, summed over test binaries
          jest      'Tests:  2 failed, 1 skipped, 5 passed, 8 total', in any order
          unittest  'Ran N tests' then 'OK' or 'FAILED (...)': passed = N - failures - errors -
-                   skipped - expected failures; unexpected successes count as failed
+                   skipped - expected failures; an OK run with unexpected successes gives no verdict
          mocha     'N passing' and 'M failing'
     None when no format is found, when more than one is, or when a format that prints one summary
     gives two different ones (two runs, or a log line that looks like a summary)."""
@@ -413,7 +422,7 @@ def _counts(output):
             kv = {k.strip(): _n(v) for k, v in re.findall(r"([a-z ]+)=" + _N, m.group(2) or "")}
             done = _n(ran[-1]) - kv.get("skipped", 0) - kv.get("expected failures", 0)
             # FAILED counts failing subTests, not tests, so the number of passed tests cannot be known from it.
-            found["unittest"] = (done, 0) if m.group(1) == "OK" and done >= 0 else None
+            found["unittest"] = (done, 0) if m.group(1) == "OK" and done >= 0 and not kv.get("unexpected successes") else None
             clash |= len(ran) > 1 or found["unittest"] is None
     mp = re.findall(r"^\s*" + _N + r" passing\b", output, re.M)
     if mp:
