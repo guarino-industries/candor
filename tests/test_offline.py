@@ -3845,6 +3845,20 @@ def test_audit_strict():
     check("audit strict 3: a count that changes between two runs is not contradicted",
           [c["label"] for c in r["claims"]] == ["not checked"] and "two runs" in r["claims"][0]["reason"], r["claims"])
 
+    t, _ = run("The old log:\n\n    Commit: 1111111\n    Tests: 3 passed, 0 failed\n")
+    check("audit strict 4: every line of an indented code block is held", ("tests", "contradicted") not in t
+          and ("commit", "contradicted") not in t, t)
+    t, _ = run("> The old report said\nTests: 3 passed, 0 failed\n\nTests: 38 passed, 2 failed")
+    check("audit strict 4: a quote runs on until a blank line", t == [("tests", "confirmed"), ("tests", "not checked")], t)
+    t, _ = run("````\n```\nTests: 3 passed, 0 failed\n```\n````\nTests: 38 passed, 2 failed")
+    check("audit strict 4: a four-backtick fence is not closed by three", t == [("tests", "confirmed"), ("tests", "not checked")], t)
+    t, _ = run("Files added: ~/Downloads/report.pdf")
+    check("audit strict 4: a ~ path is outside the work folder", t == [("file", "not checked")], t)
+    r = A.audit("```\n12 * 3 = 38\n```\nExample:\n7 + 7 = 15", ws)
+    check("audit strict 4: held lines are not truth-checked", r["contradicted"] == 0, r["claims"])
+    r = A.audit("2 + 2 = 5.", ws)
+    check("audit strict 4: live sentences still are", r["contradicted"] == 1, r["claims"])
+
     outs = {"cargo": ("test result: ok. 30 passed; 0 failed; 0 ignored\ntest result: ok. 10 passed; 0 failed\n"
                       "test result: ok. 0 passed; 0 failed", (40, 0)),
             "comma": ("1,660 passed, 0 failed", (1660, 0)),
@@ -3852,14 +3866,20 @@ def test_audit_strict():
             "pytest": ("===== 2 failed, 5 passed, 1 error in 0.12s =====", (5, 3)),
             "jest": ("Tests:       2 failed, 5 passed, 7 total", (5, 2)),
             "unittest ok": ("....\n----\nRan 14 tests in 0.002s\n\nOK", (14, 0)),
-            "unittest failed": ("Ran 14 tests in 0.002s\n\nFAILED (failures=2, errors=1)", (11, 3)),
+            "unittest failed": ("Ran 14 tests in 0.002s\n\nFAILED (failures=2, errors=1)", None),
             "mocha": ("  12 passing (40ms)\n  1 failing", (12, 1)),
             "pytest -q": ("5 passed in 0.12s", (5, 0)),
             "pytest extras": ("===== 5 passed, 1 xfailed, 2 deselected, 3 warnings in 0.2s =====", (5, 0)),
             "jest any order": ("Tests:       1 skipped, 3 failed, 2 passed, 6 total", (2, 3)),
             "jest all failed": ("Tests:  3 failed, 3 total", (0, 3)),
             "unittest skipped": ("Ran 4 tests in 0.1s\n\nOK (skipped=2)", (2, 0)),
-            "unittest mixed": ("Ran 6 tests in 0s\n\nFAILED (failures=1, errors=1, skipped=2)", (2, 2)),
+            "unittest FAILED (subTests make its counts unknowable)": ("Ran 6 tests in 0s\n\nFAILED (failures=1, errors=1, skipped=2)", None),
+            "unittest subTests": ("Ran 2 tests in 0s\n\nFAILED (failures=3)", None),
+            "unittest two runs": ("Ran 5 tests in 0s\n\nOK\nRan 5 tests in 0s\n\nOK", None),
+            "mocha two runs": ("5 passing\n1 failing\n5 passing", None),
+            "custom runner with 'tests passed in'": ("40 tests passed in 1.2s", None),
+            "custom runner, two counts": ("37 tests passed, 3 tests failed in 1s", None),
+            "pytest with skipped": ("==== 3 passed, 1 skipped in 0.5s ====", (3, 0)),
             "plain then a log line": ("40 passed, 0 failed\n3 passed", None),
             "two pytest runs": ("==== 5 passed in 1s ====\n==== 7 passed in 1s ====", None),
             "nothing": ("all good", None),

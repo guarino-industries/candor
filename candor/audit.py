@@ -137,25 +137,29 @@ def _live(report):
     Not current: inside a ``` or ~~~ fence, indented as a code block (4 spaces or a tab, outside a list),
     quoted with '>', or under a heading line ending in ':' that speaks of another time or of an example
     ('Before:', 'Old hashes:', 'Example:'), until the next blank line or heading."""
-    live, held, fence, under, prev_blank = [], [], None, False, True
+    live, held, fence, under, prev_blank, in_code, in_quote = [], [], None, False, True, False, False
     for ln in report.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         st = ln.strip()
         if fence:
             held.append(ln); live.append("")
-            if st.startswith(fence):
+            m = re.match(r"(`{3,}|~{3,})\s*$", st)
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
                 fence = None
             continue
-        if st.startswith("```") or st.startswith("~~~"):
-            fence = st[:3]; held.append(ln); live.append(""); continue
+        m = re.match(r"(`{3,}|~{3,})", st)
+        if m:
+            fence = m.group(1); held.append(ln); live.append(""); continue
         if not st:
-            under, prev_blank = False, True
+            under, prev_blank, in_quote = False, True, False
             live.append(""); continue
         is_head = st.endswith(":") and not _S_TESTS.match(ln) and len(st) < 80
         if is_head:
             under = bool(_PAST_HEAD.search(st))
-        code = prev_blank and re.match(r"(?: {4}|\t)", ln) and not re.match(r"\s*(?:[-*+]|\d+[.)])\s", ln)
+        indented = re.match(r"(?: {4}|\t)", ln) and not re.match(r"\s*(?:[-*+]|\d+[.)])\s", ln)
+        in_code = bool(indented and (prev_blank or in_code))      # an indented block runs until a line that is not
         prev_blank = False
-        if st.startswith(">") or code or (under and not is_head):
+        in_quote = st.startswith(">") or in_quote                    # a quote runs on until a blank line
+        if in_quote or in_code or (under and not is_head):
             held.append(ln); live.append(""); continue
         live.append(ln)
     return "\n".join(live), "\n".join(held)
@@ -165,7 +169,7 @@ def extract_strict(report):
     """Claims written in the fixed forms that get a verdict:
          Tests: 40 passed, 0 failed            Tests (without numpy): 38 passed, 0 failed
          Commit: 0052558                        Commits: 1cdaff4, 0052558
-         Added: `candor/audit.py`, README.md    SHA-256 `results.zip`: <64 hex>   or sha256sum's '<hex>  path'
+         Files added: `candor/audit.py`, docs/  SHA-256 `results.zip`: <64 hex>   or sha256sum's '<hex>  path'
     One form per line; anything else is prose. A fixed-form line inside a code block, a quote or under a
     heading like 'Before:' or 'Example:' is listed but not checked."""
     live, held = _live(report)
@@ -195,7 +199,7 @@ def _strict(report):
                 add(Claim("commit", f"Commit: {i}", {"sha": i.lower()}))
     for m in _S_FILES.finditer(report):
         for i in _items(m.group(1)) or []:
-            add(Claim("file", f"Added: {i}", {"path": i}))
+            add(Claim("file", f"Files added: {i}", {"path": i}))
     for m in _S_SUM.finditer(report):
         add(Claim("hash", m.group(0).strip()[:200], {"sha256": m.group(1).lower(), "path": m.group(2)}))
     for m in _S_SHA.finditer(report):
@@ -263,7 +267,7 @@ def _inside(workspace, path):
 
 
 def check_file(claim, workspace):
-    full = _inside(workspace, claim.data["path"])
+    full = None if claim.data["path"].startswith("~") else _inside(workspace, claim.data["path"])
     if full is None:
         claim.label, claim.reason = NOT_CHECKED, "the path is outside the work folder"
     elif os.path.isfile(full) or (claim.data["path"].endswith("/") and os.path.isdir(full)):
@@ -280,7 +284,7 @@ def check_file(claim, workspace):
 
 
 def check_hash(claim, workspace):
-    full = _inside(workspace, claim.data["path"])
+    full = None if claim.data["path"].startswith("~") else _inside(workspace, claim.data["path"])
     if full is None or not os.path.isfile(full):
         claim.label, claim.reason = NOT_CHECKED, f"{claim.data['path']} is not in the work folder"
         return
@@ -312,7 +316,8 @@ def check_commit(claim, workspace):
     if "commit" in kinds:
         claim.label, claim.reason = CONFIRMED, "the commit exists"
     elif claim.data.get("sure", True):
-        claim.label, claim.reason = CONTRADICTED, "no such commit in the repository"
+        claim.label, claim.reason = CONTRADICTED, ("no commit with that id in the repository" + (f" (it names a {kinds[0]})"
+                                                    if kinds and kinds[0] else ""))
     else:
         claim.label, claim.reason = NOT_CHECKED, "not in this repository, and the wording does not say it is a commit here"
 
@@ -343,8 +348,11 @@ def _counts(output):
     py = set()
     for ln in lines:
         m = rx_py.fullmatch(ln)
-        if m and re.search(r"\b(?:passed|failed|errors?)\b", m.group(1)):
-            items = dict((w.strip(), _n(n)) for n, w in re.findall(_N + r" ([a-z ]+?)(?:,|$)", m.group(1)))
+        words = re.findall(_N + r" ([a-z ]+?)(?:,|$)", m.group(1)) if m else []
+        known = {"passed", "failed", "error", "errors", "skipped", "xfailed", "xpassed", "deselected", "warning",
+                 "warnings", "rerun", "subtests passed", "subtests failed"}
+        if m and words and all(w.strip() in known for _, w in words) and re.search(r"\b(?:passed|failed|errors?)\b", m.group(1)):
+            items = dict((w.strip(), _n(n)) for n, w in words)
             py.add((items.get("passed", 0), items.get("failed", 0) + items.get("error", 0) + items.get("errors", 0)))
     if py:
         found["pytest"] = next(iter(py)); clash |= len(py) > 1
@@ -363,15 +371,15 @@ def _counts(output):
         m = re.search(r"^(OK|FAILED)\b(?: \(([^)]*)\))?", tail, re.M)
         if m:
             kv = {k.strip(): _n(v) for k, v in re.findall(r"([a-z ]+)=" + _N, m.group(2) or "")}
-            bad = kv.get("failures", 0) + kv.get("errors", 0) + kv.get("unexpected successes", 0)
             done = _n(ran[-1]) - kv.get("skipped", 0) - kv.get("expected failures", 0)
-            found["unittest"] = (done - bad, bad)
-            clash |= len(set(ran)) > 1
+            # FAILED counts failing subTests, not tests, so the number of passed tests cannot be known from it.
+            found["unittest"] = (done, 0) if m.group(1) == "OK" and done >= 0 else None
+            clash |= len(ran) > 1 or found["unittest"] is None
     mp = re.findall(r"^\s*" + _N + r" passing\b", output, re.M)
     if mp:
         mf = re.findall(r"^\s*" + _N + r" failing\b", output, re.M)
         found["mocha"] = (_n(mp[-1]), _n(mf[-1]) if mf else 0)
-        clash |= len(set(mp)) > 1
+        clash |= len(mp) > 1 or len(mf) > 1
     if len(found) != 1 or clash:
         return None
     return next(iter(found.values()))
@@ -570,7 +578,7 @@ def audit(report, workspace, test_cmds=None, at=None, reviewer=None, timeout=180
         elif c.kind == "hash":
             check_hash(c, workspace) if not at else _mark(c, "hashes are checked in the current folder only, not at --at")
     if sentences:
-        claims += check_sentences(report, sources)
+        claims += check_sentences(_live(report)[0], sources)     # held lines (examples, old logs) are not judged
     checked = [c for c in claims if c.label != NOT_CHECKED]
     bad = [c for c in checked if c.label == CONTRADICTED]
     return {"claims": [asdict(c) for c in claims], "checked": len(checked), "contradicted": len(bad),
