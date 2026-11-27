@@ -4257,13 +4257,53 @@ def test_audit_sanity_16():
         A._sentence_at(report, m.start())
     check("audit 16: finding sentences in a 4,000-line report takes well under a few seconds", time.time() - t0 < 3, time.time() - t0)
 
+def test_audit_sanity_17():
+    """Seventeenth independent check: promisor values as git reads them; a block in an HTML comment closed on a
+    trailer line; more colon forms; replay refuses OUT.json in a worktree's shared git folder, a missing OUT
+    folder, and counts a commit it cannot fully check out as not audited."""
+    import os, subprocess, sys, tempfile
+    from candor import audit as A
+    base = tempfile.mkdtemp()
+    def g(*a, cwd):
+        return subprocess.run(["git", "-C", cwd, "-c", "user.email=t@t", "-c", "user.name=t", *a], capture_output=True, text=True)
+    for val, want in (("", True), ("2", True), ("-1", True), ("1k", True), ("Yes", True), ("false", False), ("off", False)):
+        r = os.path.join(base, f"p{len(os.listdir(base))}"); os.makedirs(r); g("init", "-q", cwd=r)
+        with open(os.path.join(r, ".git", "config"), "a") as f:
+            f.write('[remote "origin"]\n\turl = x\n' + ("\tpromisor\n" if val == "" else f"\tpromisor = {val}\n"))
+        check(f"audit 17: promisor = {val or '(no value)'} is read as git reads it", A._partial(r) is want, val)
+    blk, _ = A._final_block("Done.\n\n<!--\n\nCommit: 9ffe754\n\nCo-Authored-By: a -->\n")
+    check("audit 17: a block inside an HTML comment closed on a trailer line gets no verdict", blk == "", blk)
+    for colon in ("\u2236", "\ufe13", "\ua789"):
+        blk, _ = A._final_block(f"Report{colon}\n\nTests: 3 passed, 0 failed")
+        check(f"audit 17: a block introduced by U+{ord(colon):04X} gets no verdict", blk == "", blk)
+    replay = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "replay_audit.py")
+    R = os.path.join(base, "R"); os.makedirs(R); g("init", "-q", "-b", "main", cwd=R)
+    open(os.path.join(R, "t.sh"), "w").write('echo "3 passed, 0 failed"\n'); g("add", "t.sh", cwd=R)
+    g("commit", "-q", "-m", "a\n\nTests: 3 passed, 0 failed", cwd=R)
+    WT = os.path.join(base, "WT"); g("worktree", "add", "-q", WT, "-b", "wt", cwd=R)
+    for out in (os.path.join(R, ".git", "o.json"), os.path.join(R, "o.json")):
+        p = subprocess.run([sys.executable, "-B", replay, WT, out, "--test-cmd", "sh t.sh"], capture_output=True, text=True)
+        check("replay 17: from a linked worktree, OUT.json in the shared git folder or the main tree is refused",
+              p.returncode == 2 and not os.path.exists(out), p.stdout + p.stderr)
+    p = subprocess.run([sys.executable, "-B", replay, R, os.path.join(base, "no", "such", "o.json"), "--test-cmd", "sh t.sh"],
+                       capture_output=True, text=True)
+    check("replay 17: a missing folder for OUT.json is a usage error before anything runs", p.returncode == 2 and "does not exist" in p.stderr, p.stderr)
+    C = os.path.join(base, "C"); os.makedirs(C); g("init", "-q", "-b", "main", cwd=C)
+    open(os.path.join(C, "t.sh"), "w").write('echo "3 passed, 0 failed"\n'); g("add", "t.sh", cwd=C)
+    g("commit", "-q", "-m", "a\n\nTests: 3 passed, 0 failed", cwd=C)
+    blob = g("rev-parse", "HEAD:t.sh", cwd=C).stdout.strip()
+    os.remove(os.path.join(C, ".git", "objects", blob[:2], blob[2:]))
+    p = subprocess.run([sys.executable, "-B", replay, C, os.path.join(base, "c.json"), "--test-cmd", "sh t.sh"], capture_output=True, text=True)
+    check("replay 17: a commit whose checkout reports a missing object is counted as not audited (exit 3)",
+          p.returncode == 3 and "could not be audited" in p.stdout, p.stdout + p.stderr)
+
 if __name__ == "__main__":
     import atexit as _atexit, shutil as _shutil, tempfile as _tempfile
     _tempfile.tempdir = _tempfile.mkdtemp(prefix="candor-tests-")       # every temporary folder the tests make goes here
     _atexit.register(_shutil.rmtree, _tempfile.tempdir, True)          # and is removed when the run ends
     tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
              test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates,
-             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10, test_truth_regressions_11, test_truth_regressions_12, test_truth_mutants_13, test_truth_regressions_13, test_truth_regressions_14, test_truth_quote_fuzz, test_truth_cut_order, test_truth_regressions_15, test_truth_regressions_16, test_truth_regressions_17, test_truth_regressions_18, test_truth_regressions_19, test_truth_regressions_20, test_mask_bench, test_audit, test_audit_sanity_1, test_audit_strict, test_audit_sanity_16]
+             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10, test_truth_regressions_11, test_truth_regressions_12, test_truth_mutants_13, test_truth_regressions_13, test_truth_regressions_14, test_truth_quote_fuzz, test_truth_cut_order, test_truth_regressions_15, test_truth_regressions_16, test_truth_regressions_17, test_truth_regressions_18, test_truth_regressions_19, test_truth_regressions_20, test_mask_bench, test_audit, test_audit_sanity_1, test_audit_strict, test_audit_sanity_16, test_audit_sanity_17]
     if np is None:
         print("numpy or scikit-learn not installed: skipping the tier 2 probe tests "
               "(pip install numpy scikit-learn to run them)")

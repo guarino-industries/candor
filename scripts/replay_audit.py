@@ -15,10 +15,11 @@ Without --prose only fixed-form lines get a verdict (see candor/audit.py); messa
 sentences need --prose, which is experimental. With no --test-cmd, Candor's own suites are used: the offline
 tests, and the same tests with numpy and scikit-learn hidden for counts qualified "without numpy or
 scikit-learn". The script writes only OUT.json and its temporary clones. REPO must be the top folder of a
-repository, and an OUT.json inside it or its git folder is refused. Exit code 1 if any claim is contradicted,
-3 if any commit could not be audited (or there were none), 2 for a usage error.
+repository, and an OUT.json inside it, its git folder or any worktree sharing that folder is refused. Exit code 1
+if any claim is contradicted (even if some commits could not be audited), otherwise 3 if any commit could not be
+audited or there were none; 2 for a usage error.
 """
-import argparse, json, os, shutil, sys, tempfile
+import argparse, json, os, re, shutil, sys, tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True                  # importing candor must not leave __pycache__ in the repo
@@ -55,7 +56,12 @@ def main(argv=None):
     if repo != os.path.realpath(a.repo):
         p.error(f"REPO must be the top folder of its repository ({repo}), not a folder inside it or its git folder")
     out = os.path.realpath(a.out)
-    for inside in (repo, os.path.realpath(gdir.stdout.strip())):
+    if not os.path.isdir(os.path.dirname(out)):
+        p.error(f"the folder for OUT.json does not exist: {os.path.dirname(out)}")
+    common = A._git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=a.repo).stdout.strip()
+    trees = [ln[9:] for ln in A._git("worktree", "list", "--porcelain", cwd=a.repo).stdout.splitlines() if ln.startswith("worktree ")]
+    for inside in [repo, gdir.stdout.strip()] + ([common] if common else []) + trees:   # linked worktrees share one git folder
+        inside = os.path.realpath(inside)
         if out == inside or out.startswith(inside + os.sep):
             p.error("put OUT.json outside the repository: the replay must not write into it")
     cmds = {None: a.test_cmd or "python3 -B -m tests.test_offline"}
@@ -75,6 +81,8 @@ def main(argv=None):
             work = os.path.join(tmp, "work")
             cl = A._git("clone", "-q", "--no-checkout", "--no-hardlinks", "--template=", repo, work)
             co = A._git("-c", "advice.detachedHead=false", "checkout", "-q", "--detach", h, cwd=work) if cl.returncode == 0 else cl
+            if co.returncode == 0 and re.search(r"^(?:error|fatal):", co.stderr, re.M):
+                co = co.__class__(co.args, 1, co.stdout, co.stderr)       # e.g. a missing object: checkout exits 0
             if co.returncode:
                 print(f"{h[:7]} cannot check out: {co.stderr.strip()[:120]}", flush=True)
                 failed.append(h[:7])

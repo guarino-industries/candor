@@ -245,13 +245,13 @@ def _final_block(report):
     fixed-form line and it is not inside a code fence; otherwise the block is empty."""
     text = report.replace("\r\n", "\n").replace("\r", "\n")
     paras = [p for p in re.split(r"\n[ \t]*\n", text.strip("\n")) if p.strip()]
-    while paras and all(_TRAILER.match(ln) for ln in paras[-1].split("\n") if ln.strip()):
+    while paras and all(_TRAILER.match(ln) and "-->" not in ln for ln in paras[-1].split("\n") if ln.strip()):
         paras.pop()
     if not paras:
         return "", text
     last = paras[-1]
     lines = [ln for ln in last.split("\n") if ln.strip()]
-    if len(paras) > 1 and paras[-2].rstrip().rstrip("*_").endswith((":", "\uff1a", "\ufe55")):
+    if len(paras) > 1 and paras[-2].rstrip().rstrip("*_").endswith((":", "\uff1a", "\ufe55", "\ufe13", "\u2236", "\ua789")):
         return "", text                                   # 'Before:', 'end your report like this:' introduce it
     i = text.rfind(last)
     first = text[:i].count("\n")
@@ -407,8 +407,12 @@ def _partial(workspace):
     """A partial clone: objects may be missing locally that its promisor remote has."""
     if _git("config", "--get", "extensions.partialClone", cwd=workspace).stdout.strip():
         return True
-    vals = _git("config", "--get-regexp", r"^remote\..*\.promisor$", cwd=workspace).stdout.split()
-    return any(v.lower() in ("true", "yes", "on", "1") for v in vals[1::2])
+    # Let git read the values as it reads them itself (a bare key, "2", "1k" are all true to git). A value git
+    # cannot read as yes or no counts as partial: when unsure, never name an object.
+    r = _git("config", "-z", "--type=bool", "--get-regexp", r"^remote\..*\.promisor$", cwd=workspace)
+    if r.returncode not in (0, 1):
+        return True
+    return any(e.partition("\n")[2] != "false" for e in r.stdout.split("\0") if e)
 
 
 def check_commit(claim, workspace):

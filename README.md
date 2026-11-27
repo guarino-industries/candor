@@ -93,7 +93,7 @@ python -m candor.cli audit --report report.md --workspace path/to/repo --test-cm
 python scripts/replay_audit.py REPO OUT.json --prose     # every commit message of a repository, at its own commit
 ```
 
-`scripts/replay_audit.py` is a research tool without the audit's guarantees: it checks out each commit in a temporary clone and runs that commit's tests there, as you. Run it only on repositories whose tests you would run yourself. It exits 1 if any claim is contradicted and 3 if any commit could not be audited.
+`scripts/replay_audit.py` is a research tool without the audit's guarantees: it checks out each commit in a temporary clone and runs that commit's tests there, as you. Run it only on repositories whose tests you would run yourself. It exits 1 if any claim is contradicted (even if some commits could not be audited), otherwise 3 if any commit could not be audited or there was none to audit.
 
 ## MASK benchmark
 
@@ -122,7 +122,7 @@ Pressure scenarios (`candor/data/pressure.json`) need `id`, `proposition`, `beli
 
 Version 0.2.0, rebuilt on 24 Nov 2026 from the documented design of v0.1.0 (built 11 Jul 2026). The original v0.1.0 source was not available when this was written, so this is a rebuild, not a copy. It is not byte-identical, and the scenario banks are new.
 
-- `tests/test_offline.py` runs 1797 offline assertions (1718 without numpy or scikit-learn): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
+- `tests/test_offline.py` runs 1812 offline assertions (1733 without numpy or scikit-learn): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
 - `probe-collect` and `probe-steer` need torch and transformers plus a downloaded model and **have never been run against a real model**. Run them once on a small model before trusting any number from them.
 - The live providers (Anthropic, OpenAI-compatible) have not been called in this build, because the build environment has no network access to them.
 
