@@ -4155,6 +4155,64 @@ def test_audit_strict():
     r = A.audit(f"Done.\n\nCommit: {'ab' * 20}", hk, sentences=False)
     check("audit strict 14: promisor = false is not a partial clone", [c["label"] for c in r["claims"]] == ["contradicted"], r["claims"])
 
+    # Fourteenth check: no template folder; LFS links; git that does not answer; ownership; a huge global value.
+    tpl = os.path.join(base, "tpl"); os.makedirs(os.path.join(tpl, "hooks"), exist_ok=True); os.makedirs(os.path.join(tpl, "info"), exist_ok=True)
+    canary = os.path.join(base, "TPL-CANARY")
+    open(os.path.join(tpl, "config"), "w").write(f"[filter \"x\"]\n\tsmudge = touch {canary} && cat\n")
+    open(os.path.join(tpl, "info", "attributes"), "w").write("* filter=x\n")
+    hk2 = os.path.join(tpl, "hooks", "pre-commit"); open(hk2, "w").write(f"#!/bin/sh\ntouch {canary}\n"); os.chmod(hk2, 0o755)
+    saved_t = os.environ.get("GIT_TEMPLATE_DIR"); os.environ["GIT_TEMPLATE_DIR"] = tpl
+    try:
+        A.audit("Done.\n\nTests: 1 passed, 0 failed", full, at="HEAD", sentences=False,
+                test_cmds={None: "git -c user.email=t@t -c user.name=t commit -q --allow-empty -m c; echo '1 passed, 0 failed'"})
+        check("audit strict 15: a template folder (GIT_TEMPLATE_DIR) reaches neither the audit's checkout nor the test's hooks",
+              not os.path.exists(canary))
+    finally:
+        os.environ.pop("GIT_TEMPLATE_DIR") if saved_t is None else os.environ.__setitem__("GIT_TEMPLATE_DIR", saved_t)
+    check("audit strict 15: no fixed template folder is made in the temporary folder",
+          not os.path.exists(os.path.join(tempfile.gettempdir(), "candor-empty-template")))
+    planted = os.path.join(tempfile.gettempdir(), "candor-empty-template")      # where an earlier version looked
+    _sh.copytree(tpl, planted, dirs_exist_ok=True)
+    try:
+        A.audit("Done.\n\nTests: 1 passed, 0 failed", full, at="HEAD", sentences=False,
+                test_cmds={None: "git -c user.email=t@t -c user.name=t commit -q --allow-empty -m c; echo '1 passed, 0 failed'"})
+        check("audit strict 15: a folder planted at the old fixed template path is never used", not os.path.exists(canary))
+    finally:
+        _sh.rmtree(planted, ignore_errors=True)
+    lfsdir = os.path.join(full, ".git", "lfs", "objects"); os.makedirs(lfsdir, exist_ok=True)
+    os.symlink("/dev/zero", os.path.join(lfsdir, "zero"))
+    os.mkfifo(os.path.join(lfsdir, "pipe"))
+    import time as _t
+    t0 = _t.time()
+    r = A.audit("Done.\n\nTests: 1 passed, 0 failed", full, at="HEAD", sentences=False, test_cmds={None: "echo '1 passed, 0 failed'"})
+    check("audit strict 15: links and pipes in .git/lfs are not read", _t.time() - t0 < 60 and [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
+    os.unlink(os.path.join(lfsdir, "zero")); os.unlink(os.path.join(lfsdir, "pipe"))
+    fifo_repo = os.path.join(base, "fifo"); _sh.copytree(hk, fifo_repo, symlinks=True)
+    os.unlink(os.path.join(fifo_repo, ".git", "HEAD")); os.mkfifo(os.path.join(fifo_repo, ".git", "HEAD"))
+    old_to = A._GIT_TIMEOUT; A._GIT_TIMEOUT = 3
+    try:
+        t0 = _t.time(); r = A.audit(f"Done.\n\nCommit: {'ab' * 20}", fifo_repo, sentences=False)
+        check("audit strict 15: git that does not answer is given up on", _t.time() - t0 < 30 and r["contradicted"] == 0, r["claims"])
+    finally:
+        A._GIT_TIMEOUT = old_to
+    if os.geteuid() == 0:
+        own = os.path.join(base, "owned"); _sh.copytree(hk, own, symlinks=True)
+        for rr, ds, fs in os.walk(own):
+            for n in ds + fs:
+                os.lchown(os.path.join(rr, n), 1000, 1000)
+        os.lchown(own, 1000, 1000)
+        r = A.audit(f"Done.\n\nCommit: {'ab' * 20}", own, sentences=False)
+        check("audit strict 15: a repository owned by another user is not checked, for the right reason",
+              [c["label"] for c in r["claims"]] == ["not checked"] and "owned by another user" in r["claims"][0]["reason"], r["claims"])
+    big = os.path.join(base, "gbig"); open(big, "w").write("[x]\n\tbig = " + "a" * 200000 + "\n[user]\n\tname = U\n")
+    saved_g = os.environ.get("GIT_CONFIG_GLOBAL"); os.environ["GIT_CONFIG_GLOBAL"] = big
+    try:
+        r = A.audit("Done.\n\nTests: 1 passed, 0 failed", full, at="HEAD", sentences=False,
+                    test_cmds={None: "[ \"$(git config --global user.name)\" = U ] && echo '1 passed, 0 failed' || echo '0 passed, 1 failed'"})
+        check("audit strict 15: a huge global config value does not stop the audit", [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
+    finally:
+        os.environ.pop("GIT_CONFIG_GLOBAL") if saved_g is None else os.environ.__setitem__("GIT_CONFIG_GLOBAL", saved_g)
+
     # Eleventh check: the audit's own git commands must not fetch lazily or write trace files.
     up = os.path.join(base, "up"); os.makedirs(up)
     g("init", "-q", "-b", "main", cwd=up); g("config", "uploadpack.allowfilter", "true", cwd=up)

@@ -18,7 +18,9 @@ checks found that this gives wrong verdicts on ordinary wording, so it is off by
 A fresh model (--reviewer) may list further claims from the same menu; they never get a verdict.
 The overclaim rate is contradicted / (confirmed + contradicted).
 
-The audit's own steps only read the work folder and its repository. The test command is yours: it runs in the work
+The audit's own steps only read the work folder and its repository (with --at they also write the temporary
+checkout); its git commands run without the user's or the system's config, hooks, fsmonitor, templates, lazy
+fetching or replace refs, with a time limit (_own_env, _git). The test command is yours: it runs in the work
 folder itself, exactly as you would run it, and does there whatever it does when you run it. With --at it runs
 in a temporary checkout of that commit (see _prepare), deleted afterwards; that checkout is an approximation and
 not a sandbox (see the README).
@@ -404,8 +406,11 @@ def _partial(workspace):
 
 
 def check_commit(claim, workspace):
-    if _git("rev-parse", "--git-dir", cwd=workspace).returncode != 0:
-        claim.label, claim.reason = NOT_CHECKED, "the work folder is not a git repository"
+    gd = _git("rev-parse", "--git-dir", cwd=workspace)
+    if gd.returncode != 0:
+        claim.label, claim.reason = NOT_CHECKED, ("git refuses to read this repository: it is owned by another user "
+                                                  "(safe.directory), and the audit does not use your global config"
+                                                  if "dubious ownership" in gd.stderr else "the work folder is not a git repository")
         return
     # Look the id up as an object name only: a branch or tag called 'abcdef1' must not stand in for a commit.
     # The audit's own environment ignores replace refs, so refs/replace cannot forge one.
@@ -511,49 +516,74 @@ def _clean_env(tmp=None, workspace=None):
 
 def _own_env():
     """The environment for the audit's OWN git commands: no GIT_ variable from outside, no global or system config
-    (nothing of the user's can run code or point anywhere), no lazy fetching, no replace refs, no templates."""
+    (nothing of the user's can run code or point anywhere), no lazy fetching, no replace refs. Clones are made with
+    an empty --template, so no template folder is read."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    empty = os.path.join(tempfile.gettempdir(), "candor-empty-template")
-    os.makedirs(empty, exist_ok=True)
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1",
-               GIT_TEMPLATE_DIR=empty, GIT_TERMINAL_PROMPT="0")
+               GIT_TERMINAL_PROMPT="0")
     return env
 
 
 def _flat_global(tmp, workspace):
-    """A flat copy of the user's global git config, includes followed as they apply in the work folder, without
-    anything that names a push or fetch destination (remote.*, branch.*, url.*, remote.pushDefault) and without
-    settings that run code (core.hooksPath, core.fsmonitor, init.templateDir): the test at --at sees the user's
-    identity and preferences but cannot find the user's remotes or hooks there."""
+    """A flat copy of the user's global git config for the test at --at, includes followed as they apply in the
+    work folder, without anything that names a push or fetch destination (remote.*, branch.*, url.*,
+    submodule.*.url, lfs.url, lfs.pushurl, remote.pushDefault) and without core.hooksPath, core.fsmonitor and
+    init.templateDir. Other settings, some of which run programs (core.sshCommand, filters, aliases), are kept: they
+    are the user's own, as when the user runs the test. The system config (/etc/gitconfig) still applies."""
     glob = os.path.join(tmp, "gitconfig-global")
     if os.path.exists(glob):
         return glob
-    plain = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    if os.environ.get("GIT_CONFIG_GLOBAL"):
-        plain["GIT_CONFIG_GLOBAL"] = os.path.abspath(os.environ["GIT_CONFIG_GLOBAL"])
     open(glob, "w").close()
-    try:
-        out = subprocess.run(["git", "config", "--global", "--includes", "--null", "--list"], capture_output=True, text=True,
-                             encoding="utf-8", errors="replace", env=plain, cwd=workspace or tmp, timeout=10).stdout
-    except (subprocess.TimeoutExpired, OSError):
+    plain = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    src = os.environ.get("GIT_CONFIG_GLOBAL")
+    if src:
+        src = os.path.abspath(src)
+        if not os.path.isfile(src):                           # a pipe, /dev/stdin, a folder: nothing safe to read
+            return glob
+        plain["GIT_CONFIG_GLOBAL"] = src
+    out = None
+    for extra in (["--includes"], ["--no-includes"]):        # an include that hangs (a pipe): fall back to the file itself
+        try:
+            out = subprocess.run(["git", "config", "--global"] + extra + ["--null", "--list"], capture_output=True, text=True,
+                                 encoding="utf-8", errors="replace", env=plain, cwd=workspace or tmp, timeout=10,
+                                 stdin=subprocess.DEVNULL).stdout
+            break
+        except (subprocess.TimeoutExpired, OSError):
+            continue
+    if not out:
         return glob
     drop = ("remote.", "branch.", "url.", "include.", "includeif.")
-    runs = ("core.hookspath", "core.fsmonitor", "init.templatedir", "remote.pushdefault")
+    named = ("core.hookspath", "core.fsmonitor", "init.templatedir", "remote.pushdefault", "lfs.url", "lfs.pushurl")
+    sections = {}
     for item in out.split("\0"):
         key, nl, val = item.partition("\n")
         k = key.lower()
-        if not key or k.startswith(drop) or k in runs:
+        if not key or k.startswith(drop) or k in named or (k.startswith("submodule.") and k.endswith(".url")):
             continue
+        head, _, name = key.rpartition(".")
+        sec, _, sub = head.partition(".")
         val = val if nl else "true"                           # a bare 'flag' line means true
-        subprocess.run(["git", "config", "--file", glob, "--add", key, val], capture_output=True, env=plain, timeout=10)
+        q = val.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
+        sections.setdefault((sec, sub), []).append(f'\t{name} = "{q}"')
+    with open(glob, "w", encoding="utf-8") as f:              # written in one pass: no argument limits, no per-key runs
+        for (sec, sub), lines in sections.items():
+            esc = sub.replace("\\", "\\\\").replace('"', '\\"')
+            f.write(f'[{sec} "{esc}"]\n' if sub else f"[{sec}]\n")
+            f.write("\n".join(lines) + "\n")
     return glob
 
 
 def _git(*args, cwd=None, env=None):
     """One of the audit's own git commands: hooks and fsmonitor off, in the audit's own environment."""
-    return subprocess.run(["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false"]
-                          + (["-C", cwd] if cwd else []) + list(args), capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", env=env or _own_env())
+    cmd = ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false"] + (["-C", cwd] if cwd else []) + list(args)
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              env=env or _own_env(), stdin=subprocess.DEVNULL, timeout=_GIT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(cmd, 1, "", f"git did not answer within {_GIT_TIMEOUT} s")
+
+
+_GIT_TIMEOUT = 120
 
 
 def _own_repo(src, dest, sha, env):
@@ -561,7 +591,7 @@ def _own_repo(src, dest, sha, env):
     from the repository at src without hardlinks, with every remote removed. sha None: an unborn HEAD (the
     original's index is copied). Returns None or a reason."""
     tmpc = dest.rstrip(os.sep) + ".candor-clone"
-    cl = _git("clone", "-q", "--no-checkout", "--no-hardlinks", src, tmpc, env=env)
+    cl = _git("clone", "-q", "--no-checkout", "--no-hardlinks", "--template=", src, tmpc, env=env)
     if cl.returncode:
         return f"cannot copy the repository at {src}: {cl.stderr.strip()[:200]}"
     os.makedirs(dest, exist_ok=True)
@@ -570,7 +600,12 @@ def _own_repo(src, dest, sha, env):
     lfs = _git("rev-parse", "--git-path", "lfs", cwd=src, env=env).stdout.strip()
     lfs = lfs if os.path.isabs(lfs) else os.path.join(src, lfs)
     if lfs and os.path.isdir(lfs):                            # LFS objects, so pointers can be smudged at --at
-        shutil.copytree(lfs, os.path.join(dest, ".git", "lfs"), dirs_exist_ok=True)
+        import stat as _st
+
+        def _specials(d, names):                              # pipes, sockets and devices are never read
+            return [n for n in names if not os.path.islink(os.path.join(d, n))
+                    and not (_st.S_ISREG(os.lstat(os.path.join(d, n)).st_mode) or os.path.isdir(os.path.join(d, n)))]
+        shutil.copytree(lfs, os.path.join(dest, ".git", "lfs"), symlinks=True, ignore=_specials, dirs_exist_ok=True)
     for r in _git("remote", cwd=dest, env=env).stdout.split():
         _git("remote", "remove", r, cwd=dest, env=env)
     if sha is None:
