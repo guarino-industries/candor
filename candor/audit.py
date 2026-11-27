@@ -27,6 +27,8 @@ history, as a research tool without those guarantees.
 """
 from __future__ import annotations
 
+import bisect
+import functools
 import hashlib
 import json
 import os
@@ -79,9 +81,15 @@ def _hexy(s):
 _BREAK = re.compile(r"(?<=[.!?;])\s+|\n\s*\n|\n(?=\s*(?:[-*\u2022]|\d+[.)])\s)")   # a single newline is only wrapping
 
 
+@functools.lru_cache(maxsize=8)
+def _break_ends(report):
+    return [m.end() for m in _BREAK.finditer(report)]
+
+
 def _sentence_at(report, pos):
-    starts = [m.end() for m in _BREAK.finditer(report) if m.end() <= pos]
-    start = starts[-1] if starts else 0
+    ends = _break_ends(report)                    # found once per report, not once per match
+    i = bisect.bisect_right(ends, pos)
+    start = ends[i - 1] if i else 0
     m = _BREAK.search(report, pos)
     return report[start:m.start() if m else len(report)], start
 
@@ -243,12 +251,12 @@ def _final_block(report):
         return "", text
     last = paras[-1]
     lines = [ln for ln in last.split("\n") if ln.strip()]
-    if len(paras) > 1 and paras[-2].rstrip().rstrip("*_").endswith(":"):
+    if len(paras) > 1 and paras[-2].rstrip().rstrip("*_").endswith((":", "\uff1a", "\ufe55")):
         return "", text                                   # 'Before:', 'end your report like this:' introduce it
     i = text.rfind(last)
     first = text[:i].count("\n")
     live_lines = _live(text)[0].split("\n")[first:first + last.count("\n") + 1]
-    if not lines or not all(_is_form(ln) for ln in lines) or live_lines != last.split("\n"):
+    if not lines or not all(_is_form(ln) for ln in lines) or [ln.strip() for ln in live_lines] != [ln.strip() for ln in last.split("\n")]:
         return "", text                                   # not all fixed-form, or inside a fence or code block
     return last, text[:i] + " " * len(last) + text[i + len(last):]
 
@@ -413,17 +421,24 @@ def check_commit(claim, workspace):
     # Look the id up as an object name only: a branch or tag called 'abcdef1' must not stand in for a commit.
     # The audit's own environment ignores replace refs, so refs/replace cannot forge one.
     sha = claim.data["sha"].lower()
-    if len(sha) == 40:
-        objs = [sha]
+    partial = _partial(workspace)
+    if partial:
+        # In a partial clone, naming a missing object can make git fetch it, which runs the remote's transport
+        # (code, for an ext:: URL). Older gits ignore GIT_NO_LAZY_FETCH, so list the objects present locally instead.
+        lst = _git("cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)", cwd=workspace).stdout
+        kinds = [t for o, _, t in (ln.partition(" ") for ln in lst.splitlines()) if o.startswith(sha)]
     else:
-        d = _git("rev-parse", f"--disambiguate={sha}", cwd=workspace)
-        objs = d.stdout.split() if d.returncode == 0 else []
-    kinds = [_git("cat-file", "-t", o, cwd=workspace).stdout.strip() for o in objs]
+        if len(sha) == 40:
+            objs = [sha]
+        else:
+            d = _git("rev-parse", f"--disambiguate={sha}", cwd=workspace)
+            objs = d.stdout.split() if d.returncode == 0 else []
+        kinds = [_git("cat-file", "-t", o, cwd=workspace).stdout.strip() for o in objs]
     if not any(kinds):                                       # nothing with that id here at all
         if _git("rev-parse", "--is-shallow-repository", cwd=workspace).stdout.strip() == "true":
             claim.label, claim.reason = NOT_CHECKED, "a shallow clone lacks older commits, and the audit does not fetch"
             return
-        if _partial(workspace):
+        if partial:
             claim.label, claim.reason = NOT_CHECKED, "a partial clone may lack a commit its remote has, and the audit does not fetch"
             return
     if "commit" in kinds:
@@ -509,8 +524,8 @@ def _clean_env():
 
 def _own_env():
     """The environment for the audit's OWN git commands: no GIT_ variable from outside, no global or system config
-    (nothing of the user's can run code or point anywhere), no lazy fetching, no replace refs. Clones are made with
-    an empty --template, so no template folder is read."""
+    (nothing of the user's can run code or point anywhere), no lazy fetching, no replace refs. (The audit makes no clones; in a
+    partial clone it never names an object to git at all, see check_commit.)"""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1",
                GIT_TERMINAL_PROMPT="0")

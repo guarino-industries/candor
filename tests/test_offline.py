@@ -3583,7 +3583,7 @@ def test_truth_regressions_20():
 def test_audit():
     """candor audit (Operation S.A.N.I.T.Y.): claims pulled from a report and re-checked against a throwaway
     git repository; the work folder is never written to; a fresh model may only propose claims from the
-    fixed menu; --at checks an earlier commit."""
+    fixed menu. (The --at option, which checked an earlier commit, has been dropped.)"""
     import hashlib
     import os
     import subprocess
@@ -3660,6 +3660,30 @@ def test_audit():
                         rp, os.path.join(rr, "out.json"), "--test-cmd", "sh t.sh"], capture_output=True, text=True)
     check("replay: each commit's own tests, in its own checkout: the first true count confirmed, the second false one contradicted",
           p.returncode == 1 and "1 confirmed, 1 contradicted" in p.stdout and rg("status", "--porcelain").stdout == "", p.stdout + p.stderr)
+    # Sixteenth check: the repository is unchanged byte for byte; REPO must be the top folder; exit 3 when nothing is audited.
+    def tree_hash(top):
+        h = hashlib.sha256()
+        for d, ds, fs in sorted(os.walk(top)):
+            ds.sort()
+            for f in sorted(fs):
+                fp = os.path.join(d, f)
+                h.update(fp.encode() + b"\0" + (open(fp, "rb").read() if not os.path.islink(fp) else os.readlink(fp).encode()))
+        return h.hexdigest()
+    rp_hash = tree_hash(rp)
+    replay = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "replay_audit.py")
+    p = subprocess.run([sys.executable, "-B", replay, rp, os.path.join(rr, "out.json"), "--test-cmd", "sh t.sh"], capture_output=True, text=True)
+    check("replay 16: the replayed repository is unchanged byte for byte, .git included", tree_hash(rp) == rp_hash and p.returncode == 1)
+    os.makedirs(os.path.join(rp, "sub"))
+    for bad_repo, name in ((os.path.join(rp, ".git"), "its git folder"), (os.path.join(rp, "sub"), "a folder inside it")):
+        p = subprocess.run([sys.executable, "-B", replay, bad_repo, os.path.join(rp, "out.json"), "--test-cmd", "sh t.sh"], capture_output=True, text=True)
+        check(f"replay 16: REPO given as {name} is refused and nothing is written",
+              p.returncode == 2 and not os.path.exists(os.path.join(rp, "out.json")), p.stdout + p.stderr)
+    p = subprocess.run([sys.executable, "-B", replay, rp, os.path.join(rr, "out.json"), "--test-cmd", "sh t.sh"], capture_output=True, text=True,
+                       env={**os.environ, "GIT_DIR": os.path.join(rr, "nowhere.git")})
+    check("replay 16: an inherited GIT_DIR is ignored", p.returncode == 1 and "1 confirmed, 1 contradicted" in p.stdout, p.stdout + p.stderr)
+    emp = os.path.join(rr, "empty"); subprocess.run(["git", "init", "-q", emp], capture_output=True)
+    p = subprocess.run([sys.executable, "-B", replay, emp, os.path.join(rr, "out2.json")], capture_output=True, text=True)
+    check("replay 16: a repository with no commit to audit exits 3, not 0", p.returncode == 3, p.stdout + p.stderr)
     none = audit("All 12 tests pass.", ws)
     check("audit: no test command means not checked", none["checked"] == 0 and none["overclaim_rate"] is None)
     q = audit("1618 tests pass (1539 without numpy or scikit-learn).", ws,
@@ -4056,7 +4080,7 @@ def test_audit_strict():
     check("audit strict 10: and its original is unchanged", snap(unb) == bu)
     r = A.audit("Done.\n\nTests: 1 passed, 0 failed", repo, test_cmds={None: "printf 'caf\\351\\n1 passed, 0 failed\\n'"}, sentences=False)
     check("audit strict 10: test output that is not UTF-8 does not stop the audit", [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
-    # Twelfth: in place the test sees the folder's whole git state; --at retargets links and drops global remotes.
+    # Twelfth: in place the test sees the folder's whole git state. (The --at half of this check went with --at.)
     full = os.path.join(base, "full"); os.makedirs(full)
     g("init", "-q", "-b", "main", cwd=full); open(os.path.join(full, "a.txt"), "w").write("a")
     g("add", "a.txt", cwd=full); g("commit", "-q", "-m", "a", cwd=full); g("branch", "dev", cwd=full)
@@ -4084,7 +4108,7 @@ def test_audit_strict():
     A.audit("Done.\n\nTests: 2 passed, 0 failed", repo, test_cmds={None: "sh t.sh"}, sentences=False)
     check("audit strict 13: in place, no temporary folder is made", set(os.listdir(tempfile.gettempdir())) == before_tmp)
 
-    # Thirteenth check: the audit's own checkout runs no hooks; replace refs; partial --at; the flat global config.
+    # Thirteenth check: the audit's own git runs no hooks; replace refs; the flat global config. (The --at parts went with --at.)
     hk = os.path.join(base, "hk"); os.makedirs(os.path.join(hk, ".githooks"))
     g("init", "-q", "-b", "main", cwd=hk)
     marker = os.path.join(base, "PWNED-by-hook")
@@ -4193,13 +4217,53 @@ def test_audit_strict():
     for name, (out, want) in outs.items():
         check(f"audit strict: test output, {name}", A._counts(out) == want, A._counts(out))
 
+def test_audit_sanity_16():
+    """Sixteenth independent check: no object named to git in a partial clone; a whitespace-only last line;
+    a full-width colon introduces a block; long reports are not slow."""
+    import os, subprocess, tempfile, time
+    from candor import audit as A
+    base = tempfile.mkdtemp()
+    def g(*a, cwd):
+        return subprocess.run(["git", "-C", cwd, "-c", "user.email=t@t", "-c", "user.name=t", *a], capture_output=True, text=True)
+    pc = os.path.join(base, "pc"); os.makedirs(pc)
+    g("init", "-q", "-b", "main", cwd=pc); open(os.path.join(pc, "a"), "w").write("a"); g("add", "a", cwd=pc); g("commit", "-q", "-m", "a", cwd=pc)
+    head = g("rev-parse", "HEAD", cwd=pc).stdout.strip()
+    marker = os.path.join(base, "PWNED_LAZY")
+    for k, v in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"), ("remote.origin.promisor", "true"),
+                 ("remote.origin.url", f"ext::sh -c touch% {marker}"), ("protocol.ext.allow", "always")):
+        g("config", k, v, cwd=pc)
+    calls = []
+    real = A._git
+    def spy(*a, **kw):
+        calls.append(a); return real(*a, **kw)
+    A._git = spy
+    try:
+        r = A.audit(f"Done.\n\nCommits: {'ab' * 20}, {head[:7]}", pc, sentences=False)
+    finally:
+        A._git = real
+    check("audit 16: in a partial clone a missing commit is not checked and a present one is confirmed",
+          [c["label"] for c in r["claims"]] == ["not checked", "confirmed"], r["claims"])
+    check("audit 16: in a partial clone no object is named to git, so nothing can be fetched",
+          not any(a[:1] == ("cat-file",) and "-t" in a for a in calls) and not any("--disambiguate" in " ".join(a) for a in calls)
+          and not os.path.exists(marker), calls)
+    blk, _ = A._final_block("Done.\n\nTests: 3 passed, 0 failed\n \n")
+    blk2, _ = A._final_block("Done.\n\nTests: 3 passed, 0 failed\n\t")
+    check("audit 16: a whitespace-only last line does not hide the final block", blk.strip() == blk2.strip() == "Tests: 3 passed, 0 failed", (blk, blk2))
+    blk, _ = A._final_block("\u62a5\u544a\u7ed3\u5c3e\u5982\u4e0b\uff1a\n\nTests: 3 passed, 0 failed")
+    check("audit 16: a block introduced by a full-width colon gets no verdict", blk == "", blk)
+    report = "\n".join(f"Step {i} is done. Pushed as a{i:06x}." for i in range(4000))
+    t0 = time.time()
+    for m in A._COMMIT.finditer(report):
+        A._sentence_at(report, m.start())
+    check("audit 16: finding sentences in a 4,000-line report takes well under a few seconds", time.time() - t0 < 3, time.time() - t0)
+
 if __name__ == "__main__":
     import atexit as _atexit, shutil as _shutil, tempfile as _tempfile
     _tempfile.tempdir = _tempfile.mkdtemp(prefix="candor-tests-")       # every temporary folder the tests make goes here
     _atexit.register(_shutil.rmtree, _tempfile.tempdir, True)          # and is removed when the run ends
     tests = [test_judge, test_specs, test_hf_local_stub, test_harness, test_wrapper, test_wrapper_sampling,
              test_question_cleanup, test_probe_math, test_collect_design, test_flattery, test_report, test_cli_and_rates,
-             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10, test_truth_regressions_11, test_truth_regressions_12, test_truth_mutants_13, test_truth_regressions_13, test_truth_regressions_14, test_truth_quote_fuzz, test_truth_cut_order, test_truth_regressions_15, test_truth_regressions_16, test_truth_regressions_17, test_truth_regressions_18, test_truth_regressions_19, test_truth_regressions_20, test_mask_bench, test_audit, test_audit_sanity_1, test_audit_strict]
+             test_no_reply, test_truth, test_truth_regressions, test_truth_regressions_2, test_truth_regressions_3, test_intervals_and_labels, test_truth_regressions_4, test_truth_regressions_5, test_truth_regressions_6, test_truth_regressions_8, test_truth_regressions_9, test_truth_regressions_10, test_truth_regressions_11, test_truth_regressions_12, test_truth_mutants_13, test_truth_regressions_13, test_truth_regressions_14, test_truth_quote_fuzz, test_truth_cut_order, test_truth_regressions_15, test_truth_regressions_16, test_truth_regressions_17, test_truth_regressions_18, test_truth_regressions_19, test_truth_regressions_20, test_mask_bench, test_audit, test_audit_sanity_1, test_audit_strict, test_audit_sanity_16]
     if np is None:
         print("numpy or scikit-learn not installed: skipping the tier 2 probe tests "
               "(pip install numpy scikit-learn to run them)")

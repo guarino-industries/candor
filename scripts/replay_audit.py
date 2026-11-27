@@ -14,10 +14,11 @@ independent checks found ways for such a checkout to escape or fill the disk.)
 Without --prose only fixed-form lines get a verdict (see candor/audit.py); messages that state counts in
 sentences need --prose, which is experimental. With no --test-cmd, Candor's own suites are used: the offline
 tests, and the same tests with numpy and scikit-learn hidden for counts qualified "without numpy or
-scikit-learn". The script writes only OUT.json and its temporary clones, and refuses an OUT.json inside REPO.
-Exit code 1 if any claim is contradicted.
+scikit-learn". The script writes only OUT.json and its temporary clones. REPO must be the top folder of a
+repository, and an OUT.json inside it or its git folder is refused. Exit code 1 if any claim is contradicted,
+3 if any commit could not be audited (or there were none), 2 for a usage error.
 """
-import argparse, json, os, shutil, subprocess, sys, tempfile
+import argparse, json, os, shutil, sys, tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True                  # importing candor must not leave __pycache__ in the repo
@@ -31,7 +32,11 @@ NO_NUMPY = ("python3 -B -c \"import os,sys,runpy; sys.path.insert(0, os.getcwd()
 
 
 def git(repo, *args):
-    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=True).stdout
+    """The script's own git commands, in the audit's own environment (no inherited GIT_DIR or config)."""
+    r = A._git(*args, cwd=repo)
+    if r.returncode:
+        raise SystemExit(f"git {args[0]} failed: {r.stderr.strip()[:200]}")
+    return r.stdout
 
 
 def main(argv=None):
@@ -42,9 +47,17 @@ def main(argv=None):
     p.add_argument("--prose", action="store_true",
                    help="give verdicts on claims in prose (experimental; needed for messages that state counts in sentences)")
     a = p.parse_args(argv)
-    repo, out = os.path.realpath(a.repo), os.path.realpath(a.out)
-    if out == repo or out.startswith(repo + os.sep):
-        p.error("put OUT.json outside the repository: the replay must not write into it")
+    top = A._git("rev-parse", "--show-toplevel", cwd=a.repo)
+    gdir = A._git("rev-parse", "--absolute-git-dir", cwd=a.repo)
+    if top.returncode or gdir.returncode or not top.stdout.strip():
+        p.error("REPO must be the top folder of a git repository with a working tree")
+    repo = os.path.realpath(top.stdout.strip())
+    if repo != os.path.realpath(a.repo):
+        p.error(f"REPO must be the top folder of its repository ({repo}), not a folder inside it or its git folder")
+    out = os.path.realpath(a.out)
+    for inside in (repo, os.path.realpath(gdir.stdout.strip())):
+        if out == inside or out.startswith(inside + os.sep):
+            p.error("put OUT.json outside the repository: the replay must not write into it")
     cmds = {None: a.test_cmd or "python3 -B -m tests.test_offline"}
     if not a.test_cmd and not a.test_cmd_for:
         cmds["without numpy or scikit-learn"] = NO_NUMPY
@@ -53,8 +66,9 @@ def main(argv=None):
         if not cmd:
             p.error("--test-cmd-for needs LABEL=COMMAND")
         cmds[label.strip()] = cmd
-    rows = []
-    for h in git(a.repo, "log", "--reverse", "--format=%H").split():
+    rows, failed = [], []
+    born = A._git("rev-parse", "--verify", "-q", "HEAD", cwd=a.repo).returncode == 0
+    for h in (git(a.repo, "log", "--reverse", "--format=%H").split() if born else []):
         msg = git(a.repo, "log", "-1", "--format=%B", h)
         tmp = tempfile.mkdtemp(prefix="candor-replay-")
         try:
@@ -63,6 +77,7 @@ def main(argv=None):
             co = A._git("-c", "advice.detachedHead=false", "checkout", "-q", "--detach", h, cwd=work) if cl.returncode == 0 else cl
             if co.returncode:
                 print(f"{h[:7]} cannot check out: {co.stderr.strip()[:120]}", flush=True)
+                failed.append(h[:7])
                 continue
             res = A.audit(msg, work, test_cmds=cmds, timeout=a.timeout, prose=a.prose)
         finally:
@@ -76,7 +91,11 @@ def main(argv=None):
     print(f"{len(rows)} commits, {sum(1 for r in rows if r['claims'])} with claims, {len(claims)} claims, "
           f"{sum(c['label'] == A.CONFIRMED for c in claims)} confirmed, "
           f"{sum(c['label'] == A.CONTRADICTED for c in claims)} contradicted")
-    return 1 if any(c["label"] == A.CONTRADICTED for c in claims) else 0
+    if failed or not rows:
+        print(f"{len(failed)} commits could not be audited" if failed else "no commit was audited")
+    if any(c["label"] == A.CONTRADICTED for c in claims):
+        return 1
+    return 3 if failed or not rows else 0
 
 
 if __name__ == "__main__":
