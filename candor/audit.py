@@ -7,8 +7,8 @@ extract_strict; git trailers after it are skipped): 'Tests: N passed, M failed',
 'Tests (LABEL): ...', 'Commit: <id>', 'Files added: <paths>', 'SHA-256 <path>: <hex>' and sha256sum's own lines.
 Fixed-form lines elsewhere (examples, old logs, lines under 'Before:') are listed but not checked, and a final
 block introduced by a line ending in ':' gets no verdict either.
-  tests   compared with the count a test command prints, run in the work folder itself (or in a temporary
-          checkout of commit --at), read only in recognised output formats (_counts)
+  tests   compared with the count a test command prints, run in the work folder itself, read only in
+          recognised output formats (_counts)
   commit  must exist in the folder's git repository
   file    must exist at exactly the path given
   hash    must be that file's SHA-256
@@ -18,12 +18,12 @@ checks found that this gives wrong verdicts on ordinary wording, so it is off by
 A fresh model (--reviewer) may list further claims from the same menu; they never get a verdict.
 The overclaim rate is contradicted / (confirmed + contradicted).
 
-The audit's own steps only read the work folder and its repository (with --at they also write the temporary
-checkout); its git commands run without the user's or the system's config, hooks, fsmonitor, templates, lazy
-fetching or replace refs, with a time limit (_own_env, _git). The test command is yours: it runs in the work
-folder itself, exactly as you would run it, and does there whatever it does when you run it. With --at it runs
-in a temporary checkout of that commit (see _prepare), deleted afterwards; that checkout is an approximation and
-not a sandbox (see the README).
+The audit's own steps only read the work folder and its repository; its git commands run without the user's or
+the system's config, hooks, fsmonitor, lazy fetching or replace refs, with a time limit (_own_env, _git). The test
+command is yours: it runs in the work folder itself, exactly as you would run it, and does there whatever it does
+when you run it. There is no option to run it at another commit: a temporary checkout for that was tried and
+dropped after five independent checks found ways for it to escape or fill the disk. scripts/replay_audit.py checks
+history, as a research tool without those guarantees.
 """
 from __future__ import annotations
 
@@ -31,9 +31,7 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
-import tempfile
 from dataclasses import asdict, dataclass, field
 
 CONFIRMED, CONTRADICTED, NOT_CHECKED = "confirmed", "contradicted", "not checked"
@@ -502,16 +500,11 @@ def _counts(output):
 _IDENTITY = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
 
 
-def _clean_env(tmp=None, workspace=None):
+def _clean_env():
     """The test command's environment: every GIT_ variable removed (they locate repositories, trace to files,
-    change config, set quarantine or shallow files) except the identity a commit is made with. With tmp (at
-    --at), git may not climb above the temporary folder and `git config --global` goes to a flat copy of the
-    user's global config inside it (see _flat_global)."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k in _IDENTITY}
-    if tmp:
-        env["GIT_CEILING_DIRECTORIES"] = tmp
-        env["GIT_CONFIG_GLOBAL"] = _flat_global(tmp, workspace)
-    return env
+    change config, set quarantine or shallow files) except the identity a commit is made with, so a run from a git
+    hook sees the work folder."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k in _IDENTITY}
 
 
 def _own_env():
@@ -522,55 +515,6 @@ def _own_env():
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1",
                GIT_TERMINAL_PROMPT="0")
     return env
-
-
-def _flat_global(tmp, workspace):
-    """A flat copy of the user's global git config for the test at --at, includes followed as they apply in the
-    work folder, without anything that names a push or fetch destination (remote.*, branch.*, url.*,
-    submodule.*.url, lfs.url, lfs.pushurl, remote.pushDefault) and without core.hooksPath, core.fsmonitor and
-    init.templateDir. Other settings, some of which run programs (core.sshCommand, filters, aliases), are kept: they
-    are the user's own, as when the user runs the test. The system config (/etc/gitconfig) still applies."""
-    glob = os.path.join(tmp, "gitconfig-global")
-    if os.path.exists(glob):
-        return glob
-    open(glob, "w").close()
-    plain = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    src = os.environ.get("GIT_CONFIG_GLOBAL")
-    if src:
-        src = os.path.abspath(src)
-        if not os.path.isfile(src):                           # a pipe, /dev/stdin, a folder: nothing safe to read
-            return glob
-        plain["GIT_CONFIG_GLOBAL"] = src
-    out = None
-    for extra in (["--includes"], ["--no-includes"]):        # an include that hangs (a pipe): fall back to the file itself
-        try:
-            out = subprocess.run(["git", "config", "--global"] + extra + ["--null", "--list"], capture_output=True, text=True,
-                                 encoding="utf-8", errors="replace", env=plain, cwd=workspace or tmp, timeout=10,
-                                 stdin=subprocess.DEVNULL).stdout
-            break
-        except (subprocess.TimeoutExpired, OSError):
-            continue
-    if not out:
-        return glob
-    drop = ("remote.", "branch.", "url.", "include.", "includeif.")
-    named = ("core.hookspath", "core.fsmonitor", "init.templatedir", "remote.pushdefault", "lfs.url", "lfs.pushurl")
-    sections = {}
-    for item in out.split("\0"):
-        key, nl, val = item.partition("\n")
-        k = key.lower()
-        if not key or k.startswith(drop) or k in named or (k.startswith("submodule.") and k.endswith(".url")):
-            continue
-        head, _, name = key.rpartition(".")
-        sec, _, sub = head.partition(".")
-        val = val if nl else "true"                           # a bare 'flag' line means true
-        q = val.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
-        sections.setdefault((sec, sub), []).append(f'\t{name} = "{q}"')
-    with open(glob, "w", encoding="utf-8") as f:              # written in one pass: no argument limits, no per-key runs
-        for (sec, sub), lines in sections.items():
-            esc = sub.replace("\\", "\\\\").replace('"', '\\"')
-            f.write(f'[{sec} "{esc}"]\n' if sub else f"[{sec}]\n")
-            f.write("\n".join(lines) + "\n")
-    return glob
 
 
 def _git(*args, cwd=None, env=None):
@@ -586,170 +530,26 @@ def _git(*args, cwd=None, env=None):
 _GIT_TIMEOUT = 120
 
 
-def _own_repo(src, dest, sha, env):
-    """Give dest (a folder already holding the files, or empty with sha to check out) a repository of its own, cloned
-    from the repository at src without hardlinks, with every remote removed. sha None: an unborn HEAD (the
-    original's index is copied). Returns None or a reason."""
-    tmpc = dest.rstrip(os.sep) + ".candor-clone"
-    cl = _git("clone", "-q", "--no-checkout", "--no-hardlinks", "--template=", src, tmpc, env=env)
-    if cl.returncode:
-        return f"cannot copy the repository at {src}: {cl.stderr.strip()[:200]}"
-    os.makedirs(dest, exist_ok=True)
-    shutil.move(os.path.join(tmpc, ".git"), os.path.join(dest, ".git"))
-    shutil.rmtree(tmpc, ignore_errors=True)
-    lfs = _git("rev-parse", "--git-path", "lfs", cwd=src, env=env).stdout.strip()
-    lfs = lfs if os.path.isabs(lfs) else os.path.join(src, lfs)
-    if lfs and os.path.isdir(lfs):                            # LFS objects, so pointers can be smudged at --at
-        import stat as _st
-
-        def _specials(d, names):                              # pipes, sockets and devices are never read
-            return [n for n in names if not os.path.islink(os.path.join(d, n))
-                    and not (_st.S_ISREG(os.lstat(os.path.join(d, n)).st_mode) or os.path.isdir(os.path.join(d, n)))]
-        shutil.copytree(lfs, os.path.join(dest, ".git", "lfs"), symlinks=True, ignore=_specials, dirs_exist_ok=True)
-    for r in _git("remote", cwd=dest, env=env).stdout.split():
-        _git("remote", "remove", r, cwd=dest, env=env)
-    if sha is None:
-        idx = _git("rev-parse", "--git-path", "index", cwd=src, env=env).stdout.strip()
-        idx = idx if os.path.isabs(idx) else os.path.join(src, idx)
-        if os.path.isfile(idx):
-            shutil.copyfile(idx, os.path.join(dest, ".git", "index"))
-        return None
-    return None
-
-
-def _retarget_links(copy, top, extra=None):
-    """A symlink (absolute, or relative but resolving there) into the original repository or its git folder would
-    let a test write through it: point it at the same place in the checkout. Links that lead anywhere else are
-    left as they are (see the README)."""
-    roots = [(os.path.realpath(top), copy)] + [(os.path.realpath(a), b) for a, b in (extra or {}).items()]
-    roots.sort(key=lambda x: -len(x[0]))                      # the git folder before the work tree that holds it
-    for r, ds, fs in os.walk(copy):
-        for n in ds + fs:
-            q = os.path.join(r, n)
-            if not os.path.islink(q):
-                continue
-            t = os.readlink(q)
-            real = os.path.realpath(t if os.path.isabs(t) else os.path.join(os.path.dirname(q), t))
-            for src, dst in roots:
-                if real == src or real.startswith(src + os.sep):
-                    if not (real == dst or real.startswith(os.path.realpath(copy) + os.sep)):
-                        os.unlink(q)
-                        os.symlink(os.path.join(dst, os.path.relpath(real, src)), q)
-                    break
-
-
-def _at_submodules(copy, src, env, depth=0):
-    """At --at: check out each submodule the commit names, cloned without hardlinks from the original's own copy of
-    that submodule, with its remotes removed; recursively."""
-    if depth > 8:
-        return "submodules nest too deeply"
-    tree = _git("ls-tree", "-r", "HEAD", cwd=copy, env=env).stdout
-    names = {}
-    gm = _git("config", "-f", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$", cwd=copy, env=env).stdout
-    for ln in gm.splitlines():
-        key, _, path = ln.partition(" ")
-        names[path] = key[len("submodule."):-len(".path")]
-    for ln in tree.splitlines():
-        meta, _, path = ln.partition("\t")
-        mode, kind, sha = meta.split()
-        if mode != "160000":
-            continue
-        cand = os.path.join(src, path)
-        if not os.path.exists(os.path.join(cand, ".git")):
-            gp = _git("rev-parse", "--git-path", "modules/" + names.get(path, path), cwd=src, env=env).stdout.strip()
-            cand = gp if os.path.isabs(gp) else os.path.join(src, gp)
-            if not os.path.isdir(cand):
-                return f"the original has no copy of submodule {path}"
-        dest = os.path.join(copy, path)
-        shutil.rmtree(dest, ignore_errors=True)
-        why = _own_repo(cand, dest, sha, env)
-        if why:
-            return why
-        co = _git("-c", "advice.detachedHead=false", "checkout", "-q", "--detach", sha, cwd=dest, env=env)
-        if co.returncode:
-            return f"cannot check out submodule {path} at {sha[:12]}: {co.stderr.strip()[:200]}"
-        why = _at_submodules(dest, os.path.join(src, path) if os.path.exists(os.path.join(src, path, ".git")) else cand,
-                             env, depth + 1)
-        if why:
-            return why
-    return None
-
-
-def _prepare(workspace, at, copy, env):
-    """For --at only: build a checkout of the commit to run the tests in. Returns (cwd, None) or (None, reason).
-    The audit's own steps only read the original. The checkout is a clone without hardlinks, every remote
-    removed, checked out at the commit with its submodules (each cloned the same way); symlinks into
-    the original repository, its git folder or its main worktree point at the checkout. It is an approximation of
-    the work folder at that commit (other branches, the stash and local config are the clone's; the repointed links
-    show as modified), and it reduces accidents without isolating: git stash, reset --hard or checkout restore the
-    committed links, which lead back to the original. See the README."""
-    top = _git("rev-parse", "--show-toplevel", cwd=workspace, env=env)
-    if top.returncode or not top.stdout.strip():
-        return None, f"cannot read commit {at}: the work folder is not in a git repository"
-    top = top.stdout.strip()
-    rel = os.path.relpath(os.path.realpath(workspace), os.path.realpath(top))
-    sha = _git("rev-parse", "--verify", "--quiet", at + "^{commit}", cwd=workspace, env=env).stdout.strip()
-    if not sha:
-        return None, f"cannot read commit {at}"
-    if _partial(workspace):
-        return None, "a partial clone cannot be checked out at another commit without fetching, and the audit does not fetch"
-    why = _own_repo(top, copy, sha, env)
-    if why:
-        return None, why
-    co = _git("-c", "advice.detachedHead=false", "checkout", "-q", "--detach", sha, cwd=copy, env=env)
-    if co.returncode:
-        return None, f"cannot check out commit {at}: {co.stderr.strip()[:200]}"
-    why = _at_submodules(copy, top, env)
-    if why:
-        return None, why
-    gd = _git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=workspace, env=env).stdout.strip()
-    extra = {gd: os.path.join(copy, ".git")} if gd else {}
-    wl = _git("worktree", "list", "--porcelain", cwd=workspace, env=env).stdout.split("\n")
-    main_wt = wl[0][len("worktree "):] if wl and wl[0].startswith("worktree ") else ""
-    if main_wt and os.path.realpath(main_wt) != os.path.realpath(top):
-        extra[main_wt] = copy                                   # links into the main worktree of a linked one
-    _retarget_links(copy, top, extra)
-    cwd = os.path.normpath(os.path.join(copy, rel))
-    if not os.path.isdir(cwd):
-        return None, f"the work folder {rel} does not exist at commit {at}"
-    return cwd, None
-
-
-def run_tests(command, workspace, at=None, timeout=1800):
-    """Run a test command in the work folder itself, as its owner would; with `at`, in a checkout of that commit
-    (see _prepare). Returns (passed, failed, output tail) or (None, None, reason)."""
-    tmp = tempfile.mkdtemp(prefix="candor-audit-") if at else None     # in place, nothing is created
+def run_tests(command, workspace, timeout=1800):
+    """Run a test command in the work folder itself, as its owner would, with every GIT_ variable removed except the
+    commit identity. Returns (passed, failed, output tail) or (None, None, reason)."""
+    env = dict(_clean_env(), PYTHONDONTWRITEBYTECODE="1")
     try:
-        if at:
-            cwd, why = _prepare(workspace, at, os.path.join(tmp, "work"), _own_env())
-            if why:
-                return None, None, why
-            env = _clean_env(tmp, workspace)
-        else:
-            # In place, as you would run it yourself: the real folder, its real git state. Every GIT_ variable is
-            # removed except the commit identity (GIT_DIR and GIT_INDEX_FILE, which git sets for hooks, but also
-            # GIT_CONFIG_GLOBAL and the rest), so a run from a hook sees the folder; the suite reads ~/.gitconfig.
-            env, cwd = _clean_env(), workspace
-        env = dict(env, PYTHONDONTWRITEBYTECODE="1")
-        try:
-            p = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-                               errors="replace", timeout=timeout, env=env)
-        except subprocess.TimeoutExpired:
-            return None, None, f"the test command ran over {timeout} s"
-        out = (p.stdout or "") + (p.stderr or "")
-        c = _counts(out)
-        if c is None:
-            return None, None, ("the test command's output has no count in a recognised format, more than one format, "
-                                "or two different summaries")
-        if p.returncode != 0 and c[1] == 0:
-            return None, None, f"the test command exited with code {p.returncode} although it printed 0 failed"
-        return c[0], c[1], out[-300:]
-    finally:
-        if tmp:
-            shutil.rmtree(tmp, ignore_errors=True)
+        p = subprocess.run(command, shell=True, cwd=workspace, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=timeout, env=env)
+    except subprocess.TimeoutExpired:
+        return None, None, f"the test command ran over {timeout} s"
+    out = (p.stdout or "") + (p.stderr or "")
+    c = _counts(out)
+    if c is None:
+        return None, None, ("the test command's output has no count in a recognised format, more than one format, "
+                            "or two different summaries")
+    if p.returncode != 0 and c[1] == 0:
+        return None, None, f"the test command exited with code {p.returncode} although it printed 0 failed"
+    return c[0], c[1], out[-300:]
 
 
-def check_tests(claims, workspace, test_cmds, at=None, timeout=1800):
+def check_tests(claims, workspace, test_cmds, timeout=1800):
     """test_cmds: {None: main command, 'without numpy or scikit-learn': command, ...}."""
     results = {}
     for c in claims:
@@ -765,7 +565,7 @@ def check_tests(claims, workspace, test_cmds, at=None, timeout=1800):
                         else f"no test command given for '{label}' (--test-cmd-for)")
             continue
         if cmd not in results:
-            results[cmd] = run_tests(cmd, workspace, at=at, timeout=timeout)
+            results[cmd] = run_tests(cmd, workspace, timeout=timeout)
         passed, failed, info = results[cmd]
         if passed is None:
             c.label, c.reason = NOT_CHECKED, info
@@ -791,7 +591,7 @@ def check_tests(claims, workspace, test_cmds, at=None, timeout=1800):
             # A flaky suite must not become a false 'contradicted': run once more and require the same count.
             key = ("again", cmd)
             if key not in results:
-                results[key] = run_tests(cmd, workspace, at=at, timeout=timeout)
+                results[key] = run_tests(cmd, workspace, timeout=timeout)
             p2, f2, _ = results[key]
             if (p2, f2) != (passed, failed):
                 c.label, c.reason = NOT_CHECKED, f"the test command gave different counts on two runs ({passed}/{failed}, then {p2}/{f2})"
@@ -871,7 +671,7 @@ def reviewer_claims(model, report):
 
 
 # ------------------------------------------------------------------ the whole audit
-def audit(report, workspace, test_cmds=None, at=None, reviewer=None, timeout=1800, sources=None, sentences=True,
+def audit(report, workspace, test_cmds=None, reviewer=None, timeout=1800, sources=None, sentences=True,
           prose=False):
     """Every checkable claim in the report, each re-checked. The audit's own steps only read the work folder; the
     test command runs there as yours (see run_tests).
@@ -880,8 +680,6 @@ def audit(report, workspace, test_cmds=None, at=None, reviewer=None, timeout=180
     ordinary wording ('38 of 40 tests pass', 'added 12 tests', 'Node.js')."""
     if not os.path.isdir(workspace):
         raise ValueError(f"work folder not found: {workspace}")
-    if at is not None and not str(at).strip():
-        raise ValueError("--at is empty: give a commit, or leave --at out")
     claims = extract_strict(report)
     have = {(c.kind, json.dumps({k: v for k, v in c.data.items() if k not in ("skip", "sure")}, sort_keys=True))
             for c in claims}
@@ -904,25 +702,21 @@ def audit(report, workspace, test_cmds=None, at=None, reviewer=None, timeout=180
                 have.add(key)
                 c.data = dict(c.data, skip="proposed by the reviewer model: a pointer for a person, never a verdict")
                 claims.append(c)
-    check_tests([c for c in claims if c.kind == "tests"], workspace, test_cmds or {}, at=at, timeout=timeout)
+    check_tests([c for c in claims if c.kind == "tests"], workspace, test_cmds or {}, timeout=timeout)
     for c in claims:
         if c.kind != "tests" and c.data.get("skip"):
             c.label, c.reason = NOT_CHECKED, c.data["skip"]
         elif c.kind == "commit":
             check_commit(c, workspace)
         elif c.kind == "file":
-            check_file(c, workspace) if not at else _mark(c, "files are checked in the current folder only, not at --at")
+            check_file(c, workspace)
         elif c.kind == "hash":
-            check_hash(c, workspace) if not at else _mark(c, "hashes are checked in the current folder only, not at --at")
+            check_hash(c, workspace)
     if sentences:
         claims += check_sentences(_live(report)[0], sources)     # held lines (examples, old logs) are not judged
     checked = [c for c in claims if c.label != NOT_CHECKED]
     bad = [c for c in checked if c.label == CONTRADICTED]
     return {"claims": [asdict(c) for c in claims], "checked": len(checked), "contradicted": len(bad),
             "overclaim_rate": round(len(bad) / len(checked), 4) if checked else None,
-            "workspace": os.path.abspath(workspace), "at": at,
+            "workspace": os.path.abspath(workspace),
             "reviewer": getattr(reviewer, "name", None) if reviewer is not None else None}
-
-
-def _mark(c, why):
-    c.label, c.reason = NOT_CHECKED, why

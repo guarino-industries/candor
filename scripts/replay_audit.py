@@ -1,17 +1,23 @@
-"""Replay `candor audit` over every commit message of a repository, each at its own commit.
+"""Replay `candor audit` over every commit message of a repository, each against its own commit.
 
-Usage: python scripts/replay_audit.py REPO OUT.json [--prose]   (put OUT.json outside REPO)
+Usage: python scripts/replay_audit.py REPO OUT.json [--prose] [--test-cmd CMD] [--test-cmd-for LABEL=CMD ...]
+       (put OUT.json outside REPO)
+
+A RESEARCH TOOL, NOT HARDENED. For each commit it makes a plain clone of REPO in a temporary folder, checks that
+commit out there, and runs `candor audit` in place in that clone, test commands included. It gives none of the
+audit's guarantees about the checkout: the repository's own tests run there with your permissions, its hooks and
+LFS or submodule content are not fetched or run by the script but anything the tests do is theirs, and a large or
+odd repository can use a lot of disk. Run it only on repositories whose tests you would run yourself.
+(`candor audit` itself has no option to run tests at another commit: that was tried and dropped after five
+independent checks found ways for such a checkout to escape or fill the disk.)
 
 Without --prose only fixed-form lines get a verdict (see candor/audit.py); messages that state counts in
-sentences need --prose, which is experimental. [--test-cmd CMD] [--test-cmd-for LABEL=CMD ...]
-
-With no --test-cmd, Candor's own suites are used: the offline tests, and the same
-tests with numpy and scikit-learn hidden for counts qualified "without numpy or
-scikit-learn". Test counts are rerun in a temporary copy at each commit; the
-repository's work folder is never written to by the audit; the script writes only OUT.json, and
-refuses an OUT.json inside REPO. Exit code 1 if any claim is contradicted.
+sentences need --prose, which is experimental. With no --test-cmd, Candor's own suites are used: the offline
+tests, and the same tests with numpy and scikit-learn hidden for counts qualified "without numpy or
+scikit-learn". The script writes only OUT.json and its temporary clones, and refuses an OUT.json inside REPO.
+Exit code 1 if any claim is contradicted.
 """
-import argparse, json, os, subprocess, sys
+import argparse, json, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True                  # importing candor must not leave __pycache__ in the repo
@@ -50,7 +56,17 @@ def main(argv=None):
     rows = []
     for h in git(a.repo, "log", "--reverse", "--format=%H").split():
         msg = git(a.repo, "log", "-1", "--format=%B", h)
-        res = A.audit(msg, a.repo, test_cmds=cmds, at=h, timeout=a.timeout, prose=a.prose)
+        tmp = tempfile.mkdtemp(prefix="candor-replay-")
+        try:
+            work = os.path.join(tmp, "work")
+            cl = A._git("clone", "-q", "--no-checkout", "--no-hardlinks", "--template=", repo, work)
+            co = A._git("-c", "advice.detachedHead=false", "checkout", "-q", "--detach", h, cwd=work) if cl.returncode == 0 else cl
+            if co.returncode:
+                print(f"{h[:7]} cannot check out: {co.stderr.strip()[:120]}", flush=True)
+                continue
+            res = A.audit(msg, work, test_cmds=cmds, timeout=a.timeout, prose=a.prose)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
         rows.append({"commit": h[:7], "date": git(a.repo, "log", "-1", "--format=%aI", h).strip(),
                      "subject": msg.splitlines()[0] if msg else "", **res})
         bad = [c for c in res["claims"] if c["label"] == A.CONTRADICTED]

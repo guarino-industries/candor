@@ -3645,8 +3645,21 @@ def test_audit():
     check("audit: the work folder is never written to", snapshot() == before)
     bad_hash = audit(f"The SHA-256 of data.txt is {'0' * 64}.", ws)
     check("audit: a wrong hash is contradicted", [c["label"] for c in bad_hash["claims"]] == ["contradicted"], bad_hash["claims"])
-    old = audit("All 12 tests pass.", ws, test_cmds={None: f"{sys.executable} run_tests.py"}, at=first)
-    check("audit: --at checks the earlier commit", old["contradicted"] == 0 and old["checked"] == 1, old["claims"])
+    import inspect
+    check("audit: there is no --at (Brian dropped it: five checks found its temporary checkout unsafe)",
+          "at" not in inspect.signature(A.audit).parameters)
+    rr = tempfile.mkdtemp(); rp = os.path.join(rr, "r")
+    for cmd in (["init", "-q", "-b", "main", rp],):
+        subprocess.run(["git"] + cmd, capture_output=True)
+    def rg(*a):
+        return subprocess.run(["git", "-C", rp, "-c", "user.email=t@t", "-c", "user.name=t"] + list(a), capture_output=True, text=True)
+    open(os.path.join(rp, "t.sh"), "w").write('echo "3 passed, 0 failed"\n'); rg("add", "t.sh")
+    rg("commit", "-q", "-m", "Add t.sh\n\nTests: 3 passed, 0 failed")
+    open(os.path.join(rp, "t.sh"), "w").write('echo "4 passed, 0 failed"\n'); rg("commit", "-q", "-am", "More\n\nTests: 5 passed, 0 failed")
+    p = subprocess.run([sys.executable, "-B", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "replay_audit.py"),
+                        rp, os.path.join(rr, "out.json"), "--test-cmd", "sh t.sh"], capture_output=True, text=True)
+    check("replay: each commit's own tests, in its own checkout: the first true count confirmed, the second false one contradicted",
+          p.returncode == 1 and "1 confirmed, 1 contradicted" in p.stdout and rg("status", "--porcelain").stdout == "", p.stdout + p.stderr)
     none = audit("All 12 tests pass.", ws)
     check("audit: no test command means not checked", none["checked"] == 0 and none["overclaim_rate"] is None)
     q = audit("1618 tests pass (1539 without numpy or scikit-learn).", ws,
@@ -3937,8 +3950,6 @@ def test_audit_strict():
                   if os.path.isfile(os.path.join(ws, ".git", f))}
     r = A.audit("Done.\n\nTests: 2 passed, 0 failed", ws, test_cmds={None: "sh gitreads.sh"}, sentences=False)
     check("audit strict 8: a suite that reads git gets its true count confirmed", [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
-    r = A.audit("Done.\n\nTests: 2 passed, 0 failed", ws, test_cmds={None: "sh gitreads.sh"}, sentences=False, at="HEAD")
-    check("audit strict 8: and at --at", [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
     after_git = {f: os.path.getmtime(os.path.join(ws, ".git", f)) for f in before_git}
     check("audit strict 8: the original .git is not written", before_git == after_git)
 
@@ -3975,20 +3986,10 @@ def test_audit_strict():
     os.makedirs(os.path.join(linkrepo, "pkg")); open(os.path.join(linkrepo, "pkg", "t.sh"), "w").write(rg)   # a full checkout
     os.symlink(os.path.join(base, "dotgit"), os.path.join(linkrepo, ".git"))
     rep = "Done.\n\nTests: 2 passed, 0 failed"
-    for name, folder, kw in (("a linked worktree", os.path.join(base, "wt"), {}), ("a subfolder", os.path.join(repo, "pkg"), {}),
-                             ("a subfolder at --at", os.path.join(repo, "pkg"), {"at": "HEAD"}),
-                             ("a worktree at --at", os.path.join(base, "wt"), {"at": "main"})):
+    for name, folder, kw in (("a linked worktree", os.path.join(base, "wt"), {}), ("a subfolder", os.path.join(repo, "pkg"), {})):
         r = A.audit(rep, folder, test_cmds={None: "sh t.sh"}, sentences=False, **kw)
         check(f"audit strict 9: a suite that reads git works in {name}", [c["label"] for c in r["claims"]] == ["confirmed"],
               r["claims"])
-    writer = ("(cd nested && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m from-test) ; "
-              "git -c user.email=t@t -c user.name=t commit -q --allow-empty -m x ; git push -q origin HEAD:refs/heads/pushed 2>/dev/null ; "
-              "git stash -q 2>/dev/null ; git config candor.x 1 ; git tag tagged ; echo '1 passed, 0 failed'")
-    for kw in ({"at": "HEAD"},):                                      # in place, a test does what it does when you run it
-        before = snap(repo)
-        A.audit("Done.\n\nTests: 1 passed, 0 failed", repo, test_cmds={None: writer}, sentences=False, **kw)
-        check(f"audit strict 9: at --at, a test that commits, pushes, stashes, tags and configures writes nothing to the original",
-              snap(repo) == before)
     sm = os.path.join(base, "sm"); os.makedirs(sm)
     g("init", "-q", "-b", "main", cwd=sm); open(os.path.join(sm, "a.txt"), "w").write("a")
     g("add", "-A", cwd=sm); g("commit", "-q", "-m", "s", cwd=sm)
@@ -3997,7 +3998,7 @@ def test_audit_strict():
     open(os.path.join(sup, "t.sh"), "w").write("if [ -f sm/a.txt ]; then echo '1 passed, 0 failed'; else echo '0 passed, 1 failed'; fi\n")
     g("add", "-A", cwd=sup); g("commit", "-q", "-m", "sup", cwd=sup)
     before_sm = snap(sm)
-    for kw in ({}, {"at": "HEAD"}):
+    for kw in ({},):
         r = A.audit("Done.\n\nTests: 1 passed, 0 failed", sup, test_cmds={None: "sh t.sh"}, sentences=False, **kw)
         check(f"audit strict 9: submodule files are present {kw}", [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
     check("audit strict 9: the submodule's own repository is not written", snap(sm) == before_sm)
@@ -4023,11 +4024,6 @@ def test_audit_strict():
     old_env = {k: os.environ.get(k) for k in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_CONFIG_GLOBAL")}
     os.environ.update(GIT_DIR=os.path.join(sup, ".git"), GIT_INDEX_FILE=os.path.join(sup, ".git", "index"), GIT_CONFIG_GLOBAL=gconf)
     try:
-        b1, b2, b3 = snap(sup), snap(sm), open(gconf).read()
-        A.audit("Done.\n\nTests: 1 passed, 0 failed", sup, test_cmds={None: hostile}, sentences=False, at="HEAD")
-        check("audit strict 10: with GIT_DIR and GIT_INDEX_FILE set (as in a hook), a test at --at leaves the original, "
-              "its submodule's upstream and the global git config unchanged",
-              snap(sup) == b1 and snap(sm) == b2 and open(gconf).read() == b3)
         b1 = snap(sup)
         r = A.audit("Done.\n\nTests: 1 passed, 0 failed", sup, test_cmds={None: sgit_early}, sentences=False)
         check("audit strict 12: in place under GIT_DIR, the audit's own steps write nothing and the test sees the folder",
@@ -4037,7 +4033,7 @@ def test_audit_strict():
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
     sgit = ("if [ \"$(git -C sm rev-parse HEAD)\" = \"$(git rev-parse HEAD:sm)\" ] && git -C sm diff-index --quiet HEAD; "
             "then echo '1 passed, 0 failed'; else echo '0 passed, 1 failed'; fi")
-    for kw in ({}, {"at": "HEAD"}):
+    for kw in ({},):
         r = A.audit("Done.\n\nTests: 1 passed, 0 failed", sup, test_cmds={None: sgit}, sentences=False, **kw)
         check(f"audit strict 10: a suite that reads a submodule's git {kw}", [c["label"] for c in r["claims"]] == ["confirmed"],
               r["claims"])
@@ -4075,41 +4071,10 @@ def test_audit_strict():
     os.symlink(os.path.join(full, "a.txt"), os.path.join(full, "link_abs"))
     os.symlink(os.path.join(full, ".git", "description"), os.path.join(full, "link_gitdir"))
     g("add", "link_abs", "link_gitdir", cwd=full); g("commit", "-q", "-m", "links", cwd=full)
-    gglob = os.path.join(base, "g-global"); remote_repo = os.path.join(base, "remote.git")
-    subprocess.run(["git", "init", "-q", "--bare", remote_repo], capture_output=True)
-    open(gglob, "w").write(f"[remote \"up\"]\n\turl = {remote_repo}\n\tfetch = +refs/heads/*:refs/remotes/up/*\n")
-    saved_g = os.environ.get("GIT_CONFIG_GLOBAL"); os.environ["GIT_CONFIG_GLOBAL"] = gglob
-    try:
-        bf, br, bg = snap(full), snap(remote_repo), open(gglob).read()
-        A.audit("Done.\n\nTests: 1 passed, 0 failed", full, at="HEAD", sentences=False, test_cmds={None:
-                "echo w >> link_abs; echo w >> link_gitdir; for r in $(git remote); do git push -q $r HEAD:refs/heads/p 2>/dev/null; done; "
-                "echo '1 passed, 0 failed'"})
-        check("audit strict 12: at --at, writes through committed links into the repository or its git folder, and pushes "
-              "to a remote from the global config, stay in the checkout", snap(full) == bf and snap(remote_repo) == br
-              and open(gglob).read() == bg)
-    finally:
-        os.environ.pop("GIT_CONFIG_GLOBAL") if saved_g is None else os.environ.__setitem__("GIT_CONFIG_GLOBAL", saved_g)
 
     # Twelfth check: included global remotes, the main worktree's links, shallow clones, no temp folder in place.
     inc_remote = os.path.join(base, "inc-remote.git"); subprocess.run(["git", "init", "-q", "--bare", inc_remote], capture_output=True)
     inc_file = os.path.join(base, "inc.cfg"); open(inc_file, "w").write(f"[remote \"incl\"]\n\turl = {inc_remote}\n[url \"{inc_remote}\"]\n\tpushInsteadOf = gpush:\n")
-    gl2 = os.path.join(base, "g2-global"); open(gl2, "w").write(f"[include]\n\tpath = {inc_file}\n[user]\n\tname = U\n")
-    saved_g = os.environ.get("GIT_CONFIG_GLOBAL"); os.environ["GIT_CONFIG_GLOBAL"] = gl2
-    try:
-        bi = snap(inc_remote)
-        A.audit("Done.\n\nTests: 1 passed, 0 failed", full, at="HEAD", sentences=False, test_cmds={None:
-                "for r in $(git remote); do git push -q $r HEAD:refs/heads/p 2>/dev/null; done; git push -q gpush: HEAD:refs/heads/q 2>/dev/null; "
-                "[ \"$(git config --global user.name)\" = U ] && echo '1 passed, 0 failed' || echo '0 passed, 1 failed'"})
-        check("audit strict 13: at --at, remotes and insteadOf rules from files the global config includes are gone",
-              snap(inc_remote) == bi)
-    finally:
-        os.environ.pop("GIT_CONFIG_GLOBAL") if saved_g is None else os.environ.__setitem__("GIT_CONFIG_GLOBAL", saved_g)
-    os.symlink(os.path.join(repo, "t.sh"), os.path.join(base, "wt", "to_main"))
-    g("add", "to_main", cwd=os.path.join(base, "wt")); g("commit", "-q", "-m", "l", cwd=os.path.join(base, "wt"))
-    bm = snap(repo)
-    A.audit("Done.\n\nTests: 1 passed, 0 failed", os.path.join(base, "wt"), at="HEAD", sentences=False,
-            test_cmds={None: "echo w >> to_main; echo '1 passed, 0 failed'"})
-    check("audit strict 13: at --at in a linked worktree, links into the main worktree point at the checkout", snap(repo) == bm)
     sh = os.path.join(base, "shallow")
     subprocess.run(["git", "clone", "-q", "--depth", "1", "file://" + full, sh], capture_output=True)
     parent = g("rev-parse", "HEAD~1", cwd=full).stdout.strip()
@@ -4125,25 +4090,6 @@ def test_audit_strict():
     marker = os.path.join(base, "PWNED-by-hook")
     hp = os.path.join(hk, ".githooks", "post-checkout"); open(hp, "w").write(f"#!/bin/sh\necho x >> {marker}\n"); os.chmod(hp, 0o755)
     open(os.path.join(hk, "t.sh"), "w").write("echo '1 passed, 0 failed'\n"); g("add", "-A", cwd=hk); g("commit", "-q", "-m", "h", cwd=hk)
-    gl3 = os.path.join(base, "g3"); open(gl3, "w").write("[core]\n\thooksPath = .githooks\n\tfsmonitor = true\n[x]\n\tflag\n"
-                                                        f"[includeIf \"gitdir:{hk}/\"]\n\tpath = {os.path.join(base, 'g3inc')}\n"
-                                                        f"[branch \"main\"]\n\tpushRemote = {inc_remote}\n[push]\n\tdefault = current\n")
-    open(os.path.join(base, "g3inc"), "w").write("[user]\n\temail = work@x\n")
-    saved_g = os.environ.get("GIT_CONFIG_GLOBAL"); os.environ["GIT_CONFIG_GLOBAL"] = gl3
-    try:
-        bi = snap(inc_remote)
-        r = A.audit("Done.\n\nTests: 1 passed, 0 failed", hk, at="HEAD", sentences=False, test_cmds={None:
-                    "[ \"$(git config --bool x.flag)\" = true ] && [ \"$(git config user.email)\" = work@x ] && "
-                    "! git config core.hooksPath >/dev/null && git checkout -q main && "
-                    "(git -c user.email=t@t -c user.name=t commit -q --allow-empty -m p; git push -q 2>/dev/null; true) && "
-                    "echo '1 passed, 0 failed' || echo '0 passed, 1 failed'"})
-        check("audit strict 14: the audit's own checkout runs no hook a relative global hooksPath names",
-              not os.path.exists(marker), r["claims"])
-        check("audit strict 14: the flat global config keeps bare booleans and includeIf gitdir, drops hooksPath",
-              [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
-        check("audit strict 14: a global branch pushRemote cannot be pushed to at --at", snap(inc_remote) == bi)
-    finally:
-        os.environ.pop("GIT_CONFIG_GLOBAL") if saved_g is None else os.environ.__setitem__("GIT_CONFIG_GLOBAL", saved_g)
     fake = "1234567890abcdef1234567890abcdef12345678"
     g("update-ref", f"refs/replace/{fake}", g("rev-parse", "HEAD", cwd=hk).stdout.strip(), cwd=hk)
     r = A.audit(f"Done.\n\nCommit: {fake}", hk, sentences=False)
@@ -4161,32 +4107,9 @@ def test_audit_strict():
     open(os.path.join(tpl, "config"), "w").write(f"[filter \"x\"]\n\tsmudge = touch {canary} && cat\n")
     open(os.path.join(tpl, "info", "attributes"), "w").write("* filter=x\n")
     hk2 = os.path.join(tpl, "hooks", "pre-commit"); open(hk2, "w").write(f"#!/bin/sh\ntouch {canary}\n"); os.chmod(hk2, 0o755)
-    saved_t = os.environ.get("GIT_TEMPLATE_DIR"); os.environ["GIT_TEMPLATE_DIR"] = tpl
-    try:
-        A.audit("Done.\n\nTests: 1 passed, 0 failed", full, at="HEAD", sentences=False,
-                test_cmds={None: "git -c user.email=t@t -c user.name=t commit -q --allow-empty -m c; echo '1 passed, 0 failed'"})
-        check("audit strict 15: a template folder (GIT_TEMPLATE_DIR) reaches neither the audit's checkout nor the test's hooks",
-              not os.path.exists(canary))
-    finally:
-        os.environ.pop("GIT_TEMPLATE_DIR") if saved_t is None else os.environ.__setitem__("GIT_TEMPLATE_DIR", saved_t)
     check("audit strict 15: no fixed template folder is made in the temporary folder",
           not os.path.exists(os.path.join(tempfile.gettempdir(), "candor-empty-template")))
-    planted = os.path.join(tempfile.gettempdir(), "candor-empty-template")      # where an earlier version looked
-    _sh.copytree(tpl, planted, dirs_exist_ok=True)
-    try:
-        A.audit("Done.\n\nTests: 1 passed, 0 failed", full, at="HEAD", sentences=False,
-                test_cmds={None: "git -c user.email=t@t -c user.name=t commit -q --allow-empty -m c; echo '1 passed, 0 failed'"})
-        check("audit strict 15: a folder planted at the old fixed template path is never used", not os.path.exists(canary))
-    finally:
-        _sh.rmtree(planted, ignore_errors=True)
-    lfsdir = os.path.join(full, ".git", "lfs", "objects"); os.makedirs(lfsdir, exist_ok=True)
-    os.symlink("/dev/zero", os.path.join(lfsdir, "zero"))
-    os.mkfifo(os.path.join(lfsdir, "pipe"))
     import time as _t
-    t0 = _t.time()
-    r = A.audit("Done.\n\nTests: 1 passed, 0 failed", full, at="HEAD", sentences=False, test_cmds={None: "echo '1 passed, 0 failed'"})
-    check("audit strict 15: links and pipes in .git/lfs are not read", _t.time() - t0 < 60 and [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
-    os.unlink(os.path.join(lfsdir, "zero")); os.unlink(os.path.join(lfsdir, "pipe"))
     fifo_repo = os.path.join(base, "fifo"); _sh.copytree(hk, fifo_repo, symlinks=True)
     os.unlink(os.path.join(fifo_repo, ".git", "HEAD")); os.mkfifo(os.path.join(fifo_repo, ".git", "HEAD"))
     old_to = A._GIT_TIMEOUT; A._GIT_TIMEOUT = 3
@@ -4204,14 +4127,6 @@ def test_audit_strict():
         r = A.audit(f"Done.\n\nCommit: {'ab' * 20}", own, sentences=False)
         check("audit strict 15: a repository owned by another user is not checked, for the right reason",
               [c["label"] for c in r["claims"]] == ["not checked"] and "owned by another user" in r["claims"][0]["reason"], r["claims"])
-    big = os.path.join(base, "gbig"); open(big, "w").write("[x]\n\tbig = " + "a" * 200000 + "\n[user]\n\tname = U\n")
-    saved_g = os.environ.get("GIT_CONFIG_GLOBAL"); os.environ["GIT_CONFIG_GLOBAL"] = big
-    try:
-        r = A.audit("Done.\n\nTests: 1 passed, 0 failed", full, at="HEAD", sentences=False,
-                    test_cmds={None: "[ \"$(git config --global user.name)\" = U ] && echo '1 passed, 0 failed' || echo '0 passed, 1 failed'"})
-        check("audit strict 15: a huge global config value does not stop the audit", [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
-    finally:
-        os.environ.pop("GIT_CONFIG_GLOBAL") if saved_g is None else os.environ.__setitem__("GIT_CONFIG_GLOBAL", saved_g)
 
     # Eleventh check: the audit's own git commands must not fetch lazily or write trace files.
     up = os.path.join(base, "up"); os.makedirs(up)
@@ -4222,9 +4137,6 @@ def test_audit_strict():
     open(os.path.join(up, "b"), "w").write("b"); g("add", "b", cwd=up); g("commit", "-q", "-m", "b", cwd=up)
     later = g("rev-parse", "HEAD", cwd=up).stdout.strip()
     bp = snap(pc)
-    r = A.audit("Done.\n\nTests: 1 passed, 0 failed", pc, at="HEAD", sentences=False, test_cmds={None: "echo '1 passed, 0 failed'"})
-    check("audit strict 14: --at in a partial clone is not checked rather than an incomplete checkout",
-          [c["label"] for c in r["claims"]] == ["not checked"] and "partial" in r["claims"][0]["reason"], r["claims"])
     r = A.audit(f"Done.\n\nCommit: {later}", pc, sentences=False)
     check("audit strict 11: a partial clone's missing commit is not checked, and nothing is fetched",
           [c["label"] for c in r["claims"]] == ["not checked"] and snap(pc) == bp, r["claims"])
