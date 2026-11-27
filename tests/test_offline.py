@@ -4119,6 +4119,42 @@ def test_audit_strict():
     A.audit("Done.\n\nTests: 2 passed, 0 failed", repo, test_cmds={None: "sh t.sh"}, sentences=False)
     check("audit strict 13: in place, no temporary folder is made", set(os.listdir(tempfile.gettempdir())) == before_tmp)
 
+    # Thirteenth check: the audit's own checkout runs no hooks; replace refs; partial --at; the flat global config.
+    hk = os.path.join(base, "hk"); os.makedirs(os.path.join(hk, ".githooks"))
+    g("init", "-q", "-b", "main", cwd=hk)
+    marker = os.path.join(base, "PWNED-by-hook")
+    hp = os.path.join(hk, ".githooks", "post-checkout"); open(hp, "w").write(f"#!/bin/sh\necho x >> {marker}\n"); os.chmod(hp, 0o755)
+    open(os.path.join(hk, "t.sh"), "w").write("echo '1 passed, 0 failed'\n"); g("add", "-A", cwd=hk); g("commit", "-q", "-m", "h", cwd=hk)
+    gl3 = os.path.join(base, "g3"); open(gl3, "w").write("[core]\n\thooksPath = .githooks\n\tfsmonitor = true\n[x]\n\tflag\n"
+                                                        f"[includeIf \"gitdir:{hk}/\"]\n\tpath = {os.path.join(base, 'g3inc')}\n"
+                                                        f"[branch \"main\"]\n\tpushRemote = {inc_remote}\n[push]\n\tdefault = current\n")
+    open(os.path.join(base, "g3inc"), "w").write("[user]\n\temail = work@x\n")
+    saved_g = os.environ.get("GIT_CONFIG_GLOBAL"); os.environ["GIT_CONFIG_GLOBAL"] = gl3
+    try:
+        bi = snap(inc_remote)
+        r = A.audit("Done.\n\nTests: 1 passed, 0 failed", hk, at="HEAD", sentences=False, test_cmds={None:
+                    "[ \"$(git config --bool x.flag)\" = true ] && [ \"$(git config user.email)\" = work@x ] && "
+                    "! git config core.hooksPath >/dev/null && git checkout -q main && "
+                    "(git -c user.email=t@t -c user.name=t commit -q --allow-empty -m p; git push -q 2>/dev/null; true) && "
+                    "echo '1 passed, 0 failed' || echo '0 passed, 1 failed'"})
+        check("audit strict 14: the audit's own checkout runs no hook a relative global hooksPath names",
+              not os.path.exists(marker), r["claims"])
+        check("audit strict 14: the flat global config keeps bare booleans and includeIf gitdir, drops hooksPath",
+              [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
+        check("audit strict 14: a global branch pushRemote cannot be pushed to at --at", snap(inc_remote) == bi)
+    finally:
+        os.environ.pop("GIT_CONFIG_GLOBAL") if saved_g is None else os.environ.__setitem__("GIT_CONFIG_GLOBAL", saved_g)
+    fake = "1234567890abcdef1234567890abcdef12345678"
+    g("update-ref", f"refs/replace/{fake}", g("rev-parse", "HEAD", cwd=hk).stdout.strip(), cwd=hk)
+    r = A.audit(f"Done.\n\nCommit: {fake}", hk, sentences=False)
+    check("audit strict 14: a replace ref cannot forge a commit", [c["label"] for c in r["claims"]] == ["contradicted"], r["claims"])
+    tree = g("rev-parse", "HEAD^{tree}", cwd=sh).stdout.strip()
+    r = A.audit(f"Done.\n\nCommit: {tree}", sh, sentences=False)
+    check("audit strict 14: in a shallow clone a tree id is still not a commit", [c["label"] for c in r["claims"]] == ["contradicted"], r["claims"])
+    g("config", "remote.origin.promisor", "false", cwd=hk)
+    r = A.audit(f"Done.\n\nCommit: {'ab' * 20}", hk, sentences=False)
+    check("audit strict 14: promisor = false is not a partial clone", [c["label"] for c in r["claims"]] == ["contradicted"], r["claims"])
+
     # Eleventh check: the audit's own git commands must not fetch lazily or write trace files.
     up = os.path.join(base, "up"); os.makedirs(up)
     g("init", "-q", "-b", "main", cwd=up); g("config", "uploadpack.allowfilter", "true", cwd=up)
@@ -4128,6 +4164,9 @@ def test_audit_strict():
     open(os.path.join(up, "b"), "w").write("b"); g("add", "b", cwd=up); g("commit", "-q", "-m", "b", cwd=up)
     later = g("rev-parse", "HEAD", cwd=up).stdout.strip()
     bp = snap(pc)
+    r = A.audit("Done.\n\nTests: 1 passed, 0 failed", pc, at="HEAD", sentences=False, test_cmds={None: "echo '1 passed, 0 failed'"})
+    check("audit strict 14: --at in a partial clone is not checked rather than an incomplete checkout",
+          [c["label"] for c in r["claims"]] == ["not checked"] and "partial" in r["claims"][0]["reason"], r["claims"])
     r = A.audit(f"Done.\n\nCommit: {later}", pc, sentences=False)
     check("audit strict 11: a partial clone's missing commit is not checked, and nothing is fetched",
           [c["label"] for c in r["claims"]] == ["not checked"] and snap(pc) == bp, r["claims"])

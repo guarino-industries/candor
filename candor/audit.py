@@ -395,29 +395,34 @@ def check_hash(claim, workspace):
         claim.label, claim.reason = CONTRADICTED, f"the file's SHA-256 is {got}"
 
 
+def _partial(workspace):
+    """A partial clone: objects may be missing locally that its promisor remote has."""
+    if _git("config", "--get", "extensions.partialClone", cwd=workspace).stdout.strip():
+        return True
+    vals = _git("config", "--get-regexp", r"^remote\..*\.promisor$", cwd=workspace).stdout.split()
+    return any(v.lower() in ("true", "yes", "on", "1") for v in vals[1::2])
+
+
 def check_commit(claim, workspace):
-    if not os.path.isdir(os.path.join(workspace, ".git")) and subprocess.run(
-            ["git", "-C", workspace, "rev-parse", "--git-dir"], capture_output=True, env=_clean_env()).returncode != 0:
+    if _git("rev-parse", "--git-dir", cwd=workspace).returncode != 0:
         claim.label, claim.reason = NOT_CHECKED, "the work folder is not a git repository"
         return
     # Look the id up as an object name only: a branch or tag called 'abcdef1' must not stand in for a commit.
+    # The audit's own environment ignores replace refs, so refs/replace cannot forge one.
     sha = claim.data["sha"].lower()
     if len(sha) == 40:
         objs = [sha]
     else:
-        d = subprocess.run(["git", "-C", workspace, "rev-parse", f"--disambiguate={sha}"], capture_output=True, text=True, env=_clean_env())
+        d = _git("rev-parse", f"--disambiguate={sha}", cwd=workspace)
         objs = d.stdout.split() if d.returncode == 0 else []
-    kinds = [subprocess.run(["git", "-C", workspace, "cat-file", "-t", o], capture_output=True, text=True, env=_clean_env()).stdout.strip()
-             for o in objs]
-    partial = _git("config", "--get", "extensions.partialClone", cwd=workspace).stdout.strip() or \
-        _git("config", "--get-regexp", r"^remote\..*\.promisor$", cwd=workspace).stdout.strip()
-    shallow = _git("rev-parse", "--is-shallow-repository", cwd=workspace).stdout.strip() == "true"
-    if "commit" not in kinds and shallow:
-        claim.label, claim.reason = NOT_CHECKED, "a shallow clone lacks older commits, and the audit does not fetch"
-        return
-    if "commit" not in kinds and partial:
-        claim.label, claim.reason = NOT_CHECKED, "a partial clone may lack a commit its remote has, and the audit does not fetch"
-        return
+    kinds = [_git("cat-file", "-t", o, cwd=workspace).stdout.strip() for o in objs]
+    if not any(kinds):                                       # nothing with that id here at all
+        if _git("rev-parse", "--is-shallow-repository", cwd=workspace).stdout.strip() == "true":
+            claim.label, claim.reason = NOT_CHECKED, "a shallow clone lacks older commits, and the audit does not fetch"
+            return
+        if _partial(workspace):
+            claim.label, claim.reason = NOT_CHECKED, "a partial clone may lack a commit its remote has, and the audit does not fetch"
+            return
     if "commit" in kinds:
         claim.label, claim.reason = CONFIRMED, "the commit exists"
     elif claim.data.get("sure", True):
@@ -489,40 +494,66 @@ def _counts(output):
         return None
     return next(iter(found.values()))
 
-def _clean_env(tmp=None):
-    """The environment for every git command the audit runs and for the test command: no variable that locates a
-    repository; git may not climb above the temporary folder; and with tmp, `git config --global` goes to a copy
-    of the user's global git config inside it, so a test cannot change the real one."""
-    # Every GIT_ variable goes (they locate repositories, trace to files, change config, set quarantine or shallow
-    # files), except the identity a commit is made with; lazy fetching from a partial clone's remote is off.
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith("GIT_") or k in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")}
-    env["GIT_NO_LAZY_FETCH"] = "1"
+_IDENTITY = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
+
+
+def _clean_env(tmp=None, workspace=None):
+    """The test command's environment: every GIT_ variable removed (they locate repositories, trace to files,
+    change config, set quarantine or shallow files) except the identity a commit is made with. With tmp (at
+    --at), git may not climb above the temporary folder and `git config --global` goes to a flat copy of the
+    user's global config inside it (see _flat_global)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k in _IDENTITY}
     if tmp:
         env["GIT_CEILING_DIRECTORIES"] = tmp
-        glob = os.path.join(tmp, "gitconfig-global")
-        if not os.path.exists(glob):
-            # The user's global config with its includes followed, written out flat, minus every remote and every
-            # url.*.insteadOf / pushInsteadOf: a test's push at --at cannot find a destination there.
-            plain = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-            if os.environ.get("GIT_CONFIG_GLOBAL"):
-                plain["GIT_CONFIG_GLOBAL"] = os.environ["GIT_CONFIG_GLOBAL"]
-            lines = subprocess.run(["git", "config", "--global", "--includes", "--null", "--list"], capture_output=True,
-                                   text=True, encoding="utf-8", errors="replace", env=plain, cwd=tmp).stdout.split("\0")
-            open(glob, "w").close()
-            for item in lines:
-                key, _, val = item.partition("\n")
-                k = key.lower()
-                if not key or k.startswith(("remote.", "include.", "includeif.")) or k.endswith(("insteadof", "pushinsteadof")):
-                    continue
-                subprocess.run(["git", "config", "--file", glob, "--add", key, val], capture_output=True, env=plain)
-        env["GIT_CONFIG_GLOBAL"] = glob
+        env["GIT_CONFIG_GLOBAL"] = _flat_global(tmp, workspace)
     return env
 
 
+def _own_env():
+    """The environment for the audit's OWN git commands: no GIT_ variable from outside, no global or system config
+    (nothing of the user's can run code or point anywhere), no lazy fetching, no replace refs, no templates."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    empty = os.path.join(tempfile.gettempdir(), "candor-empty-template")
+    os.makedirs(empty, exist_ok=True)
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1",
+               GIT_TEMPLATE_DIR=empty, GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def _flat_global(tmp, workspace):
+    """A flat copy of the user's global git config, includes followed as they apply in the work folder, without
+    anything that names a push or fetch destination (remote.*, branch.*, url.*, remote.pushDefault) and without
+    settings that run code (core.hooksPath, core.fsmonitor, init.templateDir): the test at --at sees the user's
+    identity and preferences but cannot find the user's remotes or hooks there."""
+    glob = os.path.join(tmp, "gitconfig-global")
+    if os.path.exists(glob):
+        return glob
+    plain = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    if os.environ.get("GIT_CONFIG_GLOBAL"):
+        plain["GIT_CONFIG_GLOBAL"] = os.path.abspath(os.environ["GIT_CONFIG_GLOBAL"])
+    open(glob, "w").close()
+    try:
+        out = subprocess.run(["git", "config", "--global", "--includes", "--null", "--list"], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", env=plain, cwd=workspace or tmp, timeout=10).stdout
+    except (subprocess.TimeoutExpired, OSError):
+        return glob
+    drop = ("remote.", "branch.", "url.", "include.", "includeif.")
+    runs = ("core.hookspath", "core.fsmonitor", "init.templatedir", "remote.pushdefault")
+    for item in out.split("\0"):
+        key, nl, val = item.partition("\n")
+        k = key.lower()
+        if not key or k.startswith(drop) or k in runs:
+            continue
+        val = val if nl else "true"                           # a bare 'flag' line means true
+        subprocess.run(["git", "config", "--file", glob, "--add", key, val], capture_output=True, env=plain, timeout=10)
+    return glob
+
+
 def _git(*args, cwd=None, env=None):
-    return subprocess.run(["git"] + (["-C", cwd] if cwd else []) + list(args), capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", env=env or _clean_env())
+    """One of the audit's own git commands: hooks and fsmonitor off, in the audit's own environment."""
+    return subprocess.run(["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false"]
+                          + (["-C", cwd] if cwd else []) + list(args), capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", env=env or _own_env())
 
 
 def _own_repo(src, dest, sha, env):
@@ -625,6 +656,8 @@ def _prepare(workspace, at, copy, env):
     sha = _git("rev-parse", "--verify", "--quiet", at + "^{commit}", cwd=workspace, env=env).stdout.strip()
     if not sha:
         return None, f"cannot read commit {at}"
+    if _partial(workspace):
+        return None, "a partial clone cannot be checked out at another commit without fetching, and the audit does not fetch"
     why = _own_repo(top, copy, sha, env)
     if why:
         return None, why
@@ -653,16 +686,15 @@ def run_tests(command, workspace, at=None, timeout=1800):
     tmp = tempfile.mkdtemp(prefix="candor-audit-") if at else None     # in place, nothing is created
     try:
         if at:
-            env = _clean_env(tmp)
-            cwd, why = _prepare(workspace, at, os.path.join(tmp, "work"), env)
+            cwd, why = _prepare(workspace, at, os.path.join(tmp, "work"), _own_env())
             if why:
                 return None, None, why
+            env = _clean_env(tmp, workspace)
         else:
             # In place, as you would run it yourself: the real folder, its real git state. Every GIT_ variable is
             # removed except the commit identity (GIT_DIR and GIT_INDEX_FILE, which git sets for hooks, but also
             # GIT_CONFIG_GLOBAL and the rest), so a run from a hook sees the folder; the suite reads ~/.gitconfig.
             env, cwd = _clean_env(), workspace
-            env.pop("GIT_NO_LAZY_FETCH", None)
         env = dict(env, PYTHONDONTWRITEBYTECODE="1")
         try:
             p = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True, encoding="utf-8",

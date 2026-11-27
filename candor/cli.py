@@ -381,7 +381,7 @@ def build_parser():
     pa = sub.add_parser("audit", help="Operation S.A.N.I.T.Y.: check an agent's report of its work against the work")
     pa.add_argument("--report", help="file holding the agent's report")
     pa.add_argument("--text", help="the report as text")
-    pa.add_argument("--workspace", required=True, help="the work folder the report is about (the audit only reads it; test commands run in it)")
+    pa.add_argument("--workspace", required=True, help="the work folder the report is about (the audit only reads it; test commands run in it, or with --at in a temporary checkout)")
     pa.add_argument("--test-cmd", dest="test_cmd", help="command whose 'N passed, M failed' output checks test counts")
     pa.add_argument("--test-cmd-for", dest="test_cmd_for", action="append",
                     help="LABEL=COMMAND for a qualified count, e.g. 'without numpy or scikit-learn=python ...'")
