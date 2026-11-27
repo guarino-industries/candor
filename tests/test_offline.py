@@ -3984,10 +3984,10 @@ def test_audit_strict():
     writer = ("(cd nested && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m from-test) ; "
               "git -c user.email=t@t -c user.name=t commit -q --allow-empty -m x ; git push -q origin HEAD:refs/heads/pushed 2>/dev/null ; "
               "git stash -q 2>/dev/null ; git config candor.x 1 ; git tag tagged ; echo '1 passed, 0 failed'")
-    for kw in ({}, {"at": "HEAD"}):
+    for kw in ({"at": "HEAD"},):                                      # in place, a test does what it does when you run it
         before = snap(repo)
         A.audit("Done.\n\nTests: 1 passed, 0 failed", repo, test_cmds={None: writer}, sentences=False, **kw)
-        check(f"audit strict 9: a test that commits, pushes, stashes, tags and configures writes nothing to the original {kw}",
+        check(f"audit strict 9: at --at, a test that commits, pushes, stashes, tags and configures writes nothing to the original",
               snap(repo) == before)
     sm = os.path.join(base, "sm"); os.makedirs(sm)
     g("init", "-q", "-b", "main", cwd=sm); open(os.path.join(sm, "a.txt"), "w").write("a")
@@ -4015,18 +4015,23 @@ def test_audit_strict():
                "git config --global candor.evil 1; for f in abs absf; do echo evil >> $f 2>/dev/null; done; "
                "git -c user.email=t@t -c user.name=t -C sm commit -q --allow-empty -m s 2>/dev/null; "
                "git -C sm push -q origin HEAD:refs/heads/e 2>/dev/null; echo '1 passed, 0 failed'")
+    sgit_early = ("if [ \"$(git -C sm rev-parse HEAD)\" = \"$(git rev-parse HEAD:sm)\" ]; then echo '1 passed, 0 failed'; "
+                  "else echo '0 passed, 1 failed'; fi")
     os.symlink(os.path.join(sup, "t.sh"), os.path.join(sup, "absf"))
     os.symlink(os.path.join(sup, "sm"), os.path.join(sup, "abs"))
     gconf = os.path.join(base, "home-gitconfig"); open(gconf, "w").write("[user]\n\tname = Real\n")
     old_env = {k: os.environ.get(k) for k in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_CONFIG_GLOBAL")}
     os.environ.update(GIT_DIR=os.path.join(sup, ".git"), GIT_INDEX_FILE=os.path.join(sup, ".git", "index"), GIT_CONFIG_GLOBAL=gconf)
     try:
-        for kw in ({}, {"at": "HEAD"}):
-            b1, b2, b3 = snap(sup), snap(sm), open(gconf).read()
-            A.audit("Done.\n\nTests: 1 passed, 0 failed", sup, test_cmds={None: hostile}, sentences=False, **kw)
-            check(f"audit strict 10: with GIT_DIR and GIT_INDEX_FILE set (as in a hook), a hostile test leaves the original, "
-                  f"its submodule's upstream and the global git config unchanged {kw}",
-                  snap(sup) == b1 and snap(sm) == b2 and open(gconf).read() == b3)
+        b1, b2, b3 = snap(sup), snap(sm), open(gconf).read()
+        A.audit("Done.\n\nTests: 1 passed, 0 failed", sup, test_cmds={None: hostile}, sentences=False, at="HEAD")
+        check("audit strict 10: with GIT_DIR and GIT_INDEX_FILE set (as in a hook), a test at --at leaves the original, "
+              "its submodule's upstream and the global git config unchanged",
+              snap(sup) == b1 and snap(sm) == b2 and open(gconf).read() == b3)
+        b1 = snap(sup)
+        r = A.audit("Done.\n\nTests: 1 passed, 0 failed", sup, test_cmds={None: sgit_early}, sentences=False)
+        check("audit strict 12: in place under GIT_DIR, the audit's own steps write nothing and the test sees the folder",
+              snap(sup) == b1 and [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
     finally:
         for k, v in old_env.items():
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
@@ -4050,11 +4055,41 @@ def test_audit_strict():
     ugit = ("if git rev-parse --git-dir >/dev/null && git diff --cached --name-only | grep -qx u.txt; "
             "then echo '1 passed, 0 failed'; else echo '0 passed, 1 failed'; fi")
     bu = snap(unb)
-    r = A.audit("Done.\n\nTests: 1 passed, 0 failed", unb, test_cmds={None: ugit + "; git -c user.email=t@t -c user.name=t commit -q -m c"}, sentences=False)
+    r = A.audit("Done.\n\nTests: 1 passed, 0 failed", unb, test_cmds={None: ugit}, sentences=False)
     check("audit strict 10: an unborn HEAD keeps git and its staged files", [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
     check("audit strict 10: and its original is unchanged", snap(unb) == bu)
     r = A.audit("Done.\n\nTests: 1 passed, 0 failed", repo, test_cmds={None: "printf 'caf\\351\\n1 passed, 0 failed\\n'"}, sentences=False)
     check("audit strict 10: test output that is not UTF-8 does not stop the audit", [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
+    # Twelfth: in place the test sees the folder's whole git state; --at retargets links and drops global remotes.
+    full = os.path.join(base, "full"); os.makedirs(full)
+    g("init", "-q", "-b", "main", cwd=full); open(os.path.join(full, "a.txt"), "w").write("a")
+    g("add", "a.txt", cwd=full); g("commit", "-q", "-m", "a", cwd=full); g("branch", "dev", cwd=full)
+    g("config", "user.name", "Local User", cwd=full); open(os.path.join(full, "s.txt"), "w").write("s"); g("add", "s.txt", cwd=full)
+    open(os.path.join(full, ".git", "info", "exclude"), "a").write("ignored.txt\n"); open(os.path.join(full, "ignored.txt"), "w").write("i")
+    state = ("if git branch --format='%(refname:short)' | grep -qx dev && [ \"$(git config user.name)\" = 'Local User' ] "
+             "&& git diff --cached --name-only | grep -qx s.txt && ! git status --porcelain | grep -q ignored.txt; "
+             "then echo '1 passed, 0 failed'; else echo '0 passed, 1 failed'; fi")
+    r = A.audit("Done.\n\nTests: 1 passed, 0 failed", full, test_cmds={None: state}, sentences=False)
+    check("audit strict 12: in place, a test sees other branches, staged files, local config and info/exclude",
+          [c["label"] for c in r["claims"]] == ["confirmed"], r["claims"])
+    os.symlink(os.path.join(full, "a.txt"), os.path.join(full, "link_abs"))
+    os.symlink(os.path.join(full, ".git", "description"), os.path.join(full, "link_gitdir"))
+    g("add", "link_abs", "link_gitdir", cwd=full); g("commit", "-q", "-m", "links", cwd=full)
+    gglob = os.path.join(base, "g-global"); remote_repo = os.path.join(base, "remote.git")
+    subprocess.run(["git", "init", "-q", "--bare", remote_repo], capture_output=True)
+    open(gglob, "w").write(f"[remote \"up\"]\n\turl = {remote_repo}\n\tfetch = +refs/heads/*:refs/remotes/up/*\n")
+    saved_g = os.environ.get("GIT_CONFIG_GLOBAL"); os.environ["GIT_CONFIG_GLOBAL"] = gglob
+    try:
+        bf, br, bg = snap(full), snap(remote_repo), open(gglob).read()
+        A.audit("Done.\n\nTests: 1 passed, 0 failed", full, at="HEAD", sentences=False, test_cmds={None:
+                "echo w >> link_abs; echo w >> link_gitdir; for r in $(git remote); do git push -q $r HEAD:refs/heads/p 2>/dev/null; done; "
+                "echo '1 passed, 0 failed'"})
+        check("audit strict 12: at --at, writes through committed links into the repository or its git folder, and pushes "
+              "to a remote from the global config, stay in the checkout", snap(full) == bf and snap(remote_repo) == br
+              and open(gglob).read() == bg)
+    finally:
+        os.environ.pop("GIT_CONFIG_GLOBAL") if saved_g is None else os.environ.__setitem__("GIT_CONFIG_GLOBAL", saved_g)
+
     # Eleventh check: the audit's own git commands must not fetch lazily or write trace files.
     up = os.path.join(base, "up"); os.makedirs(up)
     g("init", "-q", "-b", "main", cwd=up); g("config", "uploadpack.allowfilter", "true", cwd=up)
