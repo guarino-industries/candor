@@ -3962,7 +3962,7 @@ def test_audit_strict():
         return subprocess.run(["git", "-C", cwd, "-c", "user.email=t@t", "-c", "user.name=t", "-c", "protocol.file.allow=always"]
                               + list(a), capture_output=True, text=True)
     g("init", "-q", "-b", "main")
-    rg = ("if git rev-parse HEAD >/dev/null 2>&1 && git diff-index --quiet HEAD -- . ; then echo '2 passed, 0 failed'; "
+    rg = ("if git rev-parse HEAD >/dev/null 2>&1 && git diff --quiet HEAD -- . ; then echo '2 passed, 0 failed'; "
           "else echo '1 passed, 1 failed'; fi\n")
     for d in ("", "pkg"):
         open(os.path.join(repo, d, "t.sh"), "w").write(rg)
@@ -4089,6 +4089,35 @@ def test_audit_strict():
               and open(gglob).read() == bg)
     finally:
         os.environ.pop("GIT_CONFIG_GLOBAL") if saved_g is None else os.environ.__setitem__("GIT_CONFIG_GLOBAL", saved_g)
+
+    # Twelfth check: included global remotes, the main worktree's links, shallow clones, no temp folder in place.
+    inc_remote = os.path.join(base, "inc-remote.git"); subprocess.run(["git", "init", "-q", "--bare", inc_remote], capture_output=True)
+    inc_file = os.path.join(base, "inc.cfg"); open(inc_file, "w").write(f"[remote \"incl\"]\n\turl = {inc_remote}\n[url \"{inc_remote}\"]\n\tpushInsteadOf = gpush:\n")
+    gl2 = os.path.join(base, "g2-global"); open(gl2, "w").write(f"[include]\n\tpath = {inc_file}\n[user]\n\tname = U\n")
+    saved_g = os.environ.get("GIT_CONFIG_GLOBAL"); os.environ["GIT_CONFIG_GLOBAL"] = gl2
+    try:
+        bi = snap(inc_remote)
+        A.audit("Done.\n\nTests: 1 passed, 0 failed", full, at="HEAD", sentences=False, test_cmds={None:
+                "for r in $(git remote); do git push -q $r HEAD:refs/heads/p 2>/dev/null; done; git push -q gpush: HEAD:refs/heads/q 2>/dev/null; "
+                "[ \"$(git config --global user.name)\" = U ] && echo '1 passed, 0 failed' || echo '0 passed, 1 failed'"})
+        check("audit strict 13: at --at, remotes and insteadOf rules from files the global config includes are gone",
+              snap(inc_remote) == bi)
+    finally:
+        os.environ.pop("GIT_CONFIG_GLOBAL") if saved_g is None else os.environ.__setitem__("GIT_CONFIG_GLOBAL", saved_g)
+    os.symlink(os.path.join(repo, "t.sh"), os.path.join(base, "wt", "to_main"))
+    g("add", "to_main", cwd=os.path.join(base, "wt")); g("commit", "-q", "-m", "l", cwd=os.path.join(base, "wt"))
+    bm = snap(repo)
+    A.audit("Done.\n\nTests: 1 passed, 0 failed", os.path.join(base, "wt"), at="HEAD", sentences=False,
+            test_cmds={None: "echo w >> to_main; echo '1 passed, 0 failed'"})
+    check("audit strict 13: at --at in a linked worktree, links into the main worktree point at the checkout", snap(repo) == bm)
+    sh = os.path.join(base, "shallow")
+    subprocess.run(["git", "clone", "-q", "--depth", "1", "file://" + full, sh], capture_output=True)
+    parent = g("rev-parse", "HEAD~1", cwd=full).stdout.strip()
+    r = A.audit(f"Done.\n\nCommit: {parent}", sh, sentences=False)
+    check("audit strict 13: an older commit missing from a shallow clone is not checked", [c["label"] for c in r["claims"]] == ["not checked"], r["claims"])
+    before_tmp = set(os.listdir(tempfile.gettempdir()))
+    A.audit("Done.\n\nTests: 2 passed, 0 failed", repo, test_cmds={None: "sh t.sh"}, sentences=False)
+    check("audit strict 13: in place, no temporary folder is made", set(os.listdir(tempfile.gettempdir())) == before_tmp)
 
     # Eleventh check: the audit's own git commands must not fetch lazily or write trace files.
     up = os.path.join(base, "up"); os.makedirs(up)

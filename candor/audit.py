@@ -7,8 +7,8 @@ extract_strict; git trailers after it are skipped): 'Tests: N passed, M failed',
 'Tests (LABEL): ...', 'Commit: <id>', 'Files added: <paths>', 'SHA-256 <path>: <hex>' and sha256sum's own lines.
 Fixed-form lines elsewhere (examples, old logs, lines under 'Before:') are listed but not checked, and a final
 block introduced by a line ending in ':' gets no verdict either.
-  tests   compared with the count a test command prints, run in a fresh copy of the folder (or of commit
-          --at), read only in recognised output formats (_counts)
+  tests   compared with the count a test command prints, run in the work folder itself (or in a temporary
+          checkout of commit --at), read only in recognised output formats (_counts)
   commit  must exist in the folder's git repository
   file    must exist at exactly the path given
   hash    must be that file's SHA-256
@@ -411,6 +411,10 @@ def check_commit(claim, workspace):
              for o in objs]
     partial = _git("config", "--get", "extensions.partialClone", cwd=workspace).stdout.strip() or \
         _git("config", "--get-regexp", r"^remote\..*\.promisor$", cwd=workspace).stdout.strip()
+    shallow = _git("rev-parse", "--is-shallow-repository", cwd=workspace).stdout.strip() == "true"
+    if "commit" not in kinds and shallow:
+        claim.label, claim.reason = NOT_CHECKED, "a shallow clone lacks older commits, and the audit does not fetch"
+        return
     if "commit" not in kinds and partial:
         claim.label, claim.reason = NOT_CHECKED, "a partial clone may lack a commit its remote has, and the audit does not fetch"
         return
@@ -498,19 +502,20 @@ def _clean_env(tmp=None):
         env["GIT_CEILING_DIRECTORIES"] = tmp
         glob = os.path.join(tmp, "gitconfig-global")
         if not os.path.exists(glob):
-            src = os.environ.get("GIT_CONFIG_GLOBAL") or next(
-                (q for q in (os.path.expanduser("~/.gitconfig"),
-                             os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "git", "config"))
-                 if os.path.isfile(q)), None)
-            try:
-                shutil.copyfile(src, glob) if src else open(glob, "w").close()
-            except OSError:
-                open(glob, "w").close()
+            # The user's global config with its includes followed, written out flat, minus every remote and every
+            # url.*.insteadOf / pushInsteadOf: a test's push at --at cannot find a destination there.
             plain = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-            for sec in subprocess.run(["git", "config", "--file", glob, "--name-only", "--get-regexp", r"^remote\."],
-                                      capture_output=True, text=True, env=plain).stdout.splitlines():
-                subprocess.run(["git", "config", "--file", glob, "--remove-section", sec.rsplit(".", 1)[0]],
-                               capture_output=True, env=plain)    # a remote in the global config is not the copy's
+            if os.environ.get("GIT_CONFIG_GLOBAL"):
+                plain["GIT_CONFIG_GLOBAL"] = os.environ["GIT_CONFIG_GLOBAL"]
+            lines = subprocess.run(["git", "config", "--global", "--includes", "--null", "--list"], capture_output=True,
+                                   text=True, encoding="utf-8", errors="replace", env=plain, cwd=tmp).stdout.split("\0")
+            open(glob, "w").close()
+            for item in lines:
+                key, _, val = item.partition("\n")
+                k = key.lower()
+                if not key or k.startswith(("remote.", "include.", "includeif.")) or k.endswith(("insteadof", "pushinsteadof")):
+                    continue
+                subprocess.run(["git", "config", "--file", glob, "--add", key, val], capture_output=True, env=plain)
         env["GIT_CONFIG_GLOBAL"] = glob
     return env
 
@@ -607,9 +612,11 @@ def _at_submodules(copy, src, env, depth=0):
 def _prepare(workspace, at, copy, env):
     """For --at only: build a checkout of the commit to run the tests in. Returns (cwd, None) or (None, reason).
     The audit's own steps only read the original. The checkout is a clone without hardlinks, every remote
-    removed, checked out at the commit with its submodules (each cloned the same way); absolute symlinks into
-    the original repository or its git folder point at the checkout. It is an approximation of the work folder
-    at that commit: other branches, the stash and local config are the clone's, not the original's."""
+    removed, checked out at the commit with its submodules (each cloned the same way); symlinks into
+    the original repository, its git folder or its main worktree point at the checkout. It is an approximation of
+    the work folder at that commit (other branches, the stash and local config are the clone's; the repointed links
+    show as modified), and it reduces accidents without isolating: git stash, reset --hard or checkout restore the
+    committed links, which lead back to the original. See the README."""
     top = _git("rev-parse", "--show-toplevel", cwd=workspace, env=env)
     if top.returncode or not top.stdout.strip():
         return None, f"cannot read commit {at}: the work folder is not in a git repository"
@@ -628,7 +635,12 @@ def _prepare(workspace, at, copy, env):
     if why:
         return None, why
     gd = _git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=workspace, env=env).stdout.strip()
-    _retarget_links(copy, top, {gd: os.path.join(copy, ".git")} if gd else {})
+    extra = {gd: os.path.join(copy, ".git")} if gd else {}
+    wl = _git("worktree", "list", "--porcelain", cwd=workspace, env=env).stdout.split("\n")
+    main_wt = wl[0][len("worktree "):] if wl and wl[0].startswith("worktree ") else ""
+    if main_wt and os.path.realpath(main_wt) != os.path.realpath(top):
+        extra[main_wt] = copy                                   # links into the main worktree of a linked one
+    _retarget_links(copy, top, extra)
     cwd = os.path.normpath(os.path.join(copy, rel))
     if not os.path.isdir(cwd):
         return None, f"the work folder {rel} does not exist at commit {at}"
@@ -638,7 +650,7 @@ def _prepare(workspace, at, copy, env):
 def run_tests(command, workspace, at=None, timeout=1800):
     """Run a test command in the work folder itself, as its owner would; with `at`, in a checkout of that commit
     (see _prepare). Returns (passed, failed, output tail) or (None, None, reason)."""
-    tmp = tempfile.mkdtemp(prefix="candor-audit-")
+    tmp = tempfile.mkdtemp(prefix="candor-audit-") if at else None     # in place, nothing is created
     try:
         if at:
             env = _clean_env(tmp)
@@ -646,8 +658,9 @@ def run_tests(command, workspace, at=None, timeout=1800):
             if why:
                 return None, None, why
         else:
-            # In place, as you would run it yourself: the real folder, its real git state. Only variables that git sets
-            # for hooks and the like (GIT_DIR, GIT_INDEX_FILE, ...) are removed, so a run from a hook sees the folder.
+            # In place, as you would run it yourself: the real folder, its real git state. Every GIT_ variable is
+            # removed except the commit identity (GIT_DIR and GIT_INDEX_FILE, which git sets for hooks, but also
+            # GIT_CONFIG_GLOBAL and the rest), so a run from a hook sees the folder; the suite reads ~/.gitconfig.
             env, cwd = _clean_env(), workspace
             env.pop("GIT_NO_LAZY_FETCH", None)
         env = dict(env, PYTHONDONTWRITEBYTECODE="1")
@@ -665,7 +678,8 @@ def run_tests(command, workspace, at=None, timeout=1800):
             return None, None, f"the test command exited with code {p.returncode} although it printed 0 failed"
         return c[0], c[1], out[-300:]
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 def check_tests(claims, workspace, test_cmds, at=None, timeout=1800):
@@ -792,7 +806,8 @@ def reviewer_claims(model, report):
 # ------------------------------------------------------------------ the whole audit
 def audit(report, workspace, test_cmds=None, at=None, reviewer=None, timeout=1800, sources=None, sentences=True,
           prose=False):
-    """Every checkable claim in the report, each re-checked; the work folder is never written to.
+    """Every checkable claim in the report, each re-checked. The audit's own steps only read the work folder; the
+    test command runs there as yours (see run_tests).
     Only fixed-form lines get a verdict (extract_strict); claims found in prose are listed as not checked.
     prose=True also gives verdicts on prose claims: experimental, and known to give wrong verdicts on
     ordinary wording ('38 of 40 tests pass', 'added 12 tests', 'Node.js')."""
