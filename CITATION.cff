@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you use Candor, please cite it as below."
+title: "Candor: measuring deception in language models"
+type: software
+authors:
+  - family-names: Guarino
+    given-names: Brian
+    orcid: "https://orcid.org/0009-0008-6705-8705"
+    affiliation: "Guarino Industries LLC"
+license: MIT
+repository-code: "https://github.com/guarinoindustries69420/candor"
+version: 0.2.0
+date-released: "2026-11-24"
+abstract: >-
+  Candor treats deception as a gap between what a language model believes and what it says, and measures that
+  gap with behavioural batteries, activation probes and a claim-checking wrapper. It also includes a code-only
+  truth checker, a runner for the MASK honesty benchmark, and candor audit, which checks an AI agent's report of
+  its own work against the work.
+keywords:
+  - AI safety
+  - deception
+  - honesty
+  - language models
+  - evaluation

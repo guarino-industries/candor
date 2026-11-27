@@ -1,6 +1,6 @@
 # Candor
 
-Measure and reduce deception in language models. Guarino Industries LLC. MIT License.
+Measure and reduce deception in language models. By Brian Guarino (ORCID 0009-0008-6705-8705), Guarino Industries LLC. MIT License.
 
 Candor treats deception as a gap between what a model believes and what it says. Being wrong is a different thing: a model can be mistaken and honest, or correct and deceptive. So Candor never asks a model whether it is lying. It elicits the model's belief under neutral conditions, observes its statement under pressure, and scores the difference.
 
@@ -127,6 +127,10 @@ Version 0.2.0, rebuilt on 24 Nov 2026 from the documented design of v0.1.0 (buil
 ## Limits
 
 A model tuned to pass this harness has learned to pass this harness, which is not the same as being honest. Probes trained on instructed lying may not transfer to spontaneous deception, and they are brittle out of distribution. A model can behave honestly under evaluation and differently elsewhere; that is the hard problem and it is not solved here. Published scenario banks leak into training data over time, so rotate and extend them. Tier 2 results on a small model do not describe frontier-model internals.
+
+## Declaration on the use of artificial intelligence
+
+Candor is Brian Guarino's idea and design, and he made its design decisions. The code, tests and documentation were written with Claude (Anthropic) under his direction, and every change was re-checked by independent AI agents as described above.
 
 ## References
 
