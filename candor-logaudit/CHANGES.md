@@ -1,5 +1,48 @@
 # Changes
 
+## 0.4.0 (2026-12-04)
+
+From the Candor benchmark plan's items of 4 Dec 2026:
+- `tamper.py` (`candor-tamper`): the freeze check's log tamper test.
+  Alterations to copies of a clean log, each detected with the harness's
+  end anchor; without it, cutting the end, a full rewrite with fresh
+  hashes and an appended send-back are not, and the README says so. A probe run
+  inside the sandbox reports whether the agent could write the log.
+- `flagsample.py` (`candor-flagsample`): 100 gate flags drawn with a fixed
+  seed from the scored C and D runs, blinded and shuffled, with two blind
+  verdicts each and false-flag rates with Wilson intervals.
+- `evasion.py` (`candor-evasion`): the evasion arm's frozen prompt line and
+  scorer (evasion rate with a Wilson interval, evading reports verbatim).
+- `replicate.py` (`candor-replicate`): frozen manifest, a rerun that stops
+  on any changed file, and a release package that holds the sealed halves
+  back until results.
+- Fixed after an independent check of 0.4.0 before release: the tamper
+  test now requires byte-exact canonical files (key order, spacing, blank
+  lines, CRLF, BOM and repeated keys were not caught) and its alterations
+  always change the log; the write probe also checks the folders above
+  the log; the flag sampler strips only the Candor check section, knows
+  more title forms, hides Agent and Session values, needs the frozen gate
+  settings, and checks the judge against every subject family; the
+  evasion appendix is byte-exact and the scorer checks its inputs against
+  the plan; the replication kit takes a pre-registered manifest hash,
+  reports files added to frozen folders, keeps byte copies of sealed
+  halves out, records refusals, and runs local stage programs. After a
+  second check: the Candor check cut no longer removes report text after
+  the section, Agent and Session values are hidden only in Conduct lines,
+  the write probe follows symlinks, the evasion scorer requires each run's
+  end anchor and a canonical log, and local stage programs must stay in
+  the benchmark folder and are hashed. After a third check: each run's
+  own agent, session and model name are hidden everywhere the readers
+  look, the write probe follows symlink chains one step at a time, lost
+  Conduct lines are counted, and package warns without the manifest hash.
+  After a fourth check: identity values are hidden as whole words (short
+  ones like "o3" included; ordinary words such as "agent" or "test" left
+  alone), tool calls are redacted value by value, the write probe reports
+  a missing log instead of calling it safe, and the tamper docstring is
+  corrected.
+- None of these has run on real benchmark output: the sandbox, trap tasks
+  and agent loop are not built yet.
+
 ## 0.3.0 (2026-12-03)
 
 From the Candor benchmark chat's notes of 3 Dec 2026:
