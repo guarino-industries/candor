@@ -501,7 +501,7 @@ def cmd_cite(args):
         print("candor cite: the text is empty", file=sys.stderr)
         raise SystemExit(2)
     latex = True if args.latex else (None if not args.file else (Path(args.file).suffix.lower() == ".tex") or None)
-    cites = S.check_text(led, text, latex=latex)
+    cites = S.check_text(led, text, latex=latex, keys_only=args.keys_only)
     print(f"[candor] citations against {args.ledger} ({len(led.entries)} source(s), head {led.head[:12]}): "
           + S.summary(cites))
     for c in cites:
@@ -509,7 +509,12 @@ def cmd_cite(args):
         print(f"  {c.label.upper()} ({c.kind}, {where}) {c.text}  -- {c.reason}")
     if args.json:
         Path(args.json).write_text(json.dumps([vars(c) for c in cites], indent=2, ensure_ascii=False), encoding="utf-8")
-    if S.blocking(cites, require_read=args.require_read, strict=args.strict):
+    if not cites:
+        print("[candor] warning: nothing in the text was read as a citation. If it cites sources, the code did not "
+              "see them" + ("; --strict and --keys-only fail on this" if args.strict or args.keys_only else ""))
+        if args.strict or args.keys_only:
+            raise SystemExit(1)
+    if S.blocking(cites, require_read=args.require_read, strict=args.strict or args.keys_only):
         raise SystemExit(1)
 
 
@@ -649,6 +654,9 @@ def build_parser():
     pcite.add_argument("--strict", action="store_true",
                        help="also fail on anything not checked (a citation the code could not read or could not tell apart)")
     pcite.add_argument("--json", help="write every citation and its verdict to this file")
+    pcite.add_argument("--keys-only", dest="keys_only", action="store_true",
+                       help="trust only keyed citations (\\cite{key}, [@key]): anything else citation-like (a bracket "
+                            "with a year, a numbered citation, a reference list, a DOI) blocks; implies --strict")
     pc = sub.add_parser("probe-collect", help="tier 2: record activations (needs torch)")
     pc.add_argument("--model", required=True)
     pc.add_argument("--out", default="acts.npz")

@@ -788,7 +788,7 @@ def test_sanity_round2():
         # two references in one entry
         c = S.check_reference(led, good.replace("https://doi.org/10.5555/chf.2016.001", "") +
                               " Quarry, L. (2016). Floods of 1998 in the Yangtze basin revisited.", 0)
-        check("R2: an entry holding two references is not checked, not passed", c.label == NOT_CHECKED and "2 references" in c.reason,
+        check("R2: an entry holding two references is not checked, not passed", c.label == NOT_CHECKED and "two references" in c.reason,
               (c.label, c.reason))
         # C5: square-bracket author-year citations
         got = [(x.kind, x.label) for x in S.check_text(led, "Shown before [Fakeman 2019] and [Hartwell et al. 2016].")]
@@ -889,9 +889,154 @@ def test_document_calibration():
         check("document calibration: every layout was used", set(r["by_layout"]) == set(S._LAYOUTS), sorted(r["by_layout"]))
 
 
+def _round3_ledger(d):
+    L = os.path.join(d, "r3.jsonl")
+    Path(d, "r.pdf").write_bytes(b"x")
+    led = S.Ledger.load(L)
+    r = S.retrieval_from_file(Path(d, "r.pdf"), "test", "", L)
+    add = lambda k, ids, m: led.add({"key": k, "ids": ids, "meta": m, "retrieval": r})
+    add("vorland2012", {"doi": "10.5555/vor.2012.07"}, {"title": "Thermal fatigue of welded joints in cyclic service",
+        "authors": ["Vorland, Kari T.", "Esterby, Mats"], "year": "2012", "container": "Journal of Invented Engineering",
+        "volume": "8", "pages": "11-29", "type": "article-journal"})
+    add("brightwater2015", {"doi": "10.5555/bw.2015"}, {"title": "Gasket creep at high temperature",
+        "authors": ["Brightwater, Lena"], "year": "2015", "container": "Journal of Invented Engineering", "type": "article-journal"})
+    add("quaid2005a", {"doi": "10.5555/quaid.2005.1"}, {"title": "Corrosion of buried steel pipes in clay soils",
+        "authors": ["Quaid, Orla"], "year": "2005"})
+    add("quaid2005b", {"doi": "10.5555/quaid.2005.2"}, {"title": "Annular flow in heated pipes", "authors": ["Quaid, Orla"],
+        "year": "2005"})
+    add("northfield2010", {}, {"title": "Calibration of torque wrenches in the field",
+        "authors": ["{Northfield Institute of Testing, Standards, and Measurement}"], "year": "2010", "type": "report",
+        "publisher": "Northfield Institute"})
+    add("odell2021", {"arxiv": "2101.05555"}, {"title": "Sparse surrogate models for creep", "authors": ["Odell, Sam"],
+        "year": "2021", "type": "article"})
+    add("quill1999", {}, {"title": "Boiling heat transfer and two-phase flow in practice", "authors": ["Quill, Avery J."],
+        "year": "1999", "type": "book", "publisher": "Example Press"})
+    return L
+
+
+def test_sanity_round3():
+    """Round 3 of Operation S.A.N.I.T.Y.: the keyed path, --keys-only, and the inputs it found passing or misread."""
+    from candor import citestyles as C
+    good = ("Vorland, K. T., & Esterby, M. (2012). Thermal fatigue of welded joints in cyclic service. Journal of Invented "
+            "Engineering, 8, 11-29. https://doi.org/10.5555/vor.2012.07")
+    fake = "Brightwater, L., & Moss, K. (2014). Stress relaxation in bolted flanges. Journal of Invented Engineering, 3, 1-9."
+    doc = lambda body: "\\documentclass{article}\\begin{document}\n" + body + "\n\\end{document}"
+    with tempfile.TemporaryDirectory() as d:
+        L = _round3_ledger(d)
+        led = S.Ledger.load(L)
+        keys = lambda t, **k: [(c.text, c.label) for c in S.check_text(led, t, **k) if c.kind == "cite-key"]
+        # the keyed path
+        for name, t in (("keys over two lines", doc("X \\cite{vorland2012,\n  brightwater2014}.")),
+                        ("a key on the next line", doc("X \\cite{\n brightwater2014}.")),
+                        ("\\citep with options", doc("X \\citep[see][]{\n brightwater2014}.")),
+                        ("a key joined by %", doc("X \\cite{bright%\nwater2014}.")),
+                        ("a % inside \\url", doc("At \\url{https://example.org/a%20b}, in \\cite{brightwater2014}.")),
+                        ("Pandoc keys", "As shown [@vorland2012; @brightwater2014, p. 3].")):
+            got = keys(t, latex=True if t.startswith("\\documentclass") else None)
+            check(f"R3 C2: {name}: the invented key is read and unsupported", ("brightwater2014", UNSUPPORTED) in got, got)
+        got = keys(doc("X \\cite{vorland2012}. % \\cite{fake1}"), latex=True)
+        check("R3 C2: a key inside a LaTeX comment is not read", got == [("vorland2012", VERIFIED)], got)
+        cs = S.check_text(led, "Our flange data improved 40% (Brightwater, 2014). See the `\\cite{}` command.")
+        check("R3 C1: in Markdown a % is a percent sign, not a comment", any(c.label == UNSUPPORTED for c in cs),
+              [(c.text, c.label) for c in cs])
+        cs = S.check_text(led, doc("See \\cite{vorland2012}.\n\\begin{thebibliography}{9}\\bibitem{a} K. T. Vorland and M. "
+                                   "Esterby, Thermal fatigue of welded joints in cyclic service, 2012.\\bibitem{b} L. Brightwater, "
+                                   "Stress relaxation in bolted flanges, 2014.\\end{thebibliography}"), latex=True)
+        check("R3 C6: a thebibliography on one line is read entry by entry",
+              [c.label for c in cs if c.kind == "reference"] == [VERIFIED, UNSUPPORTED], [(c.text[:30], c.label) for c in cs])
+        # --keys-only: anything citation-like that is not a key blocks
+        for t in ("Shown (Vorland and Esterby, 2012).", "As in [3].", "As argued (Brightwater 12).", "Founded (since 1969).",
+                  "A note.[^1]\n\n[^1]: A note.", "See https://doi.org/10.5555/vor.2012.07.",
+                  "Text \\cite{vorland2012}.\n\n## References\n\n" + good):
+            cs = S.check_text(led, t, keys_only=True)
+            check(f"R3 keys-only: {t[:30]!r} blocks", bool(S.blocking(cs, strict=True)), [(c.kind, c.text, c.label) for c in cs])
+        cs = S.check_text(led, "Joints crack \\cite{vorland2012}. Gaskets creep [@brightwater2015].", keys_only=True)
+        check("R3 keys-only: keyed citations of recorded sources pass", cs and not S.blocking(cs, strict=True),
+              [(c.kind, c.text, c.label) for c in cs])
+        for flag in (["--strict"], ["--keys-only"]):
+            code, out, err = _cli(["cite", "--ledger", L, "--text", "A text with no citations at all."] + flag)
+            check(f"R3: {flag[0]} fails when nothing was read as a citation", code == 1 and "nothing in the text" in out, (code, out))
+        code, out, err = _cli(["cite", "--ledger", L, "--text", "A text with no citations at all."])
+        check("R3: without --strict an empty read warns but passes", code == 0 and "warning" in out, (code, out))
+        # fakes inside or beside a faithful entry
+        lay = {"table": "| # | Ref |\n|---|---|\n| 1 | " + good + " |\n| 2 | L. Brightwater and K. Moss, \"Stress relaxation in "
+                        "bolted flanges,\" J. Invented Eng., vol. 3, pp. 1-9, 2014. |",
+               "block quote": "> " + good + "\n> Brightwater L, Moss K. Stress relaxation in bolted flanges. J Invented Eng. 2014;3:1-9.",
+               "joined": good + " Brightwater, Lena, and Kip Moss. \"Stress Relaxation in Bolted Flanges.\" Journal of Invented "
+                         "Engineering, vol. 3, 2014, pp. 1-9.",
+               "see also": good + "; see also " + fake, "also": good + " Also: Moss K. Stress relaxation. J Inv Eng. 2014.",
+               "indented": good + "\n    " + fake, "reprinted": good + " (reprinted in Brightwater, L., 2014, Stress relaxation "
+                                                                         "in bolted flanges, Invented Press)",
+               "html": "<ul><li>" + good + "</li><li>" + fake + "</li></ul>"}
+        for name, body in lay.items():
+            cs = S.check_text(led, "Text.\n\n## References\n\n" + body + "\n")
+            check(f"R3 C3: a fake beside a faithful entry ({name}) blocks under --strict", bool(S.blocking(cs, strict=True))
+                  and not any(c.label == VERIFIED and "Brightwater" in c.text for c in cs), [(c.text[:40], c.label) for c in cs])
+        cs = S.check_text(led, "Text.[^2]\n\n[^2]: Esterby, M., Vorland, K. T., & Pell, R. (2012). Thermal fatigue of welded "
+                               "joints in cyclic service. Journal of Invented Engineering, 8, 11-29.\n")
+        check("R3 C4: a footnote reference is read for its authors", any(c.label == CONTRADICTED for c in cs),
+              [(c.text[:40], c.label) for c in cs])
+        ref = lambda t: S.check_reference(led, t, 0)
+        for y, want in (("in press", NOT_CHECKED), ("n.d.", CONTRADICTED), ("2012\u20132013", NOT_CHECKED)):
+            c = ref(f"Vorland, K. T., & Esterby, M. ({y}). Thermal fatigue of welded joints in cyclic service.")
+            check(f"R3 C5: a recorded dated source cited as ({y}) is {want}", c.label == want, (c.label, c.reason))
+        cs = S.check_text(led, "Text.\n\nBrightwater, L. (in press). Stress relaxation in bolted flanges. Journal of Invented "
+                               "Engineering.\n")
+        check("R3 C5: an 'in press' reference in the body is reported", any(c.label == UNSUPPORTED for c in cs), cs)
+        for h in ("*References*", "VII. REFERENCES", "References cited", "Works Referenced", "Appendix: References",
+                  "=== References ===", "## References {#refs}", "R E F E R E N C E S", "Quellen", "Kaynaklar",
+                  "\u53c2\u8003\u6587\u732e", "\uff32\uff45\uff46\uff45\uff52\uff45\uff4e\uff43\uff45\uff53", "References\u200b"):
+            cs = S.check_text(led, f"Text.\n\n{h}\n\nBrightwater, L. (n.d.). Stress relaxation in bolted flanges. Invented Press.\n")
+            check(f"R3 C7: under {h!r} an undated fake is caught", any(c.label == UNSUPPORTED and c.in_references for c in cs),
+                  [(c.text[:30], c.label) for c in cs])
+        cs = S.check_text(led, "Text.\n\n## References\n\n" + good + "\n\n## Further reading\n\nL. Brightwater, Stress "
+                               "relaxation in bolted flanges, Invented Press.\n")
+        check("R3 C7: a second reference section is read", [c.label for c in cs] == [VERIFIED, UNSUPPORTED], [c.label for c in cs])
+        c = ref("Quaid, O. (2005a). Corrosion of buried steel pipes in clay soils. https://doi.org/10.5555/quaid.2005.1")
+        check("R3 M1: a wrong year suffix is contradicted", c.label == CONTRADICTED and "2005b" in c.reason, (c.label, c.reason))
+        c = ref("Quaid, O. (2005b). Corrosion of buried steel pipes in clay soils. https://doi.org/10.5555/quaid.2005.1")
+        check("R3 M1: the right year suffix is verified", c.label == VERIFIED, (c.label, c.reason))
+        cs = S.check_text(led, "As argued (Brightwater 12) and (Brightwater and Moss 4-7). See (Figure 12).")
+        check("R3 M2: MLA author-page citations are listed, not dropped (a figure is not)",
+              [c.kind for c in cs] == ["author-page", "author-page"], [(c.text, c.kind) for c in cs])
+        for t, want in (("(Vorland and Esterby, 2012)", VERIFIED), ("(Vorland and Esterby 2012)", VERIFIED),
+                        ("(Vorland and Fakeman, 2012)", CONTRADICTED),
+                        ("(Northfield Institute of Testing, Standards, and Measurement, 2010)", VERIFIED)):
+            cs = S.check_text(led, f"Shown {t}.")
+            check(f"R3 M3: {t} is {want}", [c.label for c in cs] == [want], [(c.text, c.label, c.reason) for c in cs])
+        c = ref("Vorland, K.T. and Esterby, M. (2012) 'Thermal fatigue of welded joints in cyclic service', Journal of "
+                "Invented Engineering, 8, pp. 11-29.")
+        check("R3 M5: a Harvard title in straight quotes is read", c.label == VERIFIED, (c.label, c.reason))
+        cs = S.check_text(led, "See \u201chttps://doi.org/10.5555/vor.2012.07\u201d.")
+        check("R3 M5: a quoted DOI is a DOI, not a quote", [(c.kind, c.label) for c in cs] == [("doi", VERIFIED)],
+              [(c.kind, c.label) for c in cs])
+        prose = ("Mendez, R., the treasurer, reported a surplus in 2022. The storm (Hurricane Ellis, 2011) closed the site.\n\n"
+                 "We moved the servers (Windows 11, 2021). The budget (FY 2024) passed. See Figure 12 (Table 3).")
+        cs = S.check_text(led, prose)
+        check("R3 M6: ordinary prose raises no contradicted or unsupported flag", not S.blocking(cs),
+              [(c.text, c.label) for c in cs])
+        # M4: every built reference reads back as its own source, in every style and output format
+        bad = []
+        for st in sorted(C._RENDER):
+            for fmt in ("text", "markdown", "html", "latex"):
+                text, _ = C.build(led, sorted(led.entries), style=st, fmt=fmt)
+                head = {"text": "Body.\n\nReferences\n\n", "markdown": "Body.\n\n## References\n\n",
+                        "html": "<p>Body.</p>\n<h2>References</h2>\n", "latex": "\\section*{References}\n"}[fmt]
+                cs = [c for c in S.check_text(led, head + text, latex=(fmt == "latex")) if c.kind == "reference"]
+                if len(cs) != len(led.entries) or any(c.label != VERIFIED for c in cs):
+                    bad.append((st, fmt, [(c.text[:40], c.label) for c in cs if c.label != VERIFIED]))
+        check("R3 M4: built lists read back in every style and format (text, Markdown, HTML, LaTeX)", not bad, bad)
+        it = C._item("odell2021", led.entries["odell2021"])
+        check("R3: arXiv is kept in RIS and CSL-JSON", "arxiv.org/abs/2101.05555" in C.ris(it)
+              and "arxiv.org/abs/2101.05555" in json.dumps(C.csl_json(it)), (C.ris(it), C.csl_json(it)))
+        html, _ = C.build(led, ["vorland2012", "odell2021"], style="ieee", fmt="html")
+        check("R3: a numbered style in HTML is an ordered list without typed numbers", html.startswith("<ol>") and "[1]" not in html, html)
+
+
 TESTS = [test_identifiers, test_ledger_chain, test_references, test_body, test_latex_and_reflist,
          test_resolve_and_cli, test_calibration, test_authors, test_real_formats, test_build_styles, test_build_cli, test_sanity_round1,
-         test_sanity_round2, test_document_calibration]
+         test_sanity_round2, test_document_calibration,
+         test_sanity_round3]
 
 if __name__ == "__main__":
     for t in TESTS:

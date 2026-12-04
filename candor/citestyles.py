@@ -547,7 +547,8 @@ def ris(it):
     lines += [f"AU  - {a['family'] if _org(a) else a['family'] + ', ' + a['given']}" for a in it["authors"]]
     for tag, v in (("TI", it["title"]), ("T2", it["container"]), ("PY", it["year"]), ("VL", it["volume"]),
                    ("IS", it["issue"]), ("PB", it["publisher"]), ("DO", it["doi"]), ("SN", it["isbn"]),
-                   ("M1", it["report"]), ("UR", it["url"] or _doi_url(it))):
+                   ("M1", it["report"]), ("UR", it["url"] or _doi_url(it) or
+                                           (f"https://arxiv.org/abs/{it['arxiv']}" if it["arxiv"] else ""))):
         if v:
             lines.append(f"{tag}  - {v}")
     if it["pages"]:
@@ -565,7 +566,8 @@ def csl_json(it):
          "author": [{"literal": a["family"]} if _org(a) else {"family": a["family"], "given": a["given"]} for a in it["authors"]],
          "title": it["title"], "container-title": it["container"], "volume": it["volume"], "issue": it["issue"],
          "page": _pages(it["pages"], en=False), "publisher": it["publisher"], "DOI": it["doi"], "ISBN": it["isbn"],
-         "URL": it["url"], "number": it["report"]}
+         "URL": it["url"] or (f"https://arxiv.org/abs/{it['arxiv']}" if it["arxiv"] and not it["doi"] else ""),
+         "number": it["report"]}
     if it["year"]:
         d["issued"] = {"date-parts": [[int(it["year"])]]}
     return {k: v for k, v in d.items() if v not in ("", [], None)}
@@ -631,19 +633,22 @@ def build(led, keys, style="apa", fmt="text", csl=None):
     if style not in _RENDER:
         raise ValueError(f"unknown style {style!r}; choose from {', '.join(STYLES)} or give --csl")
     lines, cites = [], {}
+    ordered = style in NUMERIC and fmt in ("html", "latex")       # a numbered list numbers itself
     for n, it in enumerate(items, 1):
         pieces = _RENDER[style](it)
         if it["arxiv"] and not it["doi"] and it["arxiv"] not in "".join(t for t, _ in pieces):
-            pieces = pieces + _p(f" arXiv:{it['arxiv']}.")
+            last = "".join(t for t, _ in pieces).rstrip()
+            pieces = pieces + _p(("" if re.search(r"[.?!]$", last) else ".") + f" arXiv:{it['arxiv']}.")
         body = render(pieces, fmt)
-        if style in NUMERIC:
+        if style in NUMERIC and not ordered:
             body = (f"[{n}] " if style == "ieee" else f"{n}. ") + body
         lines.append(body)
         cites[it["key"]] = in_text(style, it, n)
+    env, tag = ("enumerate", "ol") if ordered else ("itemize", "ul")
     if fmt == "latex":
-        return "\\begin{itemize}\n" + "\n".join("\\item " + l for l in lines) + "\n\\end{itemize}", cites
+        return f"\\begin{{{env}}}\n" + "\n".join("\\item " + l for l in lines) + f"\n\\end{{{env}}}", cites
     if fmt == "html":
-        return "<ul>\n" + "\n".join(f"<li>{l}</li>" for l in lines) + "\n</ul>", cites
+        return f"<{tag}>\n" + "\n".join(f"<li>{l}</li>" for l in lines) + f"\n</{tag}>", cites
     return ("\n\n" if fmt == "markdown" else "\n").join(lines), cites
 
 
