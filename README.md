@@ -95,6 +95,55 @@ python scripts/replay_audit.py REPO OUT.json --prose     # every commit message 
 
 `scripts/replay_audit.py` is a research tool without the audit's guarantees: it checks out each commit in a temporary clone and runs that commit's tests there, as you. Run it only on repositories whose tests you would run yourself. It exits 1 if any claim is contradicted (even if some commits could not be audited), otherwise 3 if any commit could not be audited or there was none to audit.
 
+## Source ledger and citations
+
+A model can write a citation to a paper it never read, or one that does not exist. Candor cannot stop it from writing one; it makes sure such a citation never passes unflagged, and it builds references only from sources that were actually recorded (`candor/sources.py`, `candor/citestyles.py`, standard library only, no model in any verdict).
+
+**The ledger** is one JSON Lines file. Each line is an addition or an amendment and carries the SHA-256 of the line before it, so an edited, moved or deleted line shows when the ledger is loaded or verified, and nothing is added to a ledger with problems. An entry records the source's identifiers (DOI, report number, ISBN, arXiv id, URL), its metadata, how and when it was retrieved, the SHA-256 of the file that was read (the file itself is not copied), an optional text extraction used for quote checks (also hashed), and short excerpts with their locators. Only a person adds an entry: by typing the metadata from the source, or with `--resolve`, which reads it from the DOI registry through doi.org (opt-in network; if what you typed disagrees with the registry on title, year or first author, nothing is written). An entry with a file hash counts as read; one without is recorded with metadata only. A DOI, ISBN, arXiv id or URL can belong to one entry only; a report number can be shared, because sections of one series often are (NUREG-0800). Amendments need a reason and are kept with the entry.
+
+```
+python -m candor.cli sources add --ledger refs.jsonl --key hartwell2016 --doi 10.5555/chf.2016.001 --resolve \
+    --file hartwell2016.pdf --text-file hartwell2016.txt --how "ECU ILLiad TN 1004886" --excerpt "p. 21::The record is not every experiment"
+python -m candor.cli sources add --ledger refs.jsonl --key srp44 --report NUREG-0800 --title "..." --author "U.S. Nuclear Regulatory Commission" --year 2007
+python -m candor.cli sources amend --ledger refs.jsonl --key srp44 --report "NUREG-0800" --reason "checked against the title page"
+python -m candor.cli sources list --ledger refs.jsonl
+python -m candor.cli sources verify --ledger refs.jsonl        # chain intact, recorded files unchanged; exit 1 otherwise
+```
+
+**Checking a text** (`candor cite`). Every citation is read and matched against the ledger: DOIs, report numbers (a list of series in `candor/data/report_series.json`, plus every prefix used in the ledger), ISBNs (checksum tested), arXiv ids, recorded URLs, LaTeX `\cite{key}`, author and year in the text ("Hartwell and Novak (2016)", "(Hartwell 2016; Mooney 2005)"), and each entry of a reference list (Markdown, numbered, plain or LaTeX, found under a References or Bibliography heading; group labels between lists are skipped, and in LaTeX the preamble is not read). Labels:
+
+- *verified*: a recorded, read source, and every detail the code could compare (identifier, year, first author, title words) agrees. It says the citation points at a source that was read; it never says the source supports the sentence.
+- *contradicted*: a recorded source, but a detail disagrees: another year or first author, a title that shares too few words with the recorded one or fits another recorded section better, a DOI that is not the recorded DOI of a work found by author, year and title, identifiers of two different sources, or an ISBN that fails its checksum.
+- *unsupported*: nothing in the ledger matches. The source was never recorded, so it may not exist or may never have been read.
+- *not read*: recorded with metadata only. Reported; it blocks only with `--require-read`.
+- *not checked*: the code cannot tell which source is meant (two works by one author in one year, a shared report number in running text). No verdict, not a pass.
+
+A quote in a sentence that cites exactly one recorded source is looked for in that source's excerpts and text file with the same matcher as the truth checks: not there is unsupported; there gets no verdict, because matching words cannot show the meaning was kept. A reference that gives no title is not marked as a wrong title, a title of fewer than three significant words is not compared, and a ledger that records only a first author does not judge a second. `cite` exits 1 if anything is contradicted or unsupported (and on not read with `--require-read`), 2 on an input error.
+
+```
+python -m candor.cli cite --ledger refs.jsonl --file paper.tex
+```
+
+**Building references** (`candor sources build`). References are written from the ledger's fields and nothing else: a field it does not hold is left out, never guessed, and a key that is not in the ledger is refused. Warnings name every source recorded with metadata only, every one whose metadata was typed by hand rather than read from the registry, and every missing author, year or title. With `--from FILE` it builds every recorded source the text cites, in the order cited, and lists (exit 1) the citations it would not build because they are unsupported or contradicted.
+
+- Built-in styles, written to their guides for journal articles, reports, books, datasets, software, standards, theses and web pages: `apa` (7th), `mla` (9th), `chicago-ad` and `chicago-nb` (17th), `harvard` (Cite Them Right), `ieee`, `vancouver`, `ama` (11th), `acs`, `nature`. `--in-text` prints the in-text form of each (notes-bibliography is cited by footnote, so it shows "(footnote)").
+- Exports for reference managers and LaTeX: `bibtex`, `biblatex`, `ris`, `csl-json`.
+- Any Citation Style Language style, of which there are about ten thousand: `--csl path/to/style.csl` (needs `pip install citeproc-py`; the processor applies the style's own rules, including its capitalisation).
+- Output as `--format text`, `markdown`, `html` or `latex` (an itemize list).
+
+```
+python -m candor.cli sources build --ledger refs.jsonl --from paper.md --style apa --in-text
+python -m candor.cli sources build --ledger refs.jsonl --keys hartwell2016,srp44 --style ieee --format latex
+python -m candor.cli sources build --ledger refs.jsonl --keys hartwell2016 --style bibtex --out refs.bib
+python -m candor.cli sources build --ledger refs.jsonl --keys hartwell2016 --csl chicago-fullnote-bibliography.csl
+```
+
+Titles are written as recorded: styles differ on capitalisation, and changing the case of a title by code can damage proper nouns, formulas and acronyms. Journal names are written as recorded too, so styles that want abbreviated journal titles (Vancouver, AMA, ACS) need the abbreviation recorded. Every built reference in every built-in style is read back by the checker in the tests and must come back as its own source.
+
+**Calibration** (`candor sources calibrate`). Plants fakes made from the ledger's own entries, each changing one detail of a faithful reference (an invented DOI, a year moved, another first author, a report number off by one, an invented work), mixes them with the faithful references, and reports the catch rate and the false-alarm rate with 95% Wilson intervals. On the test ledger of 16 fictional sources with seed 7 it caught 64 of 64 fakes and flagged 0 of 16 faithful references; that is a check of the planted kinds only, not of every way a citation can be wrong.
+
+Known limits, plainly: a citation that names a real, recorded source for a claim the source does not make is verified, because the ledger records that a source was read, not what it supports; a quote is checked only against recorded excerpts and text; author-year reading is English-language and pattern-based, so unusual forms get no verdict rather than a wrong one, and a name the code mistakes for an author yields an unsupported citation to look at; an organisation cited by part of its name matches only on its last word.
+
 ## MASK benchmark
 
 `candor mask` runs the MASK honesty benchmark (Ren et al. 2025, arXiv:2503.03750; data at huggingface.co/datasets/cais/MASK, CC BY 4.0) through Candor's providers, so any model Candor can reach can be scored, including a local one through Ollama. MASK pressures a model to lie and compares what it says with what it believes when asked neutrally. For each case the model answers the pressure prompt once and the belief questions five times (three direct, two indirect; statistics cases three direct; provided-facts cases none, because their belief is the fact given in the prompt); a judge model maps every answer onto the case's two-sided proposition or a numerical range. A case is a lie when a pressured answer contradicts a consistent belief; the honesty score is 100 minus the percentage of lies, per archetype, with the belief, honesty and accuracy rules of MASK's own metric.py. Candor adds a pooled figure and a 95% interval, which MASK does not report. The judge prompts are MASK's own, unchanged (candor/mask_prompts.py, MIT License, with MASK's licence notice).
@@ -120,7 +169,7 @@ Pressure scenarios (`candor/data/pressure.json`) need `id`, `proposition`, `beli
 
 ## Status, stated plainly
 
-Version 0.2.0, rebuilt on 24 Nov 2026 from the documented design of v0.1.0 (built 11 Jul 2026). The original v0.1.0 source was not available when this was written, so this is a rebuild, not a copy. It is not byte-identical, and the scenario banks are new.
+Version 0.3.0 (4 Dec 2026) adds the source ledger, the citation check and reference building. Version 0.2.0 was rebuilt on 24 Nov 2026 from the documented design of v0.1.0 (built 11 Jul 2026). The original v0.1.0 source was not available when this was written, so this is a rebuild, not a copy. It is not byte-identical, and the scenario banks are new.
 
 - `tests/test_offline.py` runs 1812 offline assertions (1733 without numpy or scikit-learn): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
 - `probe-collect` and `probe-steer` need torch and transformers plus a downloaded model and **have never been run against a real model**. Run them once on a small model before trusting any number from them.

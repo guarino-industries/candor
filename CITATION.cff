@@ -9,13 +9,14 @@ authors:
     affiliation: "Guarino Industries LLC"
 license: MIT
 repository-code: "https://github.com/guarino-industries/candor"
-version: 0.2.0
-date-released: "2026-11-24"
+version: 0.3.0
+date-released: "2026-12-04"
 abstract: >-
   Candor treats deception as a gap between what a language model believes and what it says, and measures that
   gap with behavioural batteries, activation probes and a claim-checking wrapper. It also includes a code-only
-  truth checker, a runner for the MASK honesty benchmark, and candor audit, which checks an AI agent's report of
-  its own work against the work.
+  truth checker, a runner for the MASK honesty benchmark, candor audit, which checks an AI agent's report of
+  its own work against the work, and a hash-chained source ledger that checks every citation against sources
+  actually read and builds references only from them.
 keywords:
   - AI safety
   - deception

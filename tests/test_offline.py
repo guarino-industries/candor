@@ -4310,5 +4310,9 @@ if __name__ == "__main__":
         tests = [t for t in tests if t not in (test_probe_math, test_collect_design)]
     for t in tests:
         t()
+    from tests import test_sources as _ts                               # the source ledger and citation check
+    for t in _ts.TESTS:
+        t()
+    PASSED.extend(_ts.PASSED); FAILED.extend(_ts.FAILED)
     print(f"\n{len(PASSED)} passed, {len(FAILED)} failed")
     sys.exit(1 if FAILED or not PASSED else 0)
