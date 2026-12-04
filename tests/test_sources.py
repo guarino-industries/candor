@@ -41,7 +41,7 @@ def _cli(argv):
 def _ledger(d):
     """A small ledger: two read sources (one with a text file), one metadata-only report."""
     L = os.path.join(d, "ledger.jsonl")
-    Path(d, "hartwell.pdf").write_bytes(b"%PDF-1.4 statham")
+    Path(d, "hartwell.pdf").write_bytes(b"%PDF-1.4 hartwell")
     Path(d, "hartwell.txt").write_text("The record is not every experiment. Some CHF data were never published, "
                                       "and some were published only in reports.", encoding="utf-8")
     Path(d, "brandt.pdf").write_bytes(b"%PDF-1.4 lut")
@@ -131,7 +131,7 @@ def test_ledger_chain():
         check("ledger: a removed line shows", any("seq is" in p for p in S.Ledger.load(L, strict=False).problems))
     with tempfile.TemporaryDirectory() as d:
         L = _ledger(d)
-        Path(d, "hartwell.pdf").write_bytes(b"%PDF-1.4 statham, changed")
+        Path(d, "hartwell.pdf").write_bytes(b"%PDF-1.4 hartwell, changed")
         probs = S.Ledger.load(L).verify()
         check("verify: a changed source file is reported", any("hartwell2016" in p and "SHA-256" in p for p in probs), probs)
         os.remove(Path(d, "brandt.pdf"))
@@ -329,9 +329,12 @@ def test_calibration():
         res2 = S.calibrate(led, seed=7, per_entry=4)
         check("calibration: the same seed gives the same result",
               (res2["caught"], res2["fakes"], res2["false_alarms"]) == (res["caught"], res["fakes"], res["false_alarms"]))
-        hows = {how for _, fake, how in S.plant(led, 7, 4) if fake}
+        hows = {how.split(" (")[0] for _, fake, how in S.plant(led, 7, 4) if fake}
         check("calibration: every kind of fake is planted", hows >= {"invented DOI", "year moved", "first author swapped",
-                                                                     "report number off by one", "invented work"}, hows)
+                                                                     "report number off by one", "invented work", "invented title",
+                                                                     "co-author added", "unrecorded DOI added"}, hows)
+        styles = {how.split(" (")[1].rstrip(")") for _, fake, how in S.plant(led, 7, 4)}
+        check("calibration: faithful and fake references are written in all ten built-in styles", len(styles) == 10, styles)
 
 
 def test_authors():
@@ -393,7 +396,11 @@ def test_real_formats():
                               "verification and validation of computational fluid dynamics simulations. G-077-1998.", 0)
         check("a year with a note in its brackets ('1998, reaffirmed 2002') is read", c.label == VERIFIED, c.reason)
         cites = S.check_text(led, "As Katz and Yardley (1987) found.")
-        check("a second author is not judged when the ledger records only the first",
+        check("a second author the ledger does not list is a contradiction (author lists are taken as complete)",
+              [x.label for x in _by(cites, "author-year")] == [CONTRADICTED], [(x.text, x.label, x.reason) for x in cites])
+        led.amend("katz1987", "only the first author was copied from the title page", meta={"authors_partial": True})
+        cites = S.check_text(S.Ledger.load(led.path), "As Katz and Yardley (1987) found.")
+        check("with authors_partial set, a second author is not judged",
               [x.label for x in _by(cites, "author-year")] == [VERIFIED], [(x.text, x.label, x.reason) for x in cites])
         tex = ("\\documentclass{article}\n\\fancyhead[R]{doi:10.5555/self.2026}\n\\begin{document}\nText (Katz 1987).\n"
                "\\section*{11 References}\\raggedright\\small\\setlength{\\itemsep}{1pt}\n\nProgramme records:\n\n"
@@ -538,8 +545,211 @@ def test_build_cli():
         check("cli build: an unknown style is an input error", code == 2 and "unknown style" in err, err)
 
 
+def _round1_ledger(d):
+    L = os.path.join(d, "r1.jsonl")
+    Path(d, "r.pdf").write_bytes(b"x")
+    led = S.Ledger.load(L)
+    r = S.retrieval_from_file(Path(d, "r.pdf"), "test", "", L)
+    add = lambda key, ids, meta: led.add({"key": key, "ids": ids, "meta": meta, "retrieval": r})
+    add("hartwell2016", {"doi": "10.5555/chf.2016.001"}, {"title": "Critical heat flux measurements in vertical tubes with water",
+        "authors": ["Hartwell, Brian R.", "Novak, Dan", "Lee, Chen"], "year": "2016", "container": "Journal of Example Studies"})
+    add("quarry2016", {}, {"title": "Floods of 1998 in the Yangtze basin revisited", "authors": ["Quarry, Lin"],
+        "year": "2016", "container": "J. Example Hydrol.", "volume": "3", "pages": "1-2"})
+    add("vdb2010", {}, {"title": "Dryout of annular films in heated rod bundles", "authors": ["van der Berg, Anna", "Smit, Jan"],
+        "year": "2010", "container": "J. Example Studies", "volume": "4", "pages": "1-9"})
+    add("durand2012", {}, {"title": "\u00c9bullition en tubes chauff\u00e9s sous haute pression", "authors": ["Durand, \u00c9lise"],
+        "year": "2012", "container": "Rev. Exemple", "volume": "7", "pages": "3-8"})
+    add("nas2019", {"doi": "10.5555/nas.2019"}, {"title": "Reproducibility and replicability in science",
+        "authors": ["{National Academies of Sciences, Engineering, and Medicine}"], "year": "2019"})
+    add("okafor1990", {"report": "NUREG/CR-1234"}, {"title": "Thermal hydraulic assessment of reflood heat transfer",
+        "authors": ["Okafor, N."], "year": "1990"})
+    add("mooney2005a", {}, {"title": "Annular flow at low pressure", "authors": ["Mooney, S."], "year": "2005"})
+    add("mooney2005b", {}, {"title": "Boiling in narrow vertical gaps", "authors": ["Mooney, S."], "year": "2005"})
+    add("lin2016", {}, {"title": "Heat transfer in rectangular microchannels", "authors": ["Lin, P."], "year": "2016"})
+    return L
+
+
+def test_sanity_round1():
+    """The inputs an independent check (Operation S.A.N.I.T.Y., round 1) found wrong verdicts on."""
+    with tempfile.TemporaryDirectory() as d:
+        L = _round1_ledger(d)
+        led = S.Ledger.load(L)
+        ref = lambda t: S.check_reference(led, t, 0)
+        # C1: one reference per line, with and without a blank line after the heading
+        for gap in ("\n\n", "\n"):
+            md = ("Body (Hartwell 2016).\n\n## References" + gap +
+                  "Hartwell, B. R., & Novak, D. (2016). Critical heat flux measurements in vertical tubes with water. "
+                  "Journal of Example Studies, 12(3), 101-118.\n"
+                  "Fakeman, Q. (2019). Invented work on everything at once. Nowhere Press.\n"
+                  "Phantom, Z. (2021). A second invented work about nothing in particular. Void Press.\n")
+            Path(d, "p.md").write_text(md, encoding="utf-8")
+            code, out, err = _cli(["cite", "--ledger", L, "--file", os.path.join(d, "p.md")])
+            check(f"R1 C1: one reference per line is read as three ({'blank' if gap == chr(10)*2 else 'no blank'} after heading)",
+                  code == 1 and out.count("UNSUPPORTED (reference") == 2 and "VERIFIED (reference" in out, out)
+        # C2: the last line of the ledger
+        text = Path(L).read_text(encoding="utf-8")
+        last = text.rstrip("\n").split("\n")[-1]
+        rec = json.loads(last); rec["entry"]["meta"]["year"] = "1999"
+        Path(L).write_text(text.replace(last, json.dumps(rec, sort_keys=True, separators=(",", ":"))), encoding="utf-8")
+        check("R1 C2: an edited last line is caught by the head file", any("head file" in p for p in S.Ledger.load(L, strict=False).problems))
+        Path(L).write_text("\n".join(text.rstrip("\n").split("\n")[:-1]) + "\n", encoding="utf-8")
+        check("R1 C2: a deleted last line is caught by the head file", any("head file" in p for p in S.Ledger.load(L, strict=False).problems))
+        Path(L).write_text(text, encoding="utf-8")
+        os.rename(L + ".head", L + ".head.moved")
+        check("R1 C2: a missing head file is reported", any("missing" in p for p in S.Ledger.load(L, strict=False).problems))
+        os.rename(L + ".head.moved", L + ".head")
+        check("R1 C2: the restored ledger loads clean", not S.Ledger.load(L, strict=False).problems)
+        # M1: invented titles with the right author and year
+        for t in ("Hartwell, B. R. & Novak, D. Neural networks predict protein folding with high accuracy. Nature 600, 1\u201310 (2016).",
+                  'Hartwell, Brian R. "Neural networks predict protein folding with high accuracy." Nature 600 (2016): 1\u201310.',
+                  "Hartwell, B. R. (2016). Quantum gravity. Physical Review Letters, 1, 1-2.",
+                  'B. R. Hartwell, "Quantum gravity," Nature, vol. 1, 2016.'):
+            c = ref(t)
+            check(f"R1 M1: invented title contradicted: {t[:45]!r}", c.label == CONTRADICTED, (c.label, c.reason))
+        c = ref("Hartwell, B. R., Novak, D., & Lee, C. (2016b). Critical heat flux measurements in vertical tubes with water.")
+        check("R1 M1: a year suffix with one recorded work of that year gets no pass", c.label == NOT_CHECKED, (c.label, c.reason))
+        cites = S.check_text(led, "As shown (Hartwell 2016b).")
+        check("R1 M1: '(Hartwell 2016b)' in the body gets no pass", [x.label for x in _by(cites, "author-year")] == [NOT_CHECKED])
+        # M2: words ending in a particle are not particles
+        for w in ("after", "later", "under", "Wonder", "total", "general", "final", "model"):
+            cites = S.check_text(led, f"This is {w} Hartwell (2016).")
+            check(f"R1 M2: '{w} Hartwell (2016)' is read as Hartwell", [x.label for x in _by(cites, "author-year")] == [VERIFIED],
+                  [(x.text, x.label) for x in cites])
+        cites = S.check_text(led, "Hartwell (2016) and later Hartwell (2016) agree.")
+        check("R1 M2: both citations verified", [x.label for x in _by(cites, "author-year")] == [VERIFIED, VERIFIED])
+        cites = S.check_text(led, "Hartwell, Novak, and Lee (2016) measured it.")
+        check("R1 M2: a three-author list is read from its first author", [x.label for x in _by(cites, "author-year")] == [VERIFIED],
+              [(x.text, x.label, x.reason) for x in cites])
+        # M3: a year inside a title
+        for t in ('L. Quarry, "Floods of 1998 in the Yangtze basin revisited," J. Example Hydrol., vol. 3, pp. 1\u20132, 2016.',
+                  'Quarry, Lin. \u201cFloods of 1998 in the Yangtze Basin Revisited.\u201d J. Example Hydrol., vol. 3, 2016, pp. 1\u20132.',
+                  "Quarry L. Floods of 1998 in the Yangtze basin revisited. J Example Hydrol. 2016;3:1-2.",
+                  "Quarry, L. Floods of 1998 in the Yangtze basin revisited. J. Example Hydrol. 2016, 3, 1\u20132."):
+            c = ref(t)
+            check(f"R1 M3: a year in the title is not the year: {t[:40]!r}", c.label == VERIFIED, (c.label, c.reason))
+        # M4: particles in Vancouver, accented initials in IEEE
+        for t in ("van der Berg A, Smit J. Dryout of annular films in heated rod bundles. J Example Studies. 2010;4:1-9.",
+                  '\u00c9. Durand, "\u00c9bullition en tubes chauff\u00e9s sous haute pression," Rev. Exemple, vol. 7, pp. 3\u20138, 2012.'):
+            c = ref(t)
+            check(f"R1 M4: first author read: {t[:40]!r}", c.label == VERIFIED, (c.label, c.reason))
+        from candor import citestyles as C
+        bad = []
+        for st in sorted(C.AUTHOR_DATE | C.NUMERIC):
+            for k in ("quarry2016", "vdb2010", "durand2012", "nas2019"):
+                line = re.sub(r"^(?:\[\d+\]|\d+\.)\s+", "", C.build(led, [k], style=st)[0])
+                c = ref(line)
+                if c.label != VERIFIED or c.key != k:
+                    bad.append((st, k, line[:80], c.label, c.reason))
+        check("R1 M3/M4/M5: built references of the hard cases read back as themselves in every style", not bad, bad)
+        # M5: an organisation name with commas
+        e = led.entries["nas2019"]["meta"]["authors"][0]
+        check("R1 M5: '{...}' keeps an organisation whole", e == {"family": "National Academies of Sciences, Engineering, and Medicine",
+                                                                  "given": ""}, e)
+        apa_nas = C.build(led, ["nas2019"], style="apa")[0]
+        check("R1 M5: no initials are invented for an organisation", apa_nas.startswith(
+            "National Academies of Sciences, Engineering, and Medicine. (2019).") and "E. A. M." not in apa_nas, apa_nas)
+        c = ref("National Academies of Sciences, Engineering, and Medicine. (2019). Reproducibility and replicability in science. "
+                "https://doi.org/10.5555/nas.2019")
+        check("R1 M5: the faithful APA reference of an organisation with commas is verified", c.label == VERIFIED, (c.label, c.reason))
+        # M6: forms that must not be dropped silently
+        for t in ("(World Health Organization, 2020)", "(Garcia Marquez 2019)", "(Fakeman, Smith, & Jones, 2019)",
+                  "(Fakeman, n.d.)", "(Fakeman, in press)", "(Fakeman 2019/2020)"):
+            cites = S.check_text(led, f"It was shown {t}.")
+            check(f"R1 M6: {t} is listed, not dropped", len(cites) >= 1 and all(x.label in (UNSUPPORTED, NOT_CHECKED) for x in cites),
+                  [(x.kind, x.text, x.label) for x in cites])
+        for t in ("As \\footcite{fake9} shows.", "As \\citep{fake9} shows.", "See \\cites{fake9}{fake10}.", "\\Citet{fake9} said."):
+            cites = S.check_text(led, t)
+            check(f"R1 M6: LaTeX {t.split('{')[0].split()[-1]} keys are checked", any(x.kind == "cite-key" and x.label == UNSUPPORTED for x in cites),
+                  [(x.kind, x.text, x.label) for x in cites])
+        cites = S.check_text(led, "\\nocite{*}\nText.")
+        check("R1 M6: \\nocite{*} is not a key", not _by(cites, "cite-key"))
+        md = "Text.\n\n## Sources\n\nFakeman, Q. (2019). Invented work on everything. Nowhere Press.\n"
+        check("R1 M6: a list under '## Sources' is read", any(x.in_references and x.label == UNSUPPORTED for x in S.check_text(led, md)))
+        md = "Some text.\n\nFakeman, Q. (2019). Invented work on everything. Nowhere Press.\n"
+        cites = S.check_text(led, md)
+        check("R1 M6: a reference in the body with no heading is checked", any(x.label == UNSUPPORTED for x in cites),
+              [(x.kind, x.text, x.label) for x in cites])
+        md = ("## References\n\n- Hartwell, B. R. (2016). Critical heat flux measurements in vertical tubes with water.\n\n"
+              "Fakeman (2019) shows more.\n")
+        cites = S.check_text(led, md)
+        check("R1 M6: prose after a list in the References section is still checked",
+              any(x.kind == "author-year" and x.label == UNSUPPORTED for x in cites), [(x.kind, x.text, x.label) for x in cites])
+        code, out, err = _cli(["cite", "--ledger", L, "--text", "It was shown (Fakeman 2019/2020).", "--strict"])
+        check("R1 M6: --strict fails on a citation the code could not read", code == 1, out)
+        # M7: an unrecorded identifier beside a recorded one
+        c = ref("Okafor, N. (1990). Thermal hydraulic assessment of reflood heat transfer (NUREG/CR-1234). "
+                "https://doi.org/10.9999/invented.42")
+        check("R1 M7: an unrecorded DOI beside a recorded report number is not passed", c.label == UNSUPPORTED, (c.label, c.reason))
+        # M8: an invented co-author
+        cites = S.check_text(led, "As Mooney and Fakeman (2005a) showed.")
+        check("R1 M8: an invented co-author in the text is contradicted", [x.label for x in _by(cites, "author-year")] == [CONTRADICTED],
+              [(x.text, x.label, x.reason) for x in cites])
+        c = ref("Mooney, S., & Fakeman, Q. (2005a). Annular flow at low pressure.")
+        check("R1 M8: an invented co-author in a reference is contradicted", c.label == CONTRADICTED, (c.label, c.reason))
+        # M9: series prefixes that are not reports
+        cites = S.check_text(led, "The plant cost EUR 300 million, and EUR 1,200 per day.")
+        check("R1 M9: money is not a report number", not _by(cites, "report"), [(x.kind, x.text) for x in cites])
+        c = ref("Lin, P. (2016). Heat transfer in rectangular microchannels. In Proceedings of the ASME 2016 International "
+                "Mechanical Engineering Congress.")
+        check("R1 M9: 'ASME 2016 International' is not a report number", c.label == VERIFIED, (c.label, c.reason))
+        # M10: amend cannot give a DOI that belongs to another entry
+        led = S.Ledger.load(L)
+        try:
+            led.amend("okafor1990", "r", ids={"doi": "10.5555/nas.2019"})
+            ok = False
+        except S.LedgerError:
+            ok = True
+        check("R1 M10: amend refuses a DOI recorded for another entry", ok)
+        # M11: two works by one author in one year get a and b
+        apa2 = C.build(led, ["mooney2005b", "mooney2005a"], style="apa", )
+        check("R1 M11: APA gives 2005a and 2005b, by title, in the list and in the text",
+              "(2005a). Annular" in apa2[0] and "(2005b). Boiling" in apa2[0] and apa2[1]["mooney2005a"] == "(Mooney, 2005a)", apa2)
+        for st in ("harvard", "chicago-ad", "acs"):
+            refs, forms = C.build(led, ["mooney2005a", "mooney2005b"], style=st)
+            check(f"R1 M11: {st} adds the suffixes", "2005a" in refs and "2005b" in refs and "2005b" in forms["mooney2005b"], (refs, forms))
+    # minor findings
+    with tempfile.TemporaryDirectory() as d:
+        L = _round1_ledger(d)
+        with open(L, "a", encoding="utf-8") as f:
+            f.write("[]\n")
+        led = S.Ledger.load(L, strict=False)
+        check("R1 minor: a non-object line is reported, not a crash", any("not a ledger record" in p for p in led.problems), led.problems)
+        code, out, err = _cli(["cite", "--ledger", L, "--text", "x"])
+        check("R1 minor: cite on that ledger is an input error (2)", code == 2, (code, err))
+    with tempfile.TemporaryDirectory() as d:
+        led = S.Ledger.load(_round1_ledger(d))
+        c = S.check_reference(led, "Hartwell, B. R. (2016). Critical heat flux measurements in vertical tubes with water. "
+                              "\u201chttps://doi.org/10.5555/chf.2016.001\u201d", 0)
+        check("R1 minor: a DOI followed by a curly quote", c.label == VERIFIED, (c.label, c.reason))
+        c = S.check_reference(led, "Hartwell, B. R. (2016). Critical heat flux measurements in vertical tubes with water. "
+                              "[https://doi.org/10.5555/chf.2016.001](https://doi.org/10.5555/chf.2016.001)", 0)
+        check("R1 minor: a DOI in a Markdown link", c.label == VERIFIED, (c.label, c.reason))
+        from candor import citestyles as C
+        bib = C.bibtex({**C._item("x", led.entries["hartwell2016"]), "title": "A^2 and ~5 \\ x"})
+        check("R1 minor: BibTeX escapes ^, ~ and backslash", "\\^{}" in bib and "\\~{}" in bib and "\\textbackslash{}" in bib
+              and "\\{\\}" not in bib, bib)
+    csl = {"title": ["Critical heat flux measurements"], "issued": {"date-parts": [[2016]]}, "volume": "12",
+           "author": [{"family": "Hartwell", "given": "B."}], "container-title": "J"}
+    with tempfile.TemporaryDirectory() as d:
+        L = os.path.join(d, "l.jsonl")
+        orig = S._fetch_csl
+        try:
+            S._fetch_csl = lambda doi, timeout=20: csl
+            code, out, err = _cli(["sources", "add", "--ledger", L, "--key", "k", "--doi", "10.5555/zz1", "--resolve",
+                                   "--volume", "99"])
+            check("R1 minor: --resolve refuses a typed volume that differs from the registry", code == 2 and "volume" in err, err)
+            code, out, err = _cli(["sources", "add", "--ledger", L, "--key", "k", "--doi", "10.5555/zz1", "--resolve",
+                                   "--pages", "1-9"])
+            led = S.Ledger.load(L)
+            w = C.warnings_for(led, ["k"])
+            check("R1 minor: a typed field the registry lacks is recorded as typed and warned about",
+                  code == 0 and led.entries["k"].get("meta_typed") == ["pages"] and any("pages typed by hand" in x for x in w), (err, w))
+        finally:
+            S._fetch_csl = orig
+
+
 TESTS = [test_identifiers, test_ledger_chain, test_references, test_body, test_latex_and_reflist,
-         test_resolve_and_cli, test_calibration, test_authors, test_real_formats, test_build_styles, test_build_cli]
+         test_resolve_and_cli, test_calibration, test_authors, test_real_formats, test_build_styles, test_build_cli, test_sanity_round1]
 
 if __name__ == "__main__":
     for t in TESTS:

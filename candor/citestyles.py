@@ -128,6 +128,26 @@ def _pages(p, en=True):
     return re.sub(r"\s*[-\u2013]\s*", "\u2013" if en else "-", p) if p else ""
 
 
+def _y(it, nd="n.d."):
+    """The year as shown, with its a/b suffix when one author has several works in a year."""
+    return (it["year"] + it.get("suffix", "")) if it["year"] else nd
+
+
+def _kind_label(it, apa_style=False):
+    if it["type"] == "dataset":
+        return " [Data set]" if apa_style else " [Dataset]"
+    if it["type"] == "software":
+        return " [Computer software]" if apa_style else " [Software]"
+    return ""
+
+
+_ARTICLE = ("article-journal", "article-magazine", "article-newspaper", "paper-conference", "chapter")
+
+
+def _is_article(it):
+    return it["type"] in _ARTICLE and bool(it["container"])
+
+
 # ---------------------------------------------------------------- styles
 def apa(it):
     au = it["authors"]
@@ -135,13 +155,15 @@ def apa(it):
         names = ", ".join(_fam_ini(a) for a in au[:19]) + ", . . . " + _fam_ini(au[-1])
     else:
         names = _join([_fam_ini(a) for a in au], ", & ", two_sep=", & ")
-    year = f"({it['year'] or 'n.d.'})."
-    lead = (_end(names) + " " + year) if names else None
+    year = f"({_y(it)})."
     t = it["title"]
-    out = []
-    kind = {"dataset": " [Data set]", "software": " [Computer software]"}.get(it["type"], "")
-    if it["type"] in ("article-journal", "article-magazine", "article-newspaper", "paper-conference", "chapter") and it["container"]:
-        out = _p(lead + " " if lead else "", _end(t) + " " if t else "", (it["container"], "i"))
+    kind = _kind_label(it, apa_style=True)
+    if _is_article(it):
+        if names:
+            out = _p(_end(names) + " " + year + " ", _end(t) + " " if t else "")
+        else:                                          # no author: the title moves to the author position
+            out = _p(_end(t) + " " if t else "", year + " ")
+        out += _p((it["container"], "i"))
         if it["volume"]:
             out += _p(", ", (it["volume"], "i"))
         if it["issue"]:
@@ -150,10 +172,10 @@ def apa(it):
             out += _p(", " + _pages(it["pages"]))
         out += _p(".")
     else:
-        if not lead:                                   # no author: the title moves to the author position
-            out = _p((t, "i"), kind, f" {year}")
+        if not names:
+            out = _p((t, "i"), kind, f". {year}" if t else year)
         else:
-            out = _p(lead + " ", (t, "i"))
+            out = _p(_end(names) + " " + year + " ", (t, "i"))
             if it["report"]:
                 out += _p(f" (Report No. {it['report']})")
             out += _p(kind, ".")
@@ -176,15 +198,16 @@ def mla(it):
     else:
         names = f"{_fam_given(au[0])}, et al"
     out = _p(_end(names) + " " if names else "")
-    if it["container"]:
-        out += _p(f"\u201c{_end(it['title'])}\u201d " if it["title"] else "", (it["container"], "i"))
+    if _is_article(it):
+        out += _p(f"“{_end(it['title'])}” " if it["title"] else "", (it["container"], "i"))
         bits = [f"vol. {it['volume']}" if it["volume"] else "", f"no. {it['issue']}" if it["issue"] else "",
                 it["year"], f"pp. {_pages(it['pages'])}" if it["pages"] else ""]
+        bits = [b for b in bits if b]
+        out += _p(", " + ", ".join(bits) if bits else "", ".")
     else:
-        out += _p((it["title"], "i"))
-        bits = [it["report"], it["publisher"], it["year"]]
-    bits = [b for b in bits if b]
-    out += _p(", " + ", ".join(bits) if bits else "", ".")
+        out += _p((it["title"], "i") if it["title"] else "", "." if it["title"] else "")
+        bits = [b for b in (it["report"], it["publisher"], it["year"]) if b]
+        out += _p(" " + ", ".join(bits) + "." if bits else "")
     link = _doi_url(it)
     return out + _p(" " + _end(link)) if link else out
 
@@ -200,9 +223,10 @@ def _chicago_names(au):
 
 def chicago_ad(it):
     names = _chicago_names(it["authors"])
-    out = _p(_end(names) + " " if names else "", f"{it['year'] or 'n.d.'}. ")
-    if it["container"]:
-        out += _p(f"\u201c{_end(it['title'])}\u201d " if it["title"] else "", (it["container"], "i"))
+    if _is_article(it):
+        head = _p(_end(names) + " " + _y(it) + ". ", f"“{_end(it['title'])}” " if it["title"] else "") if names \
+            else _p(f"“{_end(it['title'])}” " if it["title"] else "", _y(it) + ". ")
+        out = head + _p((it["container"], "i"))
         if it["volume"]:
             out += _p(f" {it['volume']}")
         if it["issue"]:
@@ -211,8 +235,11 @@ def chicago_ad(it):
             out += _p(f": {_pages(it['pages'])}")
         out += _p(".")
     else:
-        out += _p((_end(it["title"]), "i") if it["title"] else "", f" {_end(it['report'])}" if it["report"] else "",
-                  f" {_end(it['publisher'])}" if it["publisher"] else "")
+        if names:
+            out = _p(_end(names) + " " + _y(it) + ". ", (_end(it["title"]), "i") if it["title"] else "")
+        else:                                          # no author: the title leads, then the year
+            out = _p((_end(it["title"]), "i") if it["title"] else "", " " + _y(it) + ".")
+        out += _p(f" {_end(it['report'])}" if it["report"] else "", f" {_end(it['publisher'])}" if it["publisher"] else "")
     link = _doi_url(it)
     return out + _p(" " + _end(link)) if link else out
 
@@ -220,8 +247,8 @@ def chicago_ad(it):
 def chicago_nb(it):
     names = _chicago_names(it["authors"])
     out = _p(_end(names) + " " if names else "")
-    if it["container"]:
-        out += _p(f"\u201c{_end(it['title'])}\u201d " if it["title"] else "", (it["container"], "i"))
+    if _is_article(it):
+        out += _p(f"“{_end(it['title'])}” " if it["title"] else "", (it["container"], "i"))
         if it["volume"]:
             out += _p(f" {it['volume']}")
         if it["issue"]:
@@ -242,16 +269,21 @@ def harvard(it):
     au = it["authors"]
     names = (_fam_ini(au[0], space=False) + " et al.") if len(au) > 3 else \
         _join([_fam_ini(a, space=False) for a in au], " and ")
-    out = _p(f"{names} " if names else "", f"({it['year'] or 'no date'}) ")
-    if it["container"]:
-        out += _p(f"\u2018{it['title']}\u2019, " if it["title"] else "", (it["container"], "i"))
+    yr = f"({_y(it, 'no date')})"
+    if _is_article(it):
+        out = _p(f"{names} {yr} " if names else "", f"‘{it['title']}’" if it["title"] else "",
+                 "" if names else f" {yr}", ", ", (it["container"], "i"))
         if it["volume"]:
             out += _p(f", {it['volume']}" + (f"({it['issue']})" if it["issue"] else ""))
         if it["pages"]:
             out += _p(f", pp. {_pages(it['pages'])}")
         out += _p(".")
     else:
-        out += _p((it["title"], "i") if it["title"] else "", f". {it['report']}" if it["report"] else "",
+        if names:
+            out = _p(f"{names} {yr} ", (it["title"], "i") if it["title"] else "")
+        else:                                          # no author: the title leads, then the year
+            out = _p((it["title"], "i") if it["title"] else "", f" {yr}")
+        out += _p(_kind_label(it), f". {it['report']}" if it["report"] else "",
                   f". {it['publisher']}" if it["publisher"] else "", ".")
     link = _doi_url(it)
     return out + _p(f" Available at: {link}.") if link else out
@@ -261,22 +293,26 @@ def ieee(it):
     au = it["authors"]
     names = (_ini_fam(au[0]) + " et al.") if len(au) > 6 else _join([_ini_fam(a) for a in au], ", and ", two_sep=" and ")
     out = _p(f"{names}, " if names else "")
-    if it["container"]:
-        out += _p(f"\u201c{it['title']},\u201d " if it["title"] else "", (it["container"], "i"))
+    if _is_article(it):
+        out += _p(f"“{it['title']},” " if it["title"] else "", (it["container"], "i"))
         bits = [f"vol. {it['volume']}" if it["volume"] else "", f"no. {it['issue']}" if it["issue"] else "",
                 f"pp. {_pages(it['pages'])}" if it["pages"] else "", it["year"]]
-    elif it["type"] in ("book",):
-        out += _p((it["title"], "i"))
-        bits = [it["publisher"], it["year"]]
+        bits = [b for b in bits if b]
+        out += _p(", " + ", ".join(bits) if bits else "")
+    elif it["type"] == "book":
+        out += _p((it["title"], "i") if it["title"] else "", ".")
+        bits = [b for b in (it["publisher"], it["year"]) if b]
+        out += _p(" " + ", ".join(bits) if bits else "")
     else:
-        out += _p(f"\u201c{it['title']},\u201d" if it["title"] else "")
-        bits = [it["publisher"], f"Rep. {it['report']}" if it["report"] else "", it["year"]]
-    bits = [b for b in bits if b]
-    out += _p((", " if it["container"] or it["type"] == "book" else " ") + ", ".join(bits) if bits else "")
-    if it["doi"]:
-        out += _p(f", doi: {it['doi']}")
+        out += _p(f"“{it['title']},”" if it["title"] else "")
+        bits = [b for b in (it["publisher"], f"Rep. {it['report']}" if it["report"] else "", it["year"]) if b]
+        out += _p(" " + ", ".join(bits) if bits else "")
     out += _p(".")
-    if not it["doi"] and it["url"]:
+    if it["type"] in ("dataset", "software"):
+        out += _p(" [Dataset]." if it["type"] == "dataset" else " [Software].")
+    if it["doi"]:
+        out += _p(f" doi: {it['doi']}.")
+    elif it["url"]:
         out += _p(f" [Online]. Available: {it['url']}")
     return out
 
@@ -299,8 +335,9 @@ def _vanc_tail(it):
 
 def vancouver(it):
     names = _vanc_names(it["authors"], 6, 6)
-    out = _p(f"{_end(names)} " if names else "", f"{_end(it['title'])} " if it["title"] else "")
-    if it["container"]:
+    title = it["title"] + (" [dataset]" if it["type"] == "dataset" else "") if it["title"] else ""
+    out = _p(f"{_end(names)} " if names else "", f"{_end(title)} " if title else "")
+    if _is_article(it):
         out += _p(f"{_end(it['container'])} {_end(_vanc_tail(it))}")
     else:
         bits = "; ".join(b for b in (it["publisher"], it["year"]) if b)
@@ -314,10 +351,11 @@ def vancouver(it):
 
 def ama(it):
     names = _vanc_names(it["authors"], 6, 3)
-    out = _p(f"{_end(names)} " if names else "", f"{_end(it['title'])} " if it["title"] else "")
-    if it["container"]:
-        out += _p((_end(it["container"]), "i"), f" {_end(_vanc_tail(it))}")
+    out = _p(f"{_end(names)} " if names else "")
+    if _is_article(it):
+        out += _p(f"{_end(it['title'])} " if it["title"] else "", (_end(it["container"]), "i"), f" {_end(_vanc_tail(it))}")
     else:
+        out += _p((_end(it["title"]), "i") if it["title"] else "", " ")
         bits = "; ".join(b for b in (it["publisher"], it["year"]) if b)
         out += _p(f"{_end(it['report'])} " if it["report"] else "", _end(bits) if bits else "")
     if it["doi"]:
@@ -329,9 +367,9 @@ def ama(it):
 
 def acs(it):
     names = "; ".join(_fam_ini(a) for a in it["authors"])
-    out = _p(f"{_end(names)} " if names else "", f"{_end(it['title'])} " if it["title"] else "")
-    if it["container"]:
-        out += _p((it["container"], "i"), " ", (it["year"], "b"))
+    out = _p(f"{_end(names)} " if names else "")
+    if _is_article(it):
+        out += _p(f"{_end(it['title'])} " if it["title"] else "", (it["container"], "i"), " ", (_y(it, ""), "b"))
         if it["volume"]:
             out += _p(", ", (it["volume"], "i"))
         if it["issue"]:
@@ -339,9 +377,12 @@ def acs(it):
         if it["pages"]:
             out += _p(f", {_pages(it['pages'])}")
         out += _p(".")
+    elif it["type"] == "book":
+        bits = ", ".join(b for b in (it["publisher"], _y(it, "")) if b)
+        out += _p((it["title"], "i") if it["title"] else "", f"; {_end(bits)}" if bits else ".")
     else:
-        bits = ", ".join(b for b in (it["report"], it["publisher"], it["year"]) if b)
-        out += _p(_end(bits) if bits else "")
+        bits = ", ".join(b for b in (it["report"], it["publisher"], _y(it, "")) if b)
+        out += _p(f"{_end(it['title'])} " if it["title"] else "", _end(bits) if bits else "")
     if it["doi"]:
         out += _p(f" DOI: {it['doi']}.")
     elif it["url"]:
@@ -353,9 +394,9 @@ def nature(it):
     au = it["authors"]
     names = [_fam_ini(a) for a in au]
     names = (names[0] + " et al.") if len(names) > 5 else _join(names, " & ", sep=", ")
-    out = _p(f"{_end(names)} " if names else "", f"{_end(it['title'])} " if it["title"] else "")
-    if it["container"]:
-        out += _p((it["container"], "i"))
+    out = _p(f"{_end(names)} " if names else "")
+    if _is_article(it):
+        out += _p(f"{_end(it['title'])} " if it["title"] else "", (it["container"], "i"))
         if it["volume"]:
             out += _p(" ", (it["volume"], "b"))
         if it["pages"]:
@@ -363,7 +404,8 @@ def nature(it):
         out += _p(f" ({it['year']})." if it["year"] else ".")
     else:
         bits = ", ".join(b for b in (it["report"], it["publisher"], it["year"]) if b)
-        out += _p(f"({bits})." if bits else "")
+        title = (it["title"], "i") if it["type"] == "book" else it["title"]
+        out += _p(title if it["title"] else "", f" ({bits})." if bits else ".")
     link = _doi_url(it)
     return out + _p(" " + link) if link else out
 
@@ -374,28 +416,25 @@ _RENDER = {"apa": apa, "mla": mla, "chicago-ad": chicago_ad, "chicago-nb": chica
 
 def in_text(style, it, n=None):
     """The citation as it appears in the running text."""
-    au, y = it["authors"], it["year"] or "n.d."
+    au, y = it["authors"], _y(it)
     if style in NUMERIC:
         return f"[{n}]" if style == "ieee" else (f"({n})" if style == "vancouver" else f"{n}")
     fam = [a["family"] for a in au]
+    two = lambda sep: fam[0] if len(fam) == 1 else (f"{fam[0]} {sep} {fam[1]}" if len(fam) == 2 else (f"{fam[0]} et al." if fam else it["title"]))
     if style == "apa":
-        who = fam[0] if len(fam) == 1 else (f"{fam[0]} & {fam[1]}" if len(fam) == 2 else (f"{fam[0]} et al." if fam else it["title"]))
-        return f"({who}, {y})"
+        return f"({two('&')}, {y})"
     if style == "mla":
-        who = fam[0] if len(fam) == 1 else (f"{fam[0]} and {fam[1]}" if len(fam) == 2 else (f"{fam[0]} et al." if fam else it["title"]))
-        return f"({who})"
+        return f"({two('and')})"
     if style == "chicago-nb":                    # notes and bibliography: cited by a numbered footnote, not in the text
         return "(footnote)"
     if style == "chicago-ad":
-        who = fam[0] if len(fam) == 1 else (f"{fam[0]} and {fam[1]}" if len(fam) == 2 else
-                                            (f"{fam[0]}, {fam[1]}, and {fam[2]}" if len(fam) == 3 else (f"{fam[0]} et al." if fam else it["title"])))
+        who = two("and") if len(fam) != 3 else f"{fam[0]}, {fam[1]}, and {fam[2]}"
         return f"({who} {y})"
-    if style == "harvard":
-        who = fam[0] if len(fam) == 1 else (f"{fam[0]} and {fam[1]}" if len(fam) == 2 else (f"{fam[0]} et al." if fam else it["title"]))
-        return f"({who}, {y})"
+    if style == "harvard":                       # Cite Them Right names up to three authors
+        who = two("and") if len(fam) != 3 else f"{fam[0]}, {fam[1]} and {fam[2]}"
+        return f"({who}, {_y(it, 'no date')})"
     if style == "acs":
-        who = fam[0] if len(fam) == 1 else (f"{fam[0]} and {fam[1]}" if len(fam) == 2 else (f"{fam[0]} et al." if fam else it["title"]))
-        return f"({who} {y})"
+        return f"({two('and')} {y})"
     return ""
 
 
@@ -435,10 +474,12 @@ _BIBLATEX_TYPE = {"article-journal": "article", "article": "online", "report": "
 
 
 def _bibval(s):
-    s = str(s).replace("\\", r"\textbackslash{}")
-    for c in "&%$#_":
-        s = s.replace(c, "\\" + c)
-    return s.replace("{", r"\{").replace("}", r"\}")
+    """Escape a value for BibTeX: braces first, then the characters LaTeX treats as commands."""
+    out = []
+    for ch in str(s):
+        out.append({"\\": r"\textbackslash{}", "{": r"\{", "}": r"\}", "&": r"\&", "%": r"\%", "$": r"\$",
+                    "#": r"\#", "_": r"\_", "~": r"\~{}", "^": r"\^{}"}.get(ch, ch))
+    return "".join(out)
 
 
 def _bibnames(au):
@@ -509,6 +550,8 @@ def warnings_for(led, keys):
             out.append(f"{k}: recorded with metadata only, not recorded as read")
         if not str(e.get("meta_source", "")).startswith("registry"):
             out.append(f"{k}: metadata typed by hand (not read from the DOI registry); check it against the source")
+        elif e.get("meta_typed"):
+            out.append(f"{k}: {', '.join(e['meta_typed'])} typed by hand (the registry had none); check against the source")
         missing = [f for f in ("authors", "year", "title") if not e.get("meta", {}).get(f)]
         if missing:
             out.append(f"{k}: the ledger has no {', '.join(missing)}, so the reference leaves them out")
@@ -525,6 +568,18 @@ def sort_keys(led, keys, style):
     return sorted(keys, key=k)
 
 
+def _suffixes(items):
+    """Author-date styles tell apart two works by the same authors in one year as 2005a, 2005b (by title)."""
+    groups = {}
+    for it in items:
+        if it["year"] and it["authors"]:
+            groups.setdefault((tuple(fold(a["family"]) for a in it["authors"]), it["year"]), []).append(it)
+    for g in groups.values():
+        if len(g) > 1:
+            for n, it in enumerate(sorted(g, key=lambda x: fold(x["title"]))):
+                it["suffix"] = chr(ord("a") + n)
+
+
 def build(led, keys, style="apa", fmt="text", csl=None):
     """(references as text, in-text forms by key). Unknown keys raise KeyError."""
     for k in keys:
@@ -535,6 +590,8 @@ def build(led, keys, style="apa", fmt="text", csl=None):
         return _build_csl(led, keys, csl, fmt)
     keys = sort_keys(led, keys, style)
     items = [_item(k, led.entries[k]) for k in keys]
+    if style in AUTHOR_DATE:
+        _suffixes(items)
     if style == "csl-json":
         return json.dumps([csl_json(i) for i in items], indent=2, ensure_ascii=False), {}
     if style in ("bibtex", "biblatex"):
@@ -563,13 +620,19 @@ def _build_csl(led, keys, csl, fmt):
         from citeproc.source.json import CiteProcJSON
     except ImportError:
         raise RuntimeError("--csl needs citeproc-py: pip install citeproc-py") from None
+    style = CitationStylesStyle(csl, validate=False)
+    try:
+        numeric = style.root.find(".//{*}category[@citation-format='numeric']") is not None
+    except Exception:
+        numeric = False
+    if not numeric:                       # an author-date or note style lists its bibliography by author
+        keys = sort_keys(led, keys, "apa")
     items = [csl_json(_item(k, led.entries[k])) for k in keys]
     for d in items:
         for a in d.get("author", []):
             if "literal" in a:                                   # citeproc-py reads organisations as a family name
                 a["family"] = a.pop("literal")
     src = CiteProcJSON(items)
-    style = CitationStylesStyle(csl, validate=False)
     fm = {"html": formatter.html, "text": formatter.plain, "markdown": formatter.plain, "latex": formatter.plain}[fmt]
     bib = CitationStylesBibliography(style, src, fm)
     cits = {}

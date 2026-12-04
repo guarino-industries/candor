@@ -144,6 +144,8 @@ def _family(a):
         return {"family": (a.get("family") or a.get("literal") or a.get("name") or "").strip(),
                 "given": (a.get("given") or "").strip()}
     a = (a or "").strip()
+    if a.startswith("{") and a.endswith("}"):           # '{National Academies of Sciences, Engineering, and Medicine}'
+        return {"family": a[1:-1].strip(), "given": ""}
     if "," in a:
         fam, giv = a.split(",", 1)
         return {"family": fam.strip(), "given": giv.strip()}
@@ -151,7 +153,8 @@ def _family(a):
 
 
 _ID_FIELDS = ("doi", "report", "isbn", "arxiv", "url")
-_META_FIELDS = ("title", "alt_titles", "authors", "year", "container", "volume", "issue", "pages", "publisher", "type")
+_META_FIELDS = ("title", "alt_titles", "authors", "authors_partial", "year", "container", "volume", "issue", "pages",
+                "publisher", "type")
 
 
 def clean_entry(e):
@@ -179,6 +182,7 @@ def clean_entry(e):
     out = {"key": (e.get("key") or "").strip(), "ids": out_ids,
            "meta": {k: meta[k] for k in _META_FIELDS if meta.get(k) not in (None, "", [])},
            "meta_source": e.get("meta_source") or "manual",
+           "meta_typed": sorted(e.get("meta_typed") or []),
            "retrieval": {k: v for k, v in (e.get("retrieval") or {}).items() if v not in (None, "")},
            "excerpts": [x for x in (e.get("excerpts") or []) if (x or {}).get("text")],
            "note": e.get("note") or ""}
@@ -221,6 +225,10 @@ class Ledger:
                 led.problems.append(f"line {n}: not JSON ({e})")
                 prev = _line_hash(line)
                 continue
+            if not isinstance(rec, dict):
+                led.problems.append(f"line {n}: not a ledger record (a JSON {type(rec).__name__})")
+                prev = _line_hash(line)
+                continue
             if rec.get("seq") != n:
                 led.problems.append(f"line {n}: seq is {rec.get('seq')!r}, expected {n} (a line removed or moved?)")
             if rec.get("prev") != prev:
@@ -232,10 +240,34 @@ class Ledger:
             prev = _line_hash(line)
             led.lines = n
         led.head = prev
+        # The chain shows an edit to any line but the last; the head file, written after every addition,
+        # shows an edit, removal or addition at the end. A rewrite of both is not detectable from inside:
+        # anchor the head elsewhere (a commit, a deposit) to guard against that.
+        hp = Path(str(path) + ".head")
+        if hp.exists():
+            try:
+                h = json.loads(hp.read_text(encoding="utf-8"))
+                if h.get("lines") != led.lines or h.get("head") != led.head:
+                    led.problems.append(f"the ledger does not match its head file ({hp.name}): it records "
+                                        f"{h.get('lines')} line(s) ending {str(h.get('head'))[:12]}, the file has "
+                                        f"{led.lines} ending {led.head[:12]} (a line at the end edited, removed or added)")
+            except (ValueError, OSError, AttributeError):
+                led.problems.append(f"the head file {hp.name} cannot be read")
+        elif led.lines:
+            led.problems.append(f"the head file {hp.name} is missing, so the last line cannot be checked")
         if strict and led.problems:
             raise LedgerError(f"{path}: " + "; ".join(led.problems[:5]) +
                               (f" (and {len(led.problems) - 5} more)" if len(led.problems) > 5 else ""))
         return led
+
+    def _dup(self, key, ids):
+        for kind, vals in (ids or {}).items():
+            if kind == "report" or kind not in _ID_FIELDS:   # sections of one report series can share a number
+                continue
+            for v in vals if isinstance(vals, list) else [vals]:
+                other = [k for k in self.find_ids(kind, v) if k != key]
+                if other:
+                    raise LedgerError(f"{kind} {v} is already recorded as {other[0]!r}")
 
     def _apply(self, rec):
         op = rec.get("op")
@@ -244,11 +276,13 @@ class Ledger:
             k = e.get("key")
             if k in self.entries:
                 raise LedgerError(f"key {k!r} added twice")
+            self._dup(k, e.get("ids"))
             self.entries[k] = e
         elif op == "amend":
             k = rec.get("key")
             if k not in self.entries:
                 raise LedgerError(f"amends unknown key {k!r}")
+            self._dup(k, (rec.get("set") or {}).get("ids"))
             e = json.loads(json.dumps(self.entries[k]))
             for part in ("ids", "meta", "retrieval"):
                 for f, v in (rec.get("set", {}).get(part) or {}).items():
@@ -272,19 +306,17 @@ class Ledger:
             f.write(line + "\n")
         self.lines += 1
         self.head = _line_hash(line)
+        hp = Path(self.path + ".head")
+        tmp = hp.with_name(hp.name + ".tmp")
+        tmp.write_text(json.dumps({"lines": self.lines, "head": self.head}) + "\n", encoding="utf-8")
+        tmp.replace(hp)
         return rec
 
     def add(self, entry):
         e = clean_entry(entry)
         if e["key"] in self.entries:
             raise LedgerError(f"key {e['key']!r} is already in the ledger; use amend")
-        for k, vals in e["ids"].items():
-            if k == "report":                  # sections of one report series can share a number (NUREG-0800)
-                continue
-            for v in vals:
-                other = self.find_id(k, v)
-                if other:
-                    raise LedgerError(f"{k} {v} is already recorded as {other!r}")
+        self._dup(e["key"], e["ids"])
         return self._append({"op": "add", "entry": e})
 
     def amend(self, key, reason, ids=None, meta=None, retrieval=None, excerpts=None):
@@ -439,10 +471,10 @@ def resolve_doi(doi, fetch=None):
 
 
 # ---------------------------------------------------------------- reading citations out of text
-_DOI_RE = re.compile(r"(?:https?://(?:dx\.)?doi\.org/|\bdoi:\s*)?\b(10\.\d{4,9}/[^\s\"<>{}\\]+)", re.I)
+_DOI_RE = re.compile(r"(?:https?://(?:dx\.)?doi\.org/|\bdoi:\s*)?\b(10\.\d{4,9}/[^\s\"<>{}\\\u201c\u201d\u2018\u2019]+)", re.I)
 _ARXIV_RE = re.compile(r"\barXiv:\s*(\d{4}\.\d{4,5}(?:v\d+)?|[a-z\-]+(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?)", re.I)
 _ISBN_RE = re.compile(r"\bISBN(?:-1[03])?:?\s*((?:97[89][\s\-]?)?\d[\d\s\-]{7,15}[\dXx])\b")
-_URL_RE = re.compile(r"https?://[^\s\"<>{}\\]+")
+_URL_RE = re.compile(r"https?://[^\s\"<>{}\\\u201c\u201d\u2018\u2019]+")
 _YEAR = r"(?:1[5-9]\d\d|20\d\d)"
 _SERIES = None
 
@@ -465,6 +497,9 @@ def _report_re(prefixes):
                       r"\d[\dA-Z]*(?:[\-/.]\d[\dA-Z]*)*)(?![\w])")
 
 
+_NOT_REPORT_AFTER = re.compile(r"\s*(?:million|billion|thousand|trillion|bn|mn|m|k|per|a\s+year)\b|[,.]\d", re.I)
+
+
 def detex(text):
     """Enough of LaTeX removed to read citations: \\mbox{..}, \\allowbreak, \\href, \\url, \\emph."""
     t = re.sub(r"\\allowbreak\s*", "", text)
@@ -480,7 +515,7 @@ def detex(text):
 @dataclass
 class Citation:
     text: str                      # the citation as found
-    kind: str                      # doi, report, arxiv, isbn, url, author-year, cite-key, reference
+    kind: str                      # doi, report, arxiv, isbn, url, author-year, cite-key, reference, quote, possible
     line: int
     label: str = NOT_CHECKED
     reason: str = ""
@@ -489,58 +524,102 @@ class Citation:
 
 
 _REF_HEAD = re.compile(r"^\s*(?:#{1,6}\s*|\\(?:sub)*section\*?\{|\\chapter\*?\{|\*\*)?\s*(?:\d+(?:\.\d+)*\.?\s+)?"
-                       r"(?:references|bibliography|works cited|literature cited|reference list)\s*(?:\*\*)?\}?\s*:?\s*"
+                       r"(?:references|bibliography|works cited|literature cited|reference list|sources|"
+                       r"works consulted|cited works)\s*(?:\*\*)?\}?\s*:?\s*"
                        r"(?:\\[A-Za-z]+\*?(?:\[[^\]]*\])?(?:\{[^{}]*\})*\s*)*$", re.I)   # '\section*{References}\small' too
 _ANY_HEAD = re.compile(r"^\s*(?:#{1,6}\s+\S|\\(?:sub)*section\*?\{|\\chapter\*?\{|\\end\{document\})")
+_ITEM = re.compile(r"^\s*(?:\\item\b|\\bibitem(?:\[[^\]]*\])?\{[^}]*\}|[-*\u2022]\s+|\[\d+\]\s*|\d+[.)]\s+)")
+_LATEX_LINE = re.compile(r"\\(?:begin|end|small|footnotesize|normalsize|raggedright|setlength|vspace|noindent)\b")
+_UPI = r"[^\W\d_]"                                       # any letter
+_REF_START = re.compile(
+    r"^\s*(?:"
+    rf"(?:{_UPI}[\w'\u2019\-]*\s+){{0,3}}{_UPI}[\w'\u2019\-]*,\s+(?:{_UPI}\.|{_UPI}[\w'\u2019\-]+[,.])"   # Family, I. / Family, Given,
+    rf"|(?:{_UPI}\.\s*(?:-\s*{_UPI}\.\s*)?){{1,3}}\s*{_UPI}[\w'\u2019\-]+\s*(?:,|and\b|&)"               # I. Family,
+    rf"|(?:{_UPI}[\w'\u2019\-]+\s+){{1,4}}[A-Z]{{1,3}}[,.]"                                               # Family IN,
+    rf"|[^\n]{{1,120}}?\((?:{_YEAR}[a-z]?|n\.\s?d\.|in press)[^)]*\)"                                    # anything (year)
+    r")")
+
+
+def _is_label(line):
+    """A group label between reference lists ('External:', 'Programme records (on Zenodo):')."""
+    st = line.strip()
+    return st.endswith(":") or (len(st.split()) <= 8 and not re.search(_YEAR, st) and "(" not in st and "doi" not in st.lower())
 
 
 def split_references(text):
-    """(body, [(line_no, entry_text)]): the reference list, if the text has one, as separate entries."""
+    """(body, [(line_no, entry_text)]): the reference list, if the text has one, as separate entries.
+    Lines of the reference section that are neither references nor group labels stay in the body."""
     lines = text.split("\n")
     start = next((i for i, l in enumerate(lines) if _REF_HEAD.match(l) or "\\begin{thebibliography}" in l), None)
     if start is None:
         return text, []
     end = next((j for j in range(start + 1, len(lines)) if _ANY_HEAD.match(lines[j])
                 or "\\end{thebibliography}" in lines[j]), len(lines))
-    body = "\n".join(lines[:start] + [""] * (end - start) + lines[end:])
-    block = lines[start + 1:end]
-    entries, cur, cur_line = [], [], None
-    item = re.compile(r"^\s*(?:\\item\b|\\bibitem(?:\[[^\]]*\])?\{[^}]*\}|[-*\u2022]\s+|\[\d+\]\s*|\d+[.)]\s+)")
-    items = any(item.match(l) for l in block)
-    paragraphs = not items and any(not l.strip() for l in block) and sum(1 for l in block if l.strip()) > 1
-
-    def flush():
-        if cur and " ".join(cur).strip():
-            entries.append((cur_line, " ".join(x.strip() for x in cur)))
-
-    for i, l in enumerate(block, start + 2):
-        st = l.strip()
-        if not st or re.match(r"\\(?:begin|end|small|footnotesize|normalsize|raggedright|setlength|vspace|noindent)\b", st):
-            flush(); cur, cur_line = [], None
-            continue
-        m = item.match(l)
-        if items:
-            # In a list, an entry starts at an item marker and runs until a blank line or the list ends.
-            # Lines outside any item ("External:", "Programme records:") are group labels, not references.
+    used = set(range(start, end))                       # line indexes removed from the body
+    block = list(range(start + 1, end))
+    entries = []
+    items = any(_ITEM.match(lines[i]) for i in block)
+    if items:
+        cur, cur_line, open_item = [], None, False
+        for i in block:
+            l = lines[i]
+            st = l.strip()
+            m = _ITEM.match(l)
             if m:
-                flush(); cur, cur_line = [], i
-                cur.append(l[m.end():])
-            elif cur_line is not None:
-                cur.append(l)
-            continue
-        if not paragraphs and cur and not l[:1].isspace() and not cur[-1].rstrip().endswith(("-", ",")):
-            flush(); cur, cur_line = [], None
-        if cur_line is None:
-            cur_line = i
-        cur.append(l)
-    flush()
+                if cur:
+                    entries.append((cur_line, " ".join(cur)))
+                cur, cur_line, open_item = [l[m.end():].strip()], i + 1, True
+            elif not st or _LATEX_LINE.match(st):
+                if cur:
+                    entries.append((cur_line, " ".join(cur)))
+                cur, cur_line, open_item = [], None, False
+            elif open_item:
+                cur.append(st)                          # a wrapped line of the open item
+            elif not _is_label(l):
+                used.discard(i)                         # prose after a list: back to the body, checked there
+        if cur:
+            entries.append((cur_line, " ".join(cur)))
+    else:
+        para = []
+
+        def flush_para():
+            if not para:
+                return
+            starts = [j for j, (i, l) in enumerate(para) if _REF_START.match(l)]
+            every_line_dated = len(para) > 1 and all(re.search(_YEAR, l) for _, l in para)
+            if len(starts) >= 2 or every_line_dated:
+                # One reference per line (no blank lines between): split at each line that starts one.
+                cuts = starts if len(starts) >= 2 else list(range(len(para)))
+                if cuts[0] != 0:
+                    cuts = [0] + cuts
+                for a, b in zip(cuts, cuts[1:] + [len(para)]):
+                    entries.append((para[a][0] + 1, " ".join(l.strip() for _, l in para[a:b])))
+            else:
+                if len(para) == 1 and _is_label(para[0][1]):
+                    return
+                entries.append((para[0][0] + 1, " ".join(l.strip() for _, l in para)))
+
+        for i in block:
+            st = lines[i].strip()
+            if not st or _LATEX_LINE.match(st):
+                flush_para()
+                para = []
+                continue
+            para.append((i, lines[i]))
+        flush_para()
+    body = "\n".join(l if i not in used else "" for i, l in enumerate(lines))
     return body, entries
 
 
 def _ids_in(s, prefixes):
     found = []
     for m in _DOI_RE.finditer(s):
-        found.append(("doi", norm_doi(m.group(1)), m.group(0)))
+        d = m.group(1)
+        if "](" in d:                                      # a Markdown link [doi](url): the link text only
+            d = d.split("](", 1)[0]
+        if "]" in d and "[" not in d:
+            d = d.split("]", 1)[0]
+        found.append(("doi", norm_doi(d), m.group(0)))
     for m in _ARXIV_RE.finditer(s):
         found.append(("arxiv", norm_arxiv(m.group(1)), m.group(0)))
     for m in _ISBN_RE.finditer(s):
@@ -548,51 +627,109 @@ def _ids_in(s, prefixes):
         found.append(("isbn", n, m.group(0)) if n else ("isbn-invalid", m.group(1), m.group(0)))
     rr = _report_re(prefixes)
     if rr:
-        stripped = _DOI_RE.sub(" ", _URL_RE.sub(" ", s))
+        stripped = _DOI_RE.sub(lambda m: " " * len(m.group(0)), _URL_RE.sub(lambda m: " " * len(m.group(0)), s))
         for m in rr.finditer(stripped):
-            found.append(("report", m.group("r").strip(), m.group("r").strip()))
+            r = m.group("r").strip()
+            if _NOT_REPORT_AFTER.match(stripped, m.end()):
+                continue                                   # 'EUR 300 million', 'EUR 1,200': money, not a report
+            if re.fullmatch(rf"[A-Za-z/ ]+[\s\-]?{_YEAR}", r) and re.match(r"\s+[A-Z]", stripped[m.end():]):
+                continue                                   # 'ASME 2016 International ...': a year, not a number
+            found.append(("report", r, r))
     doi_spans = " ".join(m.group(0) for m in _DOI_RE.finditer(s))
     for m in _URL_RE.finditer(s):
         if "doi.org/" in m.group(0).lower() or m.group(0) in doi_spans:
             continue
-        found.append(("url", m.group(0).rstrip(".,;)"), m.group(0)))
+        found.append(("url", m.group(0).rstrip(".,;)]"), m.group(0)))
     return found
 
 
-_NAME = r"(?:(?:van|von|de|der|den|du|da|di|del|le|la|al|el|ten|ter)\s+)*[^\W\d_](?:[^\W\d_]|['\u2019\-](?=[^\W\d_]))*"
+_PARTICLES = "van|von|de|der|den|du|da|di|del|le|la|al|el|ten|ter|dos|das|bin|ibn"
+_NAME = rf"(?:\b(?:{_PARTICLES})\s+)*[^\W\d_](?:[^\W\d_]|['\u2019\-](?=[^\W\d_]))*"
+_CAPW = r"[^\W\d_a-z](?:[^\W\d_]|['\u2019\-](?=[^\W\d_]))*"
+_NAMEW = rf"{_NAME}(?:\s+(?:of\s+|the\s+|and\s+|for\s+)?{_CAPW}){{0,5}}"     # inside brackets: several words
 _NOT_NAMES = {fold(w) for w in (
     "In On At By For From With Since Until During After Before As Table Tables Figure Figures Fig Eq Eqs Equation "
     "Section Sections Chapter Appendix Version Versions Phase Part Note Notes Item Items Step Steps Run Runs Test Tests "
     "January February March April May June July August September October November December Jan Feb Mar Apr Jun Jul "
     "Aug Sep Sept Oct Nov Dec Spring Summer Autumn Fall Winter The A An This That These Those See Cf Also And Or But "
     "Published Released Revised Updated Accessed Retrieved Copyright Ref Refs Vol No Pp Page Pages Model Models Paper "
-    "Record Records Report Reports Dataset Data Year Years Edition Issue Volume Total Since").split()}
-_AUTH = rf"(?P<a1>{_NAME})(?:\s+(?:et\s+al\.?|(?:and|&)\s+(?P<a2>{_NAME})))?"
-_NARR = re.compile(_AUTH + rf"\s*\((?P<y>{_YEAR})(?P<s>[a-z])?(?:,\s*(?:p|pp)\.?\s*[\w\-\u2013]+)?\)")
-_PAREN = re.compile(rf"\(([^()]*?\b{_YEAR}[a-z]?\b[^()]*)\)")
-_PART = re.compile(rf"^\s*(?:(?:see|e\.g\.|cf\.|also|i\.e\.)[,\s]+)*{_AUTH}\s*,?\s+(?P<y>{_YEAR})(?P<s>[a-z])?"
+    "Record Records Report Reports Dataset Data Year Years Edition Issue Volume Total Since Reaffirmed Issued Est "
+    "Founded Born Died Circa Ca Approx About Around Here There Now Then When Today Yesterday").split()}
+_YFORM = rf"(?P<y>{_YEAR})(?P<s>[a-z])?(?:\s*/\s*(?P<y2>{_YEAR}))?|(?P<nd>n\.\s?d\.)|(?P<ip>in\s+press|forthcoming)"
+
+
+def _auth(name):
+    return (rf"(?P<a1>{name})(?:(?P<more>(?:\s*,\s*{name})*\s*,?\s+(?:and|&)\s+(?P<a2>{name}))"
+            rf"|(?P<etal>\s+et\s+al\.?))?")
+
+
+_NARR = re.compile(_auth(_NAME) + rf"\s*\((?:{_YFORM})(?:,\s*(?:p|pp)\.?\s*[\w\-\u2013]+)?\)")
+_PAREN = re.compile(r"\(([^()]*)\)")
+_PART = re.compile(rf"^\s*(?:(?:see|e\.g\.|cf\.|also|i\.e\.)[,\s]+)*{_auth(_NAMEW)}\s*,?\s+(?:{_YFORM})"
                    r"(?:\s*,\s*(?:p|pp|ch|sec|table|fig)\.?\s*[\w\-\u2013.]+)?\s*$", re.I)
-_CITEKEY = re.compile(r"\\(?:cite|citep|citet|citealp|citeauthor|citeyear|parencite|textcite|autocite)\*?(?:\[[^\]]*\])*\{([^}]*)\}")
+_CITECMD = re.compile(r"\\[A-Za-z]*[Cc]ite[A-Za-z]*\*?((?:\s*\[[^\]]*\])*(?:\s*\{[^{}]*\}(?:\s*\[[^\]]*\])*)+)")
+_LATEX_HINT = re.compile(r"\\[A-Za-z]*[Cc]ite[A-Za-z]*\*?\s*[\[{]|\\begin\{|\\section|\\documentclass")
+_YEARISH = re.compile(rf"\b{_YEAR}[a-z]?\b|\bn\.\s?d\.|\bin\s+press\b", re.I)
 
 
 def _is_name(w):
     return bool(w) and w[0].isupper() and fold(w) not in _NOT_NAMES and len(fold(w)) > 1
 
 
-def _author_years(sentence):
-    out, taken = [], []
+def _family_of(name):
+    """'van der Berg' stays whole; 'World Health Organization' stays whole; a plain name is itself."""
+    return name.strip()
+
+
+def _cite_from_match(m):
+    y = m.group("y") or ""
+    form = "range" if m.group("y2") else ("nd" if m.group("nd") else ("press" if m.group("ip") else "year"))
+    return {"a1": m.group("a1"), "a2": m.group("a2"), "y": y, "s": m.group("s") or "", "form": form,
+            "etal": bool(m.group("etal"))}
+
+
+def _split_parts(inner):
+    """'Ferraro et al. 1966, Wirth 1978, Rowan 1994' -> three parts; ';' always separates."""
+    out = []
+    for part in inner.split(";"):
+        if _PART.match(part):
+            out.append(part)
+            continue
+        pieces = re.split(rf",\s+(?=[^\W\d_][^,;]*?\s(?:{_YEAR}|n\.\s?d\.))", part)
+        if len(pieces) > 1 and all(_PART.match(p) for p in pieces):
+            out.extend(pieces)
+        else:
+            out.append(part)
+    return out
+
+
+def _author_years(sentence, prefixes=()):
+    """[(raw text, fields)] for every author-year citation read in the sentence, and the spans of every
+    bracket that looks like a citation but could not be read (so it can be listed, not dropped)."""
+    out, taken, unread = [], [], []
     for m in _NARR.finditer(sentence):
         if _is_name(m.group("a1").split()[-1]) and (not m.group("a2") or _is_name(m.group("a2").split()[-1])):
-            out.append((m.group(0), m.group("a1"), m.group("a2"), m.group("y"), m.group("s")))
+            out.append((m.group(0), _cite_from_match(m)))
             taken.append(m.span())
     for m in _PAREN.finditer(sentence):
         if any(a <= m.start() < b for a, b in taken):
             continue
-        for part in m.group(1).split(";"):
+        inner = m.group(1)
+        if not _YEARISH.search(inner):
+            continue
+        got = False
+        for part in _split_parts(inner):
             pm = _PART.match(part)
             if pm and _is_name(pm.group("a1").split()[-1]) and (not pm.group("a2") or _is_name(pm.group("a2").split()[-1])):
-                out.append((part.strip(), pm.group("a1"), pm.group("a2"), pm.group("y"), pm.group("s")))
-    return out
+                out.append((part.strip(), _cite_from_match(pm)))
+                got = True
+            elif _YEARISH.search(part) and any(_is_name(w) for w in re.findall(r"[^\W\d_][\w'\u2019\-]*", part)) \
+                    and not any(k != "url" for k, _, _ in _ids_in(part, prefixes)):
+                unread.append(part.strip())                # (a bracket that names a report or DOI is read as that)
+                got = True
+        if not got:
+            continue
+    return out, unread
 
 
 def _sentences(body):
@@ -628,35 +765,60 @@ def _sig_words(s):
     return {w for w in fold(s).split() if len(w) >= 4 and w not in _STOP and not w.isdigit()}
 
 
-def _title_agrees(e, ref_text):
-    """None if no title to compare; else True/False. A title of fewer than three significant words is
-    not compared, because a short title can sit inside an unrelated reference by chance."""
-    titles = [e["meta"]["title"]] if e["meta"].get("title") else []
-    titles += list(e["meta"].get("alt_titles") or [])
-    sets = [w for w in (_sig_words(t) for t in titles) if len(w) >= 3]
-    if not sets:
-        return None
-    # A reference that gives no title ("Ferraro, G. (1966). Test series report TSTR 3113.") is not a
-    # wrong title: compare only when the reference has a title to compare. In author-year style the
-    # title is the sentence after "(year)."; a quoted title counts too; otherwise the reference must
-    # carry at least six significant words before its words are compared at all.
-    seg = re.search(rf"\({_YEAR}[a-z]?(?:,[^()]*)?\)\.?\s*(.+?)(?:\.(?:\s|$)|$)", ref_text) or \
-        re.search(r"[\"“‘']([^\"”’']{12,})[\"”’']", ref_text)
-    have = _sig_words(ref_text)
-    if seg:
-        t = seg.group(1)
-        t = _DOI_RE.sub(" ", t)
-        t = re.sub(r"\b[A-Z]{2,}(?:/[A-Z]+)*(?:[\s\-][A-Z]{1,3})?[\s\-]?\d[\w\-/.:]*", " ", t)   # report numbers
-        if len(_sig_words(t) - _GENERIC) < 3:
-            return None
-    elif len(have) < 6:
-        return None
-    return any(len(w & have) / len(w) >= 0.5 for w in sets)
+_REPORTISH = re.compile(r"\b[A-Z]{2,}(?:/[A-Z]+)*(?:[\s\-][A-Z]{1,3})?[\s\-]?\d[\w\-/.:]*")
+
+
+def _ref_title(ref):
+    """The reference's own title as written, or None when the code cannot tell where it is.
+    Returns (text, had_identifier): the second says the place held a report number or DOI."""
+    for q in re.finditer(r"[\"\u201c\u2018]([^\"\u201d\u2019]{3,}?)[,.]?[\"\u201d\u2019]", ref):
+        if not re.match(r"\s*(?:https?://|doi:|10\.\d)", q.group(1), re.I):     # a quoted link is not a title
+            return q.group(1), False
+    m = re.search(rf"\((?:{_YEAR}[a-z]?|n\.\s?d\.|in press)(?:,[^()]*)?\)\.?\s*(.+?)(?:\.(?:\s|$)|$)", ref)
+    if m and m.group(1).strip():
+        t = m.group(1)
+        had = bool(_DOI_RE.search(t) or _REPORTISH.search(t))
+        return _REPORTISH.sub(" ", _DOI_RE.sub(" ", t)), had
+    return None, False
 
 
 def _title_ratio(e, ref_text):
     w = _sig_words(e["meta"].get("title", ""))
     return len(w & _sig_words(ref_text)) / len(w) if w else 0.0
+
+
+def _title_agrees(e, ref_text):
+    """None if there is nothing to compare; else True/False.
+    Where the reference's title can be found (quoted, or after '(year).'), it is compared word for word
+    with the recorded title, whatever its length. A place that holds only a report description
+    ('Euratom report EUR 3113') is not a title. Where no title can be found, the recorded title (three or
+    more significant words) must appear for at least half its words in the reference, if the reference
+    has six or more significant words; otherwise there is no verdict on the title."""
+    titles = [e["meta"]["title"]] if e["meta"].get("title") else []
+    titles += list(e["meta"].get("alt_titles") or [])
+    recorded = [w for w in (_sig_words(t) for t in titles) if w]
+    if not recorded:
+        return None
+    t, had_id = _ref_title(ref_text)
+    if t is not None:
+        tw = _sig_words(t) - _GENERIC
+        if had_id and 0 < len(tw) < 3:
+            return None                                    # a report description, not a title
+        if tw:
+            return any(len(w & tw) >= max(1, 0.5 * min(len(w), len(tw))) for w in recorded)
+    # No title place found: compare the words left once the recorded authors, journal, publisher,
+    # identifiers and generic words are taken out. Three or more such words are taken to include a title.
+    m = e["meta"]
+    known = set()
+    for a in m.get("authors") or []:
+        known |= set(fold(a.get("family", "")).split()) | set(fold(a.get("given", "")).split())
+    for f in ("container", "publisher"):
+        known |= _sig_words(m.get(f, ""))
+    rest = _REPORTISH.sub(" ", _URL_RE.sub(" ", _DOI_RE.sub(" ", ref_text)))
+    have = _sig_words(rest) - known - _GENERIC - {"https", "http", "available", "online", "accessed", "retrieved"}
+    if len(have) < 3:
+        return None
+    return any(len(w & have) / len(w) >= 0.5 for w in recorded)
 
 
 def _title_strong(e, ref_text):
@@ -666,33 +828,99 @@ def _title_strong(e, ref_text):
     return len(w) >= 4 and len(w & _sig_words(ref_text)) / len(w) >= 0.8
 
 
+def _is_initials(tok):
+    return bool(re.fullmatch(r"(?:[^\W\d_]\.-?)+", tok)) and all(c.isupper() for c in tok if c.isalpha())
+
+
 def _first_author(ref):
     """The first author's family name, or '' when the code cannot tell (then it is not compared).
     'Hartwell, B., and Novak, D.R. (2016)' -> 'Hartwell'; 'U.S. Nuclear Regulatory Commission (2007)' -> the
-    whole name; 'B. Hartwell, D. Novak, ...' -> 'Hartwell'; 'ISO 5725-2:2025. ...' -> ''."""
+    whole name; 'B. Hartwell, D. Novak, ...' -> 'Hartwell'; 'van der Berg A, ...' -> 'van der Berg';
+    'ISO 5725-2:2025. ...' -> ''."""
     s = re.sub(r"^\W+", "", ref)
-    m = re.match(rf"(.+?)\s*\((?:{_YEAR}[a-z]?|n\.\s?d\.)(?:,[^()]*)?\)", s)
+    m = re.match(rf"(.+?)\s*\((?:{_YEAR}[a-z]?|n\.\s?d\.|in press)(?:,[^()]*)?\)", s)
     cut = m.group(1) if m else s
+    v = re.match(r"([^\W\d_][^.,;:()\"\u201c]{0,80}?)\.\s+(?:[^\W\d_a-z\"\u201c]|\d)", s)
+    if v and not m and (len(v.group(1)) > 3 or " " in v.group(1)):
+        cut = v.group(1)                                    # 'Hartwell BR. Title.' or 'Organisation. Title.'
+        return _clean_family(cut)
     fam = cut.split(",")[0].strip().rstrip(".").strip() if "," in cut else (cut.strip().rstrip(".") if m else "")
-    fam = re.sub(r"\s+(?:et\s+al\.?|and|&)$", "", fam).strip()
-    ini = r"[A-Z]\.(?:-?[A-Z]\.)*"
+    return _clean_family(fam)
+
+
+def _clean_family(fam):
+    fam = re.sub(r"\s+(?:et\s+al\.?|and|&)$", "", fam.strip()).strip()
     first = re.split(r"\s+(?:and|&)\s+", fam)[0]
-    if re.fullmatch(rf"(?:{ini}\s+)+[^\W\d_][\w'\u2019\-]*", first):    # IEEE: 'B. Hartwell and D. Novak'
-        fam = first.split()[-1]
+    ft = first.split()
+    if len(ft) > 1 and all(_is_initials(t) for t in ft[:-1]):           # IEEE: 'B. Hartwell and D. Novak'
+        fam = ft[-1]
     toks = fam.split()
-    if len(toks) > 1 and all(re.fullmatch(r"[A-Z]{1,3}", t) for t in toks[1:]):   # Vancouver: 'Hartwell B'
-        fam = toks[0]
+    while len(toks) > 1 and re.fullmatch(r"[^\W\d_a-z]{1,3}", toks[-1]) and not toks[0].isupper():
+        toks = toks[:-1]                                                  # Vancouver: 'Hartwell BR', 'van der Berg A'
+    fam = " ".join(toks)
     if not fam or re.search(r"\d", fam) or len(fam.split()) > 6 or not fam[0].isalpha():
         return ""
     return fam
 
 
 def _ref_year(ref, ids):
+    """(year, suffix) of a reference: a year in brackets if there is one, else the last year outside
+    quotes and identifiers (so a year inside a title or a page range is not taken)."""
     s = ref
     for _, _, raw in ids:
         s = s.replace(raw, " ")
-    m = re.search(rf"\(({_YEAR})[a-z]?\)", s) or re.search(rf"(?<![\d.\-/]){_YEAR}(?=[a-z]?(?![\d\-/]))", s)
-    return (m.group(1) if m.lastindex else m.group(0)) if m else ""
+    s = re.sub(r"[\"\u201c\u2018][^\"\u201d\u2019]*[\"\u201d\u2019]", " ", s)
+    m = re.search(rf"\(({_YEAR})([a-z]?)\b", s)
+    if m:
+        return m.group(1), m.group(2)
+    yrs = list(re.finditer(rf"(?<![\d.\-/\u2013]){_YEAR}([a-z]?)(?![\d\-/\u2013])", s))
+    return (yrs[-1].group(0)[:4], yrs[-1].group(1)) if yrs else ("", "")
+
+
+_W = r"[^\W\d_][\w'\u2019\-]*"
+_INI = r"(?:[^\W\d_]\.\s?(?:-\s?[^\W\d_]\.\s?)*)+"
+_FAMP = rf"(?:(?:{_PARTICLES})\s+)*{_CAPW}(?:[\s\-]+(?:(?:{_PARTICLES})\s+)*{_CAPW}){{0,2}}"   # 'and' never part of a name
+_FI = rf"(?P<f>{_FAMP}),\s+{_INI}"                                     # Hartwell, B. R.   (APA, ACS, Nature, Harvard)
+_IF = rf"{_INI}\s*(?P<f>{_FAMP})"                                      # B. R. Hartwell     (IEEE)
+_VF = rf"(?P<f>{_FAMP})\s+[^\W\d_a-z]{{1,3}}(?![\w'\u2019\-])"           # Hartwell BR        (Vancouver, AMA)
+_SEP = r"\s*(?:[,;]\s*(?:&\s*|and\s+)?|,?\s*&\s*|,?\s*and\s+)"
+
+
+def _listed_families(ref):
+    """Family names the reference lists as authors, read only where the whole author list at its start
+    has one of the forms 'Family, I.', 'I. Family' or 'Family IN'. Lists cut with 'et al.' or '...'
+    give the names shown."""
+    s = re.sub(r"^\W+", "", ref)
+    for one, end in ((_FI, r"(?=\s*(?:\(|[^\W\d_]|$))"), (_IF, r"\s*,"), (_VF, r"\s*[.,]")):
+        unit = one.replace("(?P<f>", "(?:")
+        m = re.match(rf"{unit}(?:{_SEP}(?:\.\s\.\s\.\s)?{unit})*", s)
+        if not m or m.end() < 4:
+            continue
+        fams = [x.group("f") for x in re.finditer(one, m.group(0))]
+        fams = [f for f in fams if _is_name(f.split()[-1]) and fold(f) not in ("et al",)]
+        if fams:
+            return fams
+    return []
+
+
+def _suffix_pick(led, cands, suffix):
+    """With a year suffix ('2005b') pick among works of one author and year by APA's order (title)."""
+    if not suffix:
+        return cands, ""
+    if len(cands) < 2:
+        return [], (f"the citation's year has the suffix '{suffix}', but the ledger holds "
+                    f"{'one work' if cands else 'no work'} by this author in that year, so it cannot tell which is meant")
+    order = sorted(cands, key=lambda k: fold(led.entries[k]["meta"].get("title", "")))
+    i = ord(suffix) - ord("a")
+    return ([order[i]], "") if 0 <= i < len(order) else ([], f"suffix '{suffix}' but only {len(order)} works recorded")
+
+
+def _org_candidates(led, ref, year):
+    """Organisation authors whose full recorded name opens the reference (names with commas included)."""
+    f = fold(ref)
+    return [k for k, e in led.entries.items()
+            if e.get("meta", {}).get("authors") and not e["meta"]["authors"][0].get("given")
+            and f.startswith(fold(e["meta"]["authors"][0]["family"])) and (not year or e["meta"].get("year") == year)]
 
 
 def check_reference(led, ref, line, require_read=False):
@@ -708,7 +936,11 @@ def check_reference(led, ref, line, require_read=False):
         if ks:
             matched.append((f"{kind} {val}", set(ks)))
     unknown = [(kind, val) for kind, val, _ in ids if not led.find_ids(kind, val) and kind != "url"]
-    fam, year = _first_author(ref), _ref_year(ref, ids)
+    fam = _first_author(ref)
+    year, suffix = _ref_year(ref, ids)
+    orgs = _org_candidates(led, ref, "")
+    if orgs and fam and not any(Ledger._same_author(led.entries[k]["meta"]["authors"][0]["family"], fam) for k in orgs):
+        fam = led.entries[orgs[0]]["meta"]["authors"][0]["family"]       # an organisation name with commas
     keys = {}
     if matched:
         common = set.intersection(*(ks for _, ks in matched))
@@ -728,7 +960,7 @@ def check_reference(led, ref, line, require_read=False):
     if keys:
         key = next(iter(keys))
     else:
-        cands = led.by_author_year(fam, year) if fam and year else []
+        cands = (led.by_author_year(fam, year) if fam and year else []) or _org_candidates(led, ref, year)
         if unknown:
             # One recorded work with this first author, year and title, but another identifier of a kind it
             # has: the reference names a known work with a wrong identifier, which is a contradiction. Anything
@@ -756,6 +988,11 @@ def check_reference(led, ref, line, require_read=False):
                 (f" (recorded by {fam}: " + ", ".join(f"{k} {led.entries[k]['meta'].get('year', '?')}" for k in others) + ")"
                  if others else "")
             return c
+        if suffix:
+            cands, why = _suffix_pick(led, cands, suffix)
+            if not cands:
+                c.label, c.reason = NOT_CHECKED, why
+                return c
         if len(cands) > 1:
             fits = [k for k in cands if _title_agrees(led.entries[k], ref)]
             if len(fits) != 1:
@@ -765,14 +1002,23 @@ def check_reference(led, ref, line, require_read=False):
         key = cands[0]
     e = led.entries[key]
     c.key = key
-    problems = []
+    problems, unrecorded = [], []
     for kind, val in unknown:
         if kind in e["ids"]:
             problems.append(f"{kind} {val} is not the recorded {kind} ({', '.join(e['ids'][kind])})")
+        else:
+            unrecorded.append(f"{kind} {val}")
     if e["meta"].get("year") and year and year != e["meta"]["year"]:
         problems.append(f"year {year}, ledger has {e['meta']['year']}")
-    if e["meta"].get("authors") and fam and not Ledger._same_author(e["meta"]["authors"][0]["family"], fam):
-        problems.append(f"first author {fam}, ledger has {e['meta']['authors'][0]['family']}")
+    au = e["meta"].get("authors") or []
+    if au and fam and not Ledger._same_author(au[0]["family"], fam) and not _org_candidates(led, ref, "") == [key]:
+        problems.append(f"first author {fam}, ledger has {au[0]['family']}")
+    if au and not e["meta"].get("authors_partial"):
+        rec = [fold(a["family"]) for a in au]
+        extra = [f for f in _listed_families(ref)
+                 if not any(r == fold(f) or r.split()[-1:] == fold(f).split()[-1:] for r in rec)]
+        if extra and not _org_candidates(led, ref, ""):
+            problems.append(f"lists {', '.join(dict.fromkeys(extra))}, not a recorded author")
     t = _title_agrees(e, ref)
     if t is False:
         problems.append(f"title words do not match the recorded title {e['meta']['title']!r}")
@@ -785,23 +1031,79 @@ def check_reference(led, ref, line, require_read=False):
             problems.append(f"the title is that of {better[0]} ({led.entries[better[0]]['meta'].get('title', '')!r})")
     if problems:
         c.label, c.reason = CONTRADICTED, f"{key}: " + "; ".join(problems)
+    elif unrecorded:
+        c.label, c.reason = UNSUPPORTED, (f"{key} matches, but {', '.join(unrecorded)} is not recorded for it; "
+                                          "record it with 'sources amend' if it is right")
     elif not is_read(e):
         c.label, c.reason = NOT_READ, f"{key} is recorded with metadata only (no file hash): not recorded as read"
     else:
         checked = [x for x, ok in (("identifier", bool(keys)), ("year", bool(year and e['meta'].get('year'))),
-                                   ("first author", bool(fam and e['meta'].get('authors'))), ("title", t is True)) if ok]
+                                   ("first author", bool(fam and au)), ("title", t is True)) if ok]
         c.label, c.reason = VERIFIED, f"{key}: agrees on " + (", ".join(checked) or "nothing it could compare")
         if not checked or checked == ["identifier"] and not year and not fam:
             c.label, c.reason = VERIFIED, f"{key}: identifier recorded and read (no other detail to compare)"
     return c
 
 
+def _read_label(led, k):
+    return (VERIFIED, f"{k}: recorded and read") if is_read(led.entries[k]) else \
+        (NOT_READ, f"{k} is recorded with metadata only")
+
+
+def _check_author_year(led, raw, f, n):
+    c = Citation(raw.strip(), "author-year", n)
+    a1 = f["a1"].strip()
+    fam = a1 if re.search(rf"\b(?:{_PARTICLES})\s", a1) or " " in a1 else a1
+    if f["form"] in ("range", "press"):
+        c.reason = "a year range or 'in press' is not matched by the code"
+        return c
+    year = "" if f["form"] == "nd" else f["y"]
+    if f["form"] == "nd":
+        cands = [k for k in led.by_author(fam) if not led.entries[k]["meta"].get("year")]
+    else:
+        cands = led.by_author_year(fam, year)
+        if not cands and " " in fam:
+            cands = led.by_author_year(fam.split()[-1], year)
+    if f["s"] and cands:
+        cands, why = _suffix_pick(led, cands, f["s"])
+        if not cands:
+            c.reason = why
+            return c
+    if f["a2"] and cands:
+        a2 = fold(f["a2"].split()[-1])
+        keep = []
+        for k in cands:
+            au = led.entries[k]["meta"].get("authors") or []
+            if any(fold(a["family"]).split()[-1:] == [a2] for a in au[1:]):
+                keep.append(k)
+            elif led.entries[k]["meta"].get("authors_partial"):
+                keep.append(k)
+        if not keep:
+            c.label, c.reason = CONTRADICTED, f"the recorded {fam} {year or 'n.d.'} does not list {f['a2']} as an author"
+            return c
+        cands = keep
+    if not cands:
+        others = led.by_author(fam)
+        c.label = UNSUPPORTED
+        c.reason = f"no recorded source by {fam} in {year or 'n.d.'}" + \
+            (" (recorded by this author: " + ", ".join(f"{k} {led.entries[k]['meta'].get('year', '?')}"
+                                                      for k in others) + ")" if others else "")
+    elif len(cands) > 1:
+        c.reason = f"several recorded sources by {fam} {year}: {', '.join(cands)}"
+    else:
+        c.key = cands[0]
+        c.label, c.reason = _read_label(led, c.key)
+    return c
+
+
 def check_text(led, text, latex=None, require_read=False):
     """Every citation in the text, each with a label. A reference list, when the text has one, is
-    checked entry by entry; citations in the body are matched by identifier, citation key or
-    author and year; quotes in a sentence that cites one recorded source are looked for in it."""
+    checked entry by entry; a line of the body that is itself a full reference is checked as one;
+    citations in the body are matched by identifier, citation key or author and year; quotes in a
+    sentence that cites one recorded source are looked for in it; a bracket that looks like a citation
+    but cannot be read is listed as 'not checked' rather than dropped."""
     if latex is None:
-        latex = "\\begin{document}" in text or "\\section" in text or "\\cite{" in text
+        latex = bool(_LATEX_HINT.search(text))
     if latex:
         if "\\begin{document}" in text:          # the preamble (running heads, PDF metadata) is not the work's text
             pre, _, rest = text.partition("\\begin{document}")
@@ -810,6 +1112,15 @@ def check_text(led, text, latex=None, require_read=False):
     body, refs = split_references(text)
     out = [check_reference(led, r, n, require_read) for n, r in refs]
     prefixes = set(report_series()) | led.report_prefixes()
+    blines = body.split("\n")
+    for i, l in enumerate(blines):           # a reference written in the body, with no heading over it
+        st = re.sub(r"^\s*(?:[-*\u2022]\s+|\[\d+\]\s*|\d+[.)]\s+)", "", l)
+        if re.match(rf"\s*{_FI}", st) and re.search(rf"\((?:{_YEAR}[a-z]?|n\.\s?d\.)\)\.", st) and len(st.split()) >= 6:
+            c = check_reference(led, st.strip(), i + 1, require_read)
+            c.in_references = False
+            out.append(c)
+            blines[i] = ""
+    body = "\n".join(blines)
     for n, s in _sentences(body):
         first = len(out)
         cites_here = []
@@ -821,56 +1132,37 @@ def check_text(led, text, latex=None, require_read=False):
                 c.label, c.reason = CONTRADICTED, "fails the ISBN checksum"
             else:
                 ks = led.find_ids(kind, val)
-                k = ks[0] if len(ks) == 1 else None
                 if not ks:
                     c.label, c.reason = UNSUPPORTED, f"{kind} {val} is not in the ledger"
                 elif len(ks) > 1:
                     c.reason = f"several recorded sources share {kind} {val}: {', '.join(ks)}"
                 else:
-                    c.key = k
-                    c.label, c.reason = (VERIFIED, f"{k}: recorded and read") if is_read(led.entries[k]) else \
-                        (NOT_READ, f"{k} is recorded with metadata only")
+                    c.key = ks[0]
+                    c.label, c.reason = _read_label(led, ks[0])
             out.append(c)
             cites_here.append(c)
         if latex:
-            for m in _CITEKEY.finditer(s):
-                for key in (x.strip() for x in m.group(1).split(",") if x.strip()):
+            for m in _CITECMD.finditer(s):
+                groups = re.findall(r"\{([^{}]*)\}", m.group(1))
+                for key in (x.strip() for g in groups for x in g.split(",") if x.strip()):
+                    if key == "*":
+                        continue
                     c = Citation(key, "cite-key", n)
                     if key not in led.entries:
                         c.label, c.reason = UNSUPPORTED, f"citation key {key} is not in the ledger"
                     else:
                         c.key = key
-                        c.label, c.reason = (VERIFIED, f"{key}: recorded and read") if is_read(led.entries[key]) \
-                            else (NOT_READ, f"{key} is recorded with metadata only")
+                        c.label, c.reason = _read_label(led, key)
                     out.append(c)
                     cites_here.append(c)
-        for raw, a1, a2, y, suf in _author_years(s):
-            fam = a1.split()[-1] if not re.search(r"\b(?:van|von|de|der|den|du|da|di|del|le|la|al|el|ten|ter)\s", a1) else a1
-            c = Citation(raw.strip(), "author-year", n)
-            cands = led.by_author_year(fam, y) or (led.by_author_year(a1, y) if a1 != fam else [])
-            if a2 and cands and all(len(led.entries[k]["meta"]["authors"]) > 1 for k in cands):
-                cands = [k for k in cands if len(led.entries[k]["meta"]["authors"]) > 1
-                         and fold(led.entries[k]["meta"]["authors"][1]["family"]) == fold(a2.split()[-1])] or \
-                        [k for k in cands if any(fold(a["family"]) == fold(a2.split()[-1])
-                                                 for a in led.entries[k]["meta"]["authors"])]
-                if not cands:
-                    c.label, c.reason = CONTRADICTED, f"the recorded {fam} {y} does not list {a2} as an author"
-                    out.append(c)
-                    continue
-            if not cands:
-                others = led.by_author(fam)
-                c.label = UNSUPPORTED
-                c.reason = f"no recorded source by {fam} in {y}" + \
-                    (" (recorded by this author: " + ", ".join(f"{k} {led.entries[k]['meta'].get('year', '?')}"
-                                                              for k in others) + ")" if others else "")
-            elif len(cands) > 1:
-                c.label, c.reason = NOT_CHECKED, f"several recorded sources by {fam} {y}: {', '.join(cands)}"
-            else:
-                c.key = cands[0]
-                c.label, c.reason = (VERIFIED, f"{c.key}: recorded and read") if is_read(led.entries[c.key]) else \
-                    (NOT_READ, f"{c.key} is recorded with metadata only")
+        cites, unread = _author_years(s, prefixes)
+        for raw, f in cites:
+            c = _check_author_year(led, raw, f, n)
             out.append(c)
             cites_here.append(c)
+        for raw in unread:
+            out.append(Citation(raw, "possible", n, NOT_CHECKED,
+                                "looks like a citation (a name and a year in brackets), but the code could not read it"))
         quotes = [q for q in _QUOTE.findall(s)]
         if quotes:
             keys = {c.key for c in cites_here if c.key}
@@ -898,9 +1190,9 @@ def check_text(led, text, latex=None, require_read=False):
     return out
 
 
-def blocking(cites, require_read=False):
-    bad = {CONTRADICTED, UNSUPPORTED} | ({NOT_READ} if require_read else set())
-    return [c for c in cites if c.label in bad]
+def blocking(cites, require_read=False, strict=False):
+    bad = {CONTRADICTED, UNSUPPORTED} | ({NOT_READ} if require_read else set()) | ({NOT_CHECKED} if strict else set())
+    return [c for c in cites if c.label in bad and not (c.kind == "quote" and c.label == NOT_CHECKED)]
 
 
 def summary(cites):
@@ -932,50 +1224,67 @@ _FAKE_SURNAMES = ["Hartley", "Okafor", "Lindqvist", "Moreau", "Tanaka", "Ivanova
                   "Nakamura", "Feldman", "Osei", "Kowalczyk", "Haddad", "Sorensen", "Delgado", "Whitcombe"]
 
 
-def plant(led, seed=0, per_entry=1):
-    """Faithful references from the ledger, plus fakes made by changing one detail of a faithful one
-    (an invented DOI, a year moved, another first author, a report number off by one, an invented
-    author-year). Returns [(reference_text, is_fake, how)]."""
+_TITLE_WORDS = ["Neural", "networks", "predict", "protein", "folding", "quantum", "gravity", "market", "volatility",
+                "coral", "reef", "migration", "patterns", "urban", "traffic", "glacier", "retreat", "language", "learning"]
+_LISTS_COAUTHORS = {"apa", "harvard", "acs", "nature", "ieee", "vancouver", "ama"}     # styles whose author lists the check reads in full
+
+
+def plant(led, seed=0, per_entry=1, styles=None):
+    """Faithful references from the ledger and fakes made by changing one detail of one, each written in
+    a built-in style picked at random, so the check is tested on every format it claims to read.
+    Fakes: an invented DOI, a year moved, another first author, an added co-author, an invented title,
+    a report number off by one, an unrecorded DOI added, and an invented work.
+    Returns [(reference_text, is_fake, how)] where how names the change and the style."""
+    from . import citestyles as C
     rng = random.Random(seed)
+    styles = list(styles or sorted(C.AUTHOR_DATE | C.NUMERIC))
     out = []
-    keys = sorted(led.entries)
-    for k in keys:
+    for k in sorted(led.entries):
         e = led.entries[k]
-        good = format_reference(e)
-        out.append((good, False, "faithful"))
         for _ in range(per_entry):
-            m = e["meta"]
+            st = rng.choice(styles)
+            good_it = C._item(k, e)
+            good = C.render(C._RENDER[st](good_it))
+            out.append((good, False, f"faithful ({st})"))
             ways = []
-            if e["ids"].get("doi"):
-                d = e["ids"]["doi"][0]
-                pre, suf = d.split("/", 1)
-                ways.append(("invented DOI", good.replace(f"doi:{d}", f"doi:{pre}/{suf[:-1]}{rng.choice('0123456789xq')}x")))
+            m = e["meta"]
+            if good_it["doi"]:
+                pre, suf = good_it["doi"].split("/", 1)
+                ways.append(("invented DOI", {"doi": f"{pre}/{suf[:-1]}{rng.choice('0123456789q')}x"}))
+            else:
+                ways.append(("unrecorded DOI added", {"doi": f"10.5555/invented.{rng.randint(100, 999)}"}))
             if m.get("year"):
-                y = int(m["year"]) + rng.choice([-3, -2, -1, 1, 2, 3])
-                ways.append(("year moved", good.replace(f"({m['year']})", f"({y})", 1)))
+                ways.append(("year moved", {"year": str(int(m["year"]) + rng.choice([-3, -2, -1, 1, 2, 3]))}))
             if m.get("authors"):
                 fam = m["authors"][0]["family"]
-                fake = rng.choice([s for s in _FAKE_SURNAMES if fold(s) != fold(fam)])
-                ways.append(("first author swapped", good.replace(fam, fake, 1)))
-            if e["ids"].get("report"):
-                r = e["ids"]["report"][0]
+                fake = rng.choice([x for x in _FAKE_SURNAMES if fold(x) != fold(fam)])
+                ways.append(("first author swapped", {"authors": [{**m["authors"][0], "family": fake}] + m["authors"][1:]}))
+                if st in _LISTS_COAUTHORS and not m.get("authors_partial") and m["authors"][0].get("given"):
+                    co = rng.choice([x for x in _FAKE_SURNAMES if fold(x) not in {fold(a["family"]) for a in m["authors"]}])
+                    added = {"authors": m["authors"] + [{"family": co, "given": "Q."}]}
+                    if co in C.render(C._RENDER[st]({**good_it, **added})):     # only if the style shows the name
+                        ways.append(("co-author added", added))
+            if m.get("title"):
+                ways.append(("invented title", {"title": " ".join(rng.sample(_TITLE_WORDS, 4)).capitalize()}))
+            if good_it["report"]:
+                r = good_it["report"]
                 dm = list(re.finditer(r"\d", r))[-1]
-                nd = str((int(dm.group(0)) + 1) % 10)
-                ways.append(("report number off by one", good.replace(r, r[:dm.start()] + nd + r[dm.end():])))
-            fam = rng.choice(_FAKE_SURNAMES)
-            ways.append(("invented work", f"{fam}, A. ({rng.randint(1960, 2025)}). "
-                                          f"{' '.join(rng.sample(['Flow', 'boiling', 'limits', 'heat', 'transfer', 'regimes', 'tubes', 'pressure', 'critical', 'study'], 5))}."))
-            how, text = rng.choice(ways)
-            if text != good:
-                out.append((text, True, how))
+                ways.append(("report number off by one", {"report": r[:dm.start()] + str((int(dm.group(0)) + 1) % 10) + r[dm.end():]}))
+            ways.append(("invented work", {"authors": [{"family": rng.choice(_FAKE_SURNAMES), "given": "A."}],
+                                           "year": str(rng.randint(1960, 2025)), "doi": "", "report": "", "isbn": "",
+                                           "url": "", "title": " ".join(rng.sample(_TITLE_WORDS, 5)).capitalize()}))
+            how, change = rng.choice(ways)
+            bad = C.render(C._RENDER[st]({**good_it, **change}))
+            if bad != good:
+                out.append((bad, True, f"{how} ({st})"))
     rng.shuffle(out)
     return out
 
 
-def calibrate(led, seed=0, per_entry=1):
+def calibrate(led, seed=0, per_entry=1, styles=None):
     """Catch rate on planted fakes and false-alarm rate on faithful references, with Wilson intervals."""
     from .harness import wilson
-    rows = plant(led, seed, per_entry)
+    rows = plant(led, seed, per_entry, styles)
     caught = missed = alarms = clean = 0
     miss_list, alarm_list = [], []
     for text, fake, how in rows:

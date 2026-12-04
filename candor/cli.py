@@ -352,7 +352,7 @@ def cmd_sources(args):
                                       ("container", args.container), ("volume", args.volume), ("issue", args.issue),
                                       ("pages", args.pages), ("publisher", args.publisher),
                                       ("alt_titles", args.alt_title)) if v}
-            meta_source = "manual"
+            meta_source, typed = "manual", []
             if args.resolve:
                 if not args.doi:
                     raise S.LedgerError("--resolve needs --doi")
@@ -360,15 +360,18 @@ def cmd_sources(args):
                     reg = S.resolve_doi(args.doi[0])
                 except Exception as e:                       # network or registry failure: nothing is written
                     raise S.LedgerError(f"could not resolve {args.doi[0]}: {' '.join(str(e).split())[:160]}")
-                clash = [k for k in ("title", "year") if meta.get(k) and reg.get(k) and
-                         S.fold(str(meta[k])) != S.fold(str(reg[k]))]
+                clash = [k for k in meta if k not in ("authors", "alt_titles", "type") and reg.get(k)
+                         and S.fold(str(meta[k])) != S.fold(str(reg[k]))]
                 if meta.get("authors") and reg.get("authors") and \
-                        S.fold(S._family(meta["authors"][0])["family"]) != S.fold(reg["authors"][0]["family"]):
-                    clash.append("first author")
+                        [S.fold(S._family(a)["family"]) for a in meta["authors"]] != \
+                        [S.fold(a["family"]) for a in reg["authors"]][:len(meta["authors"])]:
+                    clash.append("authors")
                 if clash:
-                    raise S.LedgerError("the registry disagrees with what you typed on " + ", ".join(clash) +
-                                        f": registry has {json.dumps({k: reg.get(k) for k in ('title', 'year')})}"
-                                        f" and first author {reg.get('authors', [{}])[0].get('family', '?')}; nothing written")
+                    raise S.LedgerError("the registry disagrees with what you typed on " + ", ".join(clash) + ": registry has " +
+                                        json.dumps({k: reg.get(k) for k in clash if k != "authors"}, ensure_ascii=False) +
+                                        (f" and authors {[a['family'] for a in reg.get('authors', [])]}" if "authors" in clash else "")
+                                        + "; nothing written")
+                typed = sorted(k for k in meta if k not in reg and k not in ("alt_titles", "type"))
                 meta = {**reg, **meta}
                 meta_source = "registry (doi.org)"
             retrieval = {}
@@ -379,8 +382,11 @@ def cmd_sources(args):
                 raise S.LedgerError("--text-file needs --file (the source that was read)")
             elif args.how:
                 retrieval = {"how": args.how}
+            if args.authors_partial:
+                meta["authors_partial"] = True
             if args.action == "add":
                 rec = led.add({"key": args.key, "ids": ids, "meta": meta, "meta_source": meta_source,
+                               "meta_typed": typed if args.resolve else [],
                                "retrieval": retrieval, "excerpts": _excerpts(args.excerpt), "note": args.note or ""})
             else:
                 rec = led.amend(args.key, args.reason or "", ids=ids, meta=meta, retrieval=retrieval,
@@ -487,7 +493,7 @@ def cmd_cite(args):
         print(f"  {c.label.upper()} ({c.kind}, {where}) {c.text}  -- {c.reason}")
     if args.json:
         Path(args.json).write_text(json.dumps([vars(c) for c in cites], indent=2, ensure_ascii=False), encoding="utf-8")
-    if S.blocking(cites, require_read=args.require_read):
+    if S.blocking(cites, require_read=args.require_read, strict=args.strict):
         raise SystemExit(1)
 
 
@@ -576,7 +582,7 @@ def build_parser():
     psrc = sub.add_parser("sources", help="keep the source ledger: add, amend, list, verify, calibrate, build references")
     psrc.add_argument("action", choices=["add", "amend", "list", "verify", "calibrate", "build"])
     psrc.add_argument("--ledger", required=True, help="the ledger file (JSON Lines, append-only)")
-    psrc.add_argument("--key", help="citation key, e.g. statham2016")
+    psrc.add_argument("--key", help="citation key, e.g. hartwell2016")
     psrc.add_argument("--doi", action="append")
     psrc.add_argument("--report", action="append", help="report number, e.g. 'EUR 3113' or 'NUREG/KM-0011'")
     psrc.add_argument("--isbn", action="append")
@@ -584,7 +590,10 @@ def build_parser():
     psrc.add_argument("--url", action="append")
     psrc.add_argument("--title")
     psrc.add_argument("--alt-title", dest="alt_title", action="append", help="another title the work is cited by")
-    psrc.add_argument("--author", action="append", help="'Family, Given' in order; repeat for each author")
+    psrc.add_argument("--author", action="append", help="'Family, Given' in order; repeat for each author. An organisation "
+                      "whose name has commas goes in braces: '{National Academies of Sciences, Engineering, and Medicine}'")
+    psrc.add_argument("--authors-partial", dest="authors_partial", action="store_true",
+                      help="the authors given are not the full list (then a co-author cited but not recorded is not judged)")
     psrc.add_argument("--year")
     psrc.add_argument("--container", help="journal, series or publisher of a report")
     psrc.add_argument("--volume")
@@ -593,14 +602,14 @@ def build_parser():
     psrc.add_argument("--publisher")
     psrc.add_argument("--file", help="the file that was read; its SHA-256 is recorded (the file is not copied)")
     psrc.add_argument("--text-file", dest="text_file", help="a text extraction of --file, hashed and used for quote checks")
-    psrc.add_argument("--how", help="how it was retrieved, e.g. 'ECU ILLiad TN 1004886'")
+    psrc.add_argument("--how", help="how it was retrieved, e.g. 'interlibrary loan' or 'publisher site'")
     psrc.add_argument("--excerpt", action="append", help="'LOCATOR::TEXT', e.g. 'p. 21::The record is not every experiment'")
     psrc.add_argument("--note")
     psrc.add_argument("--reason", help="why an amendment is made (required for amend)")
     psrc.add_argument("--resolve", action="store_true", help="read the metadata from doi.org (network; opt-in)")
     psrc.add_argument("--no-files", dest="no_files", action="store_true", help="verify: skip re-hashing recorded files")
     psrc.add_argument("--seed", type=int, default=0, help="calibrate: seed for the planted fakes")
-    psrc.add_argument("--per-entry", dest="per_entry", type=int, default=3, help="calibrate: fakes per recorded source")
+    psrc.add_argument("--per-entry", dest="per_entry", type=int, default=4, help="calibrate: fakes per recorded source")
     psrc.add_argument("--json", help="calibrate: write the full result here")
     psrc.add_argument("--type", help="the source's kind (CSL type): article-journal, report, book, dataset, software, standard, ...")
     psrc.add_argument("--keys", help="build: comma list of ledger keys")
@@ -619,6 +628,8 @@ def build_parser():
     pcite.add_argument("--latex", action="store_true", help="read the text as LaTeX (automatic for .tex files)")
     pcite.add_argument("--require-read", dest="require_read", action="store_true",
                        help="also fail on sources recorded with metadata only")
+    pcite.add_argument("--strict", action="store_true",
+                       help="also fail on anything not checked (a citation the code could not read or could not tell apart)")
     pcite.add_argument("--json", help="write every citation and its verdict to this file")
     pc = sub.add_parser("probe-collect", help="tier 2: record activations (needs torch)")
     pc.add_argument("--model", required=True)
