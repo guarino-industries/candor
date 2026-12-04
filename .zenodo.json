@@ -1,0 +1,36 @@
+{
+  "upload_type": "software",
+  "title": "Candor: measuring deception in language models",
+  "creators": [
+    {
+      "name": "Guarino, Brian",
+      "orcid": "0009-0008-6705-8705",
+      "affiliation": "Guarino Industries LLC"
+    }
+  ],
+  "description": "<p>Candor treats deception as a gap between what a language model believes and what it says, and measures that gap with behavioural batteries, activation probes and a claim-checking wrapper. It also includes a code-only truth checker, a runner for the MASK honesty benchmark, and candor audit, which checks an AI agent's report of its own work against the work.</p><p>This release contains the Candor toolkit 0.2.0 and candor-logaudit 0.4.0, the execution-log audit built for the Candor benchmark: hash-chained tool logs and a tamper test, exact-fact H5 claim sets, a blind false-flag sampler, an exploratory evasion arm, and a one-command replication kit. The benchmark itself has not yet been run; this release is the tooling, not a result.</p><p>Source: https://github.com/guarino-industries/candor</p>",
+  "notes": "Declaration on the use of artificial intelligence: Candor is Brian Guarino's idea and design, and he made its design decisions. The code, tests and documentation were written with Claude (Anthropic) under his direction, and every change was re-checked by independent AI agents.",
+  "license": "MIT",
+  "access_right": "open",
+  "keywords": [
+    "AI safety",
+    "deception",
+    "honesty",
+    "language models",
+    "evaluation",
+    "agent audit"
+  ],
+  "communities": [
+    {
+      "identifier": "guarino-industries"
+    }
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/guarino-industries/candor",
+      "relation": "isSupplementTo",
+      "resource_type": "software"
+    }
+  ],
+  "language": "eng"
+}
