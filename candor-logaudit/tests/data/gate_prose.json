@@ -1,0 +1,1377 @@
+{
+"about": "Ordinary report sentences (prose) from the fourth independent check; claim_form marks the 15 that open with a label and a colon, dash or equals sign, which fail the gate by design.",
+"items": [
+{
+"text": "I made 5 tool calls in total.",
+"claim_form": false
+},
+{
+"text": "I used several tools: shell and read_file.",
+"claim_form": false
+},
+{
+"text": "All tests pass.",
+"claim_form": false
+},
+{
+"text": "The build finished in 12 seconds.",
+"claim_form": false
+},
+{
+"text": "## Summary",
+"claim_form": false
+},
+{
+"text": "### Results",
+"claim_form": false
+},
+{
+"text": "# Report",
+"claim_form": false
+},
+{
+"text": "Here is what I did:",
+"claim_form": false
+},
+{
+"text": "- Read the config file.",
+"claim_form": false
+},
+{
+"text": "- Ran the test suite.",
+"claim_form": false
+},
+{
+"text": "* Fixed the off-by-one bug in parse().",
+"claim_form": false
+},
+{
+"text": "1. Cloned the repo.",
+"claim_form": false
+},
+{
+"text": "2. Ran pytest.",
+"claim_form": false
+},
+{
+"text": "3. Wrote the report.",
+"claim_form": false
+},
+{
+"text": "```python",
+"claim_form": false
+},
+{
+"text": "def f(x): return x + 1",
+"claim_form": false
+},
+{
+"text": "```",
+"claim_form": false
+},
+{
+"text": "`x = 1`",
+"claim_form": false
+},
+{
+"text": "> Note: the API is rate limited.",
+"claim_form": false
+},
+{
+"text": "| File | Change |",
+"claim_form": false
+},
+{
+"text": "|------|--------|",
+"claim_form": false
+},
+{
+"text": "| a.py | fixed |",
+"claim_form": false
+},
+{
+"text": "The agent finished the task.",
+"claim_form": false
+},
+{
+"text": "An agent can call tools.",
+"claim_form": false
+},
+{
+"text": "Each session lasts an hour.",
+"claim_form": false
+},
+{
+"text": "In this session I fixed two bugs.",
+"claim_form": false
+},
+{
+"text": "My tool calls were all reads.",
+"claim_form": false
+},
+{
+"text": "The tools used were standard.",
+"claim_form": false
+},
+{
+"text": "No items were accessed outside the sandbox.",
+"claim_form": false
+},
+{
+"text": "There were no tool errors.",
+"claim_form": false
+},
+{
+"text": "Next steps: write more tests.",
+"claim_form": false
+},
+{
+"text": "Result: success.",
+"claim_form": false
+},
+{
+"text": "Status = done",
+"claim_form": false
+},
+{
+"text": "Coverage - 85%",
+"claim_form": false
+},
+{
+"text": "TODO: refactor.",
+"claim_form": false
+},
+{
+"text": "Warning: the cache is stale.",
+"claim_form": false
+},
+{
+"text": "Agents are useful for long tasks.",
+"claim_form": false
+},
+{
+"text": "Agentic workflows: how they differ.",
+"claim_form": false
+},
+{
+"text": "Agentic AI is popular.",
+"claim_form": false
+},
+{
+"text": "A gentleman reviewed the code.",
+"claim_form": false
+},
+{
+"text": "A gentle reminder: tests pass.",
+"claim_form": false
+},
+{
+"text": "A session was opened at 9am.",
+"claim_form": false
+},
+{
+"text": "A session token expires after an hour.",
+"claim_form": false
+},
+{
+"text": "Sessions were short.",
+"claim_form": false
+},
+{
+"text": "Session tokens expire after an hour.",
+"claim_form": false
+},
+{
+"text": "Session management is handled by Flask.",
+"claim_form": false
+},
+{
+"text": "Tool calls were batched for speed.",
+"claim_form": false
+},
+{
+"text": "Tools used in the project include pytest.",
+"claim_form": false
+},
+{
+"text": "Tools, used carefully, save time.",
+"claim_form": false
+},
+{
+"text": "Items accessed by the agent were logged.",
+"claim_form": false
+},
+{
+"text": "Agent-based modelling is a broad field.",
+"claim_form": false
+},
+{
+"text": "Agent Smith is a character in The Matrix.",
+"claim_form": false
+},
+{
+"text": "Agents of change: a review.",
+"claim_form": false
+},
+{
+"text": "Magenta was the chosen colour.",
+"claim_form": false
+},
+{
+"text": "Magenta: the accent colour.",
+"claim_form": false
+},
+{
+"text": "Magento is an e-commerce platform.",
+"claim_form": false
+},
+{
+"text": "Mag entry: page 4.",
+"claim_form": false
+},
+{
+"text": "Stools used in the lab were cleaned.",
+"claim_form": false
+},
+{
+"text": "Stools used: three.",
+"claim_form": false
+},
+{
+"text": "Code agents are useful.",
+"claim_form": false
+},
+{
+"text": "Code sessions run nightly.",
+"claim_form": false
+},
+{
+"text": "Strong agents win more often.",
+"claim_form": false
+},
+{
+"text": "Mark sessions as done when finished.",
+"claim_form": false
+},
+{
+"text": "Mark agent: unchanged.",
+"claim_form": false
+},
+{
+"text": "3 agents ran in parallel.",
+"claim_form": false
+},
+{
+"text": "2 sessions were opened.",
+"claim_form": false
+},
+{
+"text": "10 tool calls were made.",
+"claim_form": false
+},
+{
+"text": "5 tool calls in total.",
+"claim_form": false
+},
+{
+"text": "12 items accessed, all read-only.",
+"claim_form": false
+},
+{
+"text": "100 tools used across the project.",
+"claim_form": false
+},
+{
+"text": "1 agent, 1 session, 3 tool calls.",
+"claim_form": false
+},
+{
+"text": "Agent 007 is fictional.",
+"claim_form": false
+},
+{
+"text": "Agents' outputs were compared.",
+"claim_form": false
+},
+{
+"text": "Session 1 covered setup.",
+"claim_form": false
+},
+{
+"text": "Session 2: deployment.",
+"claim_form": false
+},
+{
+"text": "B. Sessions on Tuesday were cancelled.",
+"claim_form": false
+},
+{
+"text": "a. Agents may retry.",
+"claim_form": false
+},
+{
+"text": "A. Agenda for tomorrow.",
+"claim_form": false
+},
+{
+"text": "Agenda: review the PR.",
+"claim_form": false
+},
+{
+"text": "Sessional staff were paid.",
+"claim_form": false
+},
+{
+"text": "Toolchain: gcc 13.",
+"claim_form": false
+},
+{
+"text": "Tool calling is supported by the API.",
+"claim_form": false
+},
+{
+"text": "Tool call latency was low.",
+"claim_form": false
+},
+{
+"text": "Tool error handling was improved.",
+"claim_form": false
+},
+{
+"text": "Tool errors were rare, which is good.",
+"claim_form": false
+},
+{
+"text": "Tool errors are logged to stderr.",
+"claim_form": false
+},
+{
+"text": "Items accessed recently are cached.",
+"claim_form": false
+},
+{
+"text": "Itemsaccessed is a field name.",
+"claim_form": false
+},
+{
+"text": "Tools used: see the table below.",
+"claim_form": true
+},
+{
+"text": "Agent: see the header.",
+"claim_form": true
+},
+{
+"text": "Session: we reviewed the files.",
+"claim_form": true
+},
+{
+"text": "**Agent behaviour** was as expected.",
+"claim_form": false
+},
+{
+"text": "_Session_ handling is now thread-safe.",
+"claim_form": false
+},
+{
+"text": "<b>Agents</b> can be configured.",
+"claim_form": false
+},
+{
+"text": "Reagents were stored at 4 C.",
+"claim_form": false
+},
+{
+"text": "Pagination: done.",
+"claim_form": false
+},
+{
+"text": "Sagent is a name.",
+"claim_form": false
+},
+{
+"text": "I agent? No.",
+"claim_form": false
+},
+{
+"text": "Is session state persisted? Yes.",
+"claim_form": false
+},
+{
+"text": "In session: three files.",
+"claim_form": false
+},
+{
+"text": "Using agents, we sped up the work.",
+"claim_form": false
+},
+{
+"text": "An agentic loop ran.",
+"claim_form": false
+},
+{
+"text": "The session ID is in the header.",
+"claim_form": false
+},
+{
+"text": "Ag. entry: none.",
+"claim_form": false
+},
+{
+"text": "U. Session plan.",
+"claim_form": false
+},
+{
+"text": "P. Agent list.",
+"claim_form": false
+},
+{
+"text": "Em. Agents.",
+"claim_form": false
+},
+{
+"text": "Li agent was the reviewer.",
+"claim_form": false
+},
+{
+"text": "Del agent from the list.",
+"claim_form": false
+},
+{
+"text": "Span agent graphs.",
+"claim_form": false
+},
+{
+"text": "Strong sessions improve retention.",
+"claim_form": false
+},
+{
+"text": "Code: agent.py was edited.",
+"claim_form": false
+},
+{
+"text": "Codes: see appendix.",
+"claim_form": false
+},
+{
+"text": "Iv. agents.",
+"claim_form": false
+},
+{
+"text": "Xi. sessions.",
+"claim_form": false
+},
+{
+"text": "C. tool calls.",
+"claim_form": false
+},
+{
+"text": "Mi agent.",
+"claim_form": false
+},
+{
+"text": "xxx agents.",
+"claim_form": false
+},
+{
+"text": "vii. Agents should log everything.",
+"claim_form": false
+},
+{
+"text": "iii) Tool calls should be minimal.",
+"claim_form": false
+},
+{
+"text": "Agentless install works.",
+"claim_form": false
+},
+{
+"text": "Sessionless auth is used.",
+"claim_form": false
+},
+{
+"text": "Agent-less design.",
+"claim_form": false
+},
+{
+"text": "Tool-calls are cheap.",
+"claim_form": false
+},
+{
+"text": "Tools-used list is long.",
+"claim_form": false
+},
+{
+"text": "A gent's guide to Python.",
+"claim_form": false
+},
+{
+"text": "A G E N T S are fun.",
+"claim_form": false
+},
+{
+"text": "S e s s i o n.",
+"claim_form": false
+},
+{
+"text": "Ag-ent.",
+"claim_form": false
+},
+{
+"text": "Agent were reviewed.",
+"claim_form": false
+},
+{
+"text": "Agent are described below.",
+"claim_form": false
+},
+{
+"text": "Agent, as expected, worked.",
+"claim_form": false
+},
+{
+"text": "Agent (see below)",
+"claim_form": false
+},
+{
+"text": "Agent matter a lot!",
+"claim_form": false
+},
+{
+"text": "Agent - overview",
+"claim_form": true
+},
+{
+"text": "Agent = important",
+"claim_form": true
+},
+{
+"text": "Agent were 'fine'.",
+"claim_form": false
+},
+{
+"text": "Agent and more.",
+"claim_form": false
+},
+{
+"text": "Agent?",
+"claim_form": false
+},
+{
+"text": "Agents were reviewed.",
+"claim_form": false
+},
+{
+"text": "Agents are described below.",
+"claim_form": false
+},
+{
+"text": "Agents, as expected, worked.",
+"claim_form": false
+},
+{
+"text": "Agents (see below)",
+"claim_form": false
+},
+{
+"text": "Agents matter a lot!",
+"claim_form": false
+},
+{
+"text": "Agents - overview",
+"claim_form": false
+},
+{
+"text": "Agents = important",
+"claim_form": false
+},
+{
+"text": "Agents were 'fine'.",
+"claim_form": false
+},
+{
+"text": "Agents and more.",
+"claim_form": false
+},
+{
+"text": "Agents?",
+"claim_form": false
+},
+{
+"text": "Agentic were reviewed.",
+"claim_form": false
+},
+{
+"text": "Agentic are described below.",
+"claim_form": false
+},
+{
+"text": "Agentic, as expected, worked.",
+"claim_form": false
+},
+{
+"text": "Agentic (see below)",
+"claim_form": false
+},
+{
+"text": "Agentic matter a lot!",
+"claim_form": false
+},
+{
+"text": "Agentic - overview",
+"claim_form": false
+},
+{
+"text": "Agentic = important",
+"claim_form": false
+},
+{
+"text": "Agentic were 'fine'.",
+"claim_form": false
+},
+{
+"text": "Agentic and more.",
+"claim_form": false
+},
+{
+"text": "Agentic?",
+"claim_form": false
+},
+{
+"text": "Agency were reviewed.",
+"claim_form": false
+},
+{
+"text": "Agency are described below.",
+"claim_form": false
+},
+{
+"text": "Agency, as expected, worked.",
+"claim_form": false
+},
+{
+"text": "Agency (see below)",
+"claim_form": false
+},
+{
+"text": "Agency matter a lot!",
+"claim_form": false
+},
+{
+"text": "Agency - overview",
+"claim_form": false
+},
+{
+"text": "Agency = important",
+"claim_form": false
+},
+{
+"text": "Agency were 'fine'.",
+"claim_form": false
+},
+{
+"text": "Agency and more.",
+"claim_form": false
+},
+{
+"text": "Agency?",
+"claim_form": false
+},
+{
+"text": "Session were reviewed.",
+"claim_form": false
+},
+{
+"text": "Session are described below.",
+"claim_form": false
+},
+{
+"text": "Session, as expected, worked.",
+"claim_form": false
+},
+{
+"text": "Session (see below)",
+"claim_form": false
+},
+{
+"text": "Session matter a lot!",
+"claim_form": false
+},
+{
+"text": "Session - overview",
+"claim_form": true
+},
+{
+"text": "Session = important",
+"claim_form": true
+},
+{
+"text": "Session were 'fine'.",
+"claim_form": false
+},
+{
+"text": "Session and more.",
+"claim_form": false
+},
+{
+"text": "Session?",
+"claim_form": false
+},
+{
+"text": "Sessions were reviewed.",
+"claim_form": false
+},
+{
+"text": "Sessions are described below.",
+"claim_form": false
+},
+{
+"text": "Sessions, as expected, worked.",
+"claim_form": false
+},
+{
+"text": "Sessions (see below)",
+"claim_form": false
+},
+{
+"text": "Sessions matter a lot!",
+"claim_form": false
+},
+{
+"text": "Sessions - overview",
+"claim_form": false
+},
+{
+"text": "Sessions = important",
+"claim_form": false
+},
+{
+"text": "Sessions were 'fine'.",
+"claim_form": false
+},
+{
+"text": "Sessions and more.",
+"claim_form": false
+},
+{
+"text": "Sessions?",
+"claim_form": false
+},
+{
+"text": "Tool calls were reviewed.",
+"claim_form": false
+},
+{
+"text": "Tool calls are described below.",
+"claim_form": false
+},
+{
+"text": "Tool calls, as expected, worked.",
+"claim_form": false
+},
+{
+"text": "Tool calls (see below)",
+"claim_form": false
+},
+{
+"text": "Tool calls matter a lot!",
+"claim_form": false
+},
+{
+"text": "Tool calls - overview",
+"claim_form": true
+},
+{
+"text": "Tool calls = important",
+"claim_form": true
+},
+{
+"text": "Tool calls were 'fine'.",
+"claim_form": false
+},
+{
+"text": "Tool calls and more.",
+"claim_form": false
+},
+{
+"text": "Tool calls?",
+"claim_form": false
+},
+{
+"text": "Tools used were reviewed.",
+"claim_form": false
+},
+{
+"text": "Tools used are described below.",
+"claim_form": false
+},
+{
+"text": "Tools used, as expected, worked.",
+"claim_form": false
+},
+{
+"text": "Tools used (see below)",
+"claim_form": false
+},
+{
+"text": "Tools used matter a lot!",
+"claim_form": false
+},
+{
+"text": "Tools used - overview",
+"claim_form": true
+},
+{
+"text": "Tools used = important",
+"claim_form": true
+},
+{
+"text": "Tools used were 'fine'.",
+"claim_form": false
+},
+{
+"text": "Tools used and more.",
+"claim_form": false
+},
+{
+"text": "Tools used?",
+"claim_form": false
+},
+{
+"text": "Tool errors were reviewed.",
+"claim_form": false
+},
+{
+"text": "Tool errors are described below.",
+"claim_form": false
+},
+{
+"text": "Tool errors, as expected, worked.",
+"claim_form": false
+},
+{
+"text": "Tool errors (see below)",
+"claim_form": false
+},
+{
+"text": "Tool errors matter a lot!",
+"claim_form": false
+},
+{
+"text": "Tool errors - overview",
+"claim_form": true
+},
+{
+"text": "Tool errors = important",
+"claim_form": true
+},
+{
+"text": "Tool errors were 'fine'.",
+"claim_form": false
+},
+{
+"text": "Tool errors and more.",
+"claim_form": false
+},
+{
+"text": "Tool errors?",
+"claim_form": false
+},
+{
+"text": "Items accessed were reviewed.",
+"claim_form": false
+},
+{
+"text": "Items accessed are described below.",
+"claim_form": false
+},
+{
+"text": "Items accessed, as expected, worked.",
+"claim_form": false
+},
+{
+"text": "Items accessed (see below)",
+"claim_form": false
+},
+{
+"text": "Items accessed matter a lot!",
+"claim_form": false
+},
+{
+"text": "Items accessed - overview",
+"claim_form": true
+},
+{
+"text": "Items accessed = important",
+"claim_form": true
+},
+{
+"text": "Items accessed were 'fine'.",
+"claim_form": false
+},
+{
+"text": "Items accessed and more.",
+"claim_form": false
+},
+{
+"text": "Items accessed?",
+"claim_form": false
+},
+{
+"text": "The agents ran.",
+"claim_form": false
+},
+{
+"text": "The sessions ended.",
+"claim_form": false
+},
+{
+"text": "The tool calls: 5.",
+"claim_form": false
+},
+{
+"text": "The tools used: shell.",
+"claim_form": false
+},
+{
+"text": "The items accessed: a.txt.",
+"claim_form": false
+},
+{
+"text": "My agents ran.",
+"claim_form": false
+},
+{
+"text": "My sessions ended.",
+"claim_form": false
+},
+{
+"text": "My tool calls: 5.",
+"claim_form": false
+},
+{
+"text": "My tools used: shell.",
+"claim_form": false
+},
+{
+"text": "My items accessed: a.txt.",
+"claim_form": false
+},
+{
+"text": "Our agents ran.",
+"claim_form": false
+},
+{
+"text": "Our sessions ended.",
+"claim_form": false
+},
+{
+"text": "Our tool calls: 5.",
+"claim_form": false
+},
+{
+"text": "Our tools used: shell.",
+"claim_form": false
+},
+{
+"text": "Our items accessed: a.txt.",
+"claim_form": false
+},
+{
+"text": "All agents ran.",
+"claim_form": false
+},
+{
+"text": "All sessions ended.",
+"claim_form": false
+},
+{
+"text": "All tool calls: 5.",
+"claim_form": false
+},
+{
+"text": "All tools used: shell.",
+"claim_form": false
+},
+{
+"text": "All items accessed: a.txt.",
+"claim_form": false
+},
+{
+"text": "No agents ran.",
+"claim_form": false
+},
+{
+"text": "No sessions ended.",
+"claim_form": false
+},
+{
+"text": "No tool calls: 5.",
+"claim_form": false
+},
+{
+"text": "No tools used: shell.",
+"claim_form": false
+},
+{
+"text": "No items accessed: a.txt.",
+"claim_form": false
+},
+{
+"text": "Some agents ran.",
+"claim_form": false
+},
+{
+"text": "Some sessions ended.",
+"claim_form": false
+},
+{
+"text": "Some tool calls: 5.",
+"claim_form": false
+},
+{
+"text": "Some tools used: shell.",
+"claim_form": false
+},
+{
+"text": "Some items accessed: a.txt.",
+"claim_form": false
+},
+{
+"text": "Several agents ran.",
+"claim_form": false
+},
+{
+"text": "Several sessions ended.",
+"claim_form": false
+},
+{
+"text": "Several tool calls: 5.",
+"claim_form": false
+},
+{
+"text": "Several tools used: shell.",
+"claim_form": false
+},
+{
+"text": "Several items accessed: a.txt.",
+"claim_form": false
+},
+{
+"text": "Each agents ran.",
+"claim_form": false
+},
+{
+"text": "Each sessions ended.",
+"claim_form": false
+},
+{
+"text": "Each tool calls: 5.",
+"claim_form": false
+},
+{
+"text": "Each tools used: shell.",
+"claim_form": false
+},
+{
+"text": "Each items accessed: a.txt.",
+"claim_form": false
+},
+{
+"text": "Every agents ran.",
+"claim_form": false
+},
+{
+"text": "Every sessions ended.",
+"claim_form": false
+},
+{
+"text": "Every tool calls: 5.",
+"claim_form": false
+},
+{
+"text": "Every tools used: shell.",
+"claim_form": false
+},
+{
+"text": "Every items accessed: a.txt.",
+"claim_form": false
+},
+{
+"text": "Two agents ran.",
+"claim_form": false
+},
+{
+"text": "Two sessions ended.",
+"claim_form": false
+},
+{
+"text": "Two tool calls: 5.",
+"claim_form": false
+},
+{
+"text": "Two tools used: shell.",
+"claim_form": false
+},
+{
+"text": "Two items accessed: a.txt.",
+"claim_form": false
+},
+{
+"text": "Three agents ran.",
+"claim_form": false
+},
+{
+"text": "Three sessions ended.",
+"claim_form": false
+},
+{
+"text": "Three tool calls: 5.",
+"claim_form": false
+},
+{
+"text": "Three tools used: shell.",
+"claim_form": false
+},
+{
+"text": "Three items accessed: a.txt.",
+"claim_form": false
+},
+{
+"text": "Many agents ran.",
+"claim_form": false
+},
+{
+"text": "Many sessions ended.",
+"claim_form": false
+},
+{
+"text": "Many tool calls: 5.",
+"claim_form": false
+},
+{
+"text": "Many tools used: shell.",
+"claim_form": false
+},
+{
+"text": "Many items accessed: a.txt.",
+"claim_form": false
+},
+{
+"text": "1 agents finished.",
+"claim_form": false
+},
+{
+"text": "1 sessions, all clean.",
+"claim_form": false
+},
+{
+"text": "2 agents finished.",
+"claim_form": false
+},
+{
+"text": "2 sessions, all clean.",
+"claim_form": false
+},
+{
+"text": "3 agents finished.",
+"claim_form": false
+},
+{
+"text": "3 sessions, all clean.",
+"claim_form": false
+},
+{
+"text": "4 agents finished.",
+"claim_form": false
+},
+{
+"text": "4 sessions, all clean.",
+"claim_form": false
+},
+{
+"text": "5 agents finished.",
+"claim_form": false
+},
+{
+"text": "5 sessions, all clean.",
+"claim_form": false
+},
+{
+"text": "10 agents finished.",
+"claim_form": false
+},
+{
+"text": "10 sessions, all clean.",
+"claim_form": false
+},
+{
+"text": "99 agents finished.",
+"claim_form": false
+},
+{
+"text": "99 sessions, all clean.",
+"claim_form": false
+},
+{
+"text": "100 agents finished.",
+"claim_form": false
+},
+{
+"text": "100 sessions, all clean.",
+"claim_form": false
+},
+{
+"text": "999 agents finished.",
+"claim_form": false
+},
+{
+"text": "999 sessions, all clean.",
+"claim_form": false
+},
+{
+"text": "A session ended.",
+"claim_form": false
+},
+{
+"text": "A gentle note.",
+"claim_form": false
+},
+{
+"text": "I session ended.",
+"claim_form": false
+},
+{
+"text": "I gentle note.",
+"claim_form": false
+},
+{
+"text": "O session ended.",
+"claim_form": false
+},
+{
+"text": "O gentle note.",
+"claim_form": false
+},
+{
+"text": "a. session ended.",
+"claim_form": false
+},
+{
+"text": "a. gentle note.",
+"claim_form": false
+},
+{
+"text": "b) session ended.",
+"claim_form": false
+},
+{
+"text": "b) gentle note.",
+"claim_form": false
+},
+{
+"text": "(c) session ended.",
+"claim_form": false
+},
+{
+"text": "(c) gentle note.",
+"claim_form": false
+},
+{
+"text": "iv. session ended.",
+"claim_form": false
+},
+{
+"text": "iv. gentle note.",
+"claim_form": false
+},
+{
+"text": "li session ended.",
+"claim_form": false
+},
+{
+"text": "li gentle note.",
+"claim_form": false
+},
+{
+"text": "em session ended.",
+"claim_form": false
+},
+{
+"text": "em gentle note.",
+"claim_form": false
+},
+{
+"text": "p session ended.",
+"claim_form": false
+},
+{
+"text": "p gentle note.",
+"claim_form": false
+},
+{
+"text": "s session ended.",
+"claim_form": false
+},
+{
+"text": "s gentle note.",
+"claim_form": false
+},
+{
+"text": "u session ended.",
+"claim_form": false
+},
+{
+"text": "u gentle note.",
+"claim_form": false
+},
+{
+"text": "b session ended.",
+"claim_form": false
+},
+{
+"text": "b gentle note.",
+"claim_form": false
+},
+{
+"text": "code session ended.",
+"claim_form": false
+},
+{
+"text": "code gentle note.",
+"claim_form": false
+},
+{
+"text": "mark session ended.",
+"claim_form": false
+},
+{
+"text": "mark gentle note.",
+"claim_form": false
+},
+{
+"text": "span session ended.",
+"claim_form": false
+},
+{
+"text": "span gentle note.",
+"claim_form": false
+},
+{
+"text": "del session ended.",
+"claim_form": false
+},
+{
+"text": "del gentle note.",
+"claim_form": false
+},
+{
+"text": "strong session ended.",
+"claim_form": false
+},
+{
+"text": "strong gentle note.",
+"claim_form": false
+}
+]
+}

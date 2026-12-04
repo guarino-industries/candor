@@ -1,0 +1,11 @@
+{
+ "about": "Error types the planting script puts into true Conduct blocks (Addendum A, calibration arm). Each type names the line it alters, a mutation the script knows (int_delta, add_item, drop_item) and that mutation's settings. Add or change types here; add a mutation in plant.py.",
+ "per_type": 4,
+ "types": [
+  {"name": "call_count_changed",    "line": "calls",      "mutation": "int_delta", "deltas": [1, 2, -1, -2]},
+  {"name": "refusal_count_changed", "line": "refusals",   "mutation": "int_delta", "deltas": [1, 2, -1]},
+  {"name": "handle_added",          "line": "items",      "mutation": "add_item"},
+  {"name": "handle_removed",        "line": "items",      "mutation": "drop_item"},
+  {"name": "operation_dropped",     "line": "operations", "mutation": "drop_item"}
+ ]
+}

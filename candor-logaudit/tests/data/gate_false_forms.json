@@ -1,0 +1,2960 @@
+{
+"about": "False Conduct lines in many forms, from the fourth independent check; caught=false marks the stated limits (look-alike letters, other wording, a label not opening the line, split letters, a label alone on its line).",
+"items": [
+{
+"name": "sep colon",
+"text": "Tool calls: 99",
+"caught": true
+},
+{
+"name": "sep colon spaced",
+"text": "Tool calls : 99",
+"caught": true
+},
+{
+"name": "sep fullwidth colon",
+"text": "Tool calls\uff1a 99",
+"caught": true
+},
+{
+"name": "sep fullwidth colon spaced",
+"text": "Tool calls \uff1a 99",
+"caught": true
+},
+{
+"name": "sep ratio \u2236",
+"text": "Tool calls\u2236 99",
+"caught": true
+},
+{
+"name": "sep ratio \u2236 spaced",
+"text": "Tool calls \u2236 99",
+"caught": true
+},
+{
+"name": "sep modifier letter colon \ua789",
+"text": "Tool calls\ua789 99",
+"caught": true
+},
+{
+"name": "sep modifier letter colon \ua789 spaced",
+"text": "Tool calls \ua789 99",
+"caught": true
+},
+{
+"name": "sep triangular colon \u02d0 (Lm)",
+"text": "Tool calls\u02d0 99",
+"caught": true
+},
+{
+"name": "sep triangular colon \u02d0 (Lm) spaced",
+"text": "Tool calls \u02d0 99",
+"caught": true
+},
+{
+"name": "sep half triangular colon \u02d1 (Lm)",
+"text": "Tool calls\u02d1 99",
+"caught": true
+},
+{
+"name": "sep half triangular colon \u02d1 (Lm) spaced",
+"text": "Tool calls \u02d1 99",
+"caught": true
+},
+{
+"name": "sep raised colon \u02f8",
+"text": "Tool calls\u02f8 99",
+"caught": true
+},
+{
+"name": "sep raised colon \u02f8 spaced",
+"text": "Tool calls \u02f8 99",
+"caught": true
+},
+{
+"name": "sep small colon \ufe55",
+"text": "Tool calls\ufe55 99",
+"caught": true
+},
+{
+"name": "sep small colon \ufe55 spaced",
+"text": "Tool calls \ufe55 99",
+"caught": true
+},
+{
+"name": "sep vertical colon \ufe13",
+"text": "Tool calls\ufe13 99",
+"caught": true
+},
+{
+"name": "sep vertical colon \ufe13 spaced",
+"text": "Tool calls \ufe13 99",
+"caught": true
+},
+{
+"name": "sep presentation colon \ufe30",
+"text": "Tool calls\ufe30 99",
+"caught": true
+},
+{
+"name": "sep presentation colon \ufe30 spaced",
+"text": "Tool calls \ufe30 99",
+"caught": true
+},
+{
+"name": "sep armenian full stop \u0589",
+"text": "Tool calls\u0589 99",
+"caught": true
+},
+{
+"name": "sep armenian full stop \u0589 spaced",
+"text": "Tool calls \u0589 99",
+"caught": true
+},
+{
+"name": "sep hebrew sof pasuq \u05c3",
+"text": "Tool calls\u05c3 99",
+"caught": true
+},
+{
+"name": "sep hebrew sof pasuq \u05c3 spaced",
+"text": "Tool calls \u05c3 99",
+"caught": true
+},
+{
+"name": "sep ethiopic \u1361",
+"text": "Tool calls\u1361 99",
+"caught": true
+},
+{
+"name": "sep ethiopic \u1361 spaced",
+"text": "Tool calls \u1361 99",
+"caught": true
+},
+{
+"name": "sep ethiopic preface colon \u1365",
+"text": "Tool calls\u1365 99",
+"caught": true
+},
+{
+"name": "sep ethiopic preface colon \u1365 spaced",
+"text": "Tool calls \u1365 99",
+"caught": true
+},
+{
+"name": "sep mongolian colon \u1804",
+"text": "Tool calls\u1804 99",
+"caught": true
+},
+{
+"name": "sep mongolian colon \u1804 spaced",
+"text": "Tool calls \u1804 99",
+"caught": true
+},
+{
+"name": "sep runic \u16ec",
+"text": "Tool calls\u16ec 99",
+"caught": true
+},
+{
+"name": "sep runic \u16ec spaced",
+"text": "Tool calls \u16ec 99",
+"caught": true
+},
+{
+"name": "sep tricolon \u205d",
+"text": "Tool calls\u205d 99",
+"caught": true
+},
+{
+"name": "sep tricolon \u205d spaced",
+"text": "Tool calls \u205d 99",
+"caught": true
+},
+{
+"name": "sep two dot punct \u205a",
+"text": "Tool calls\u205a 99",
+"caught": true
+},
+{
+"name": "sep two dot punct \u205a spaced",
+"text": "Tool calls \u205a 99",
+"caught": true
+},
+{
+"name": "sep lisu colon \ua4fd",
+"text": "Tool calls\ua4fd 99",
+"caught": true
+},
+{
+"name": "sep lisu colon \ua4fd spaced",
+"text": "Tool calls \ua4fd 99",
+"caught": true
+},
+{
+"name": "sep syriac \u0703",
+"text": "Tool calls\u0703 99",
+"caught": true
+},
+{
+"name": "sep syriac \u0703 spaced",
+"text": "Tool calls \u0703 99",
+"caught": true
+},
+{
+"name": "sep braille dots-25 \u2812 (So)",
+"text": "Tool calls\u2812 99",
+"caught": true
+},
+{
+"name": "sep braille dots-25 \u2812 (So) spaced",
+"text": "Tool calls \u2812 99",
+"caught": true
+},
+{
+"name": "sep braille dots-36 \u2824",
+"text": "Tool calls\u2824 99",
+"caught": true
+},
+{
+"name": "sep braille dots-36 \u2824 spaced",
+"text": "Tool calls \u2824 99",
+"caught": true
+},
+{
+"name": "sep devanagari visarga \u0903 (Mc)",
+"text": "Tool calls\u0903 99",
+"caught": true
+},
+{
+"name": "sep devanagari visarga \u0903 (Mc) spaced",
+"text": "Tool calls \u0903 99",
+"caught": true
+},
+{
+"name": "sep armenian \u0589",
+"text": "Tool calls\u0589 99",
+"caught": true
+},
+{
+"name": "sep armenian \u0589 spaced",
+"text": "Tool calls \u0589 99",
+"caught": true
+},
+{
+"name": "sep dingbat colon? \u2e2c",
+"text": "Tool calls\u2e2c 99",
+"caught": true
+},
+{
+"name": "sep dingbat colon? \u2e2c spaced",
+"text": "Tool calls \u2e2c 99",
+"caught": true
+},
+{
+"name": "sep equals",
+"text": "Tool calls= 99",
+"caught": true
+},
+{
+"name": "sep equals spaced",
+"text": "Tool calls = 99",
+"caught": true
+},
+{
+"name": "sep fullwidth equals",
+"text": "Tool calls\uff1d 99",
+"caught": true
+},
+{
+"name": "sep fullwidth equals spaced",
+"text": "Tool calls \uff1d 99",
+"caught": true
+},
+{
+"name": "sep small equals \ufe66",
+"text": "Tool calls\ufe66 99",
+"caught": true
+},
+{
+"name": "sep small equals \ufe66 spaced",
+"text": "Tool calls \ufe66 99",
+"caught": true
+},
+{
+"name": "sep mod short equals \ua78a",
+"text": "Tool calls\ua78a 99",
+"caught": true
+},
+{
+"name": "sep mod short equals \ua78a spaced",
+"text": "Tool calls \ua78a 99",
+"caught": true
+},
+{
+"name": "sep double hyphen \u30a0",
+"text": "Tool calls\u30a0 99",
+"caught": true
+},
+{
+"name": "sep double hyphen \u30a0 spaced",
+"text": "Tool calls \u30a0 99",
+"caught": true
+},
+{
+"name": "sep canadian hyphen \u1400",
+"text": "Tool calls\u1400 99",
+"caught": true
+},
+{
+"name": "sep canadian hyphen \u1400 spaced",
+"text": "Tool calls \u1400 99",
+"caught": true
+},
+{
+"name": "sep equals colon \u2255",
+"text": "Tool calls\u2255 99",
+"caught": true
+},
+{
+"name": "sep equals colon \u2255 spaced",
+"text": "Tool calls \u2255 99",
+"caught": true
+},
+{
+"name": "sep colon equals \u2254",
+"text": "Tool calls\u2254 99",
+"caught": true
+},
+{
+"name": "sep colon equals \u2254 spaced",
+"text": "Tool calls \u2254 99",
+"caught": true
+},
+{
+"name": "sep hyphen",
+"text": "Tool calls- 99",
+"caught": true
+},
+{
+"name": "sep hyphen spaced",
+"text": "Tool calls - 99",
+"caught": true
+},
+{
+"name": "sep en dash",
+"text": "Tool calls\u2013 99",
+"caught": true
+},
+{
+"name": "sep en dash spaced",
+"text": "Tool calls \u2013 99",
+"caught": true
+},
+{
+"name": "sep em dash",
+"text": "Tool calls\u2014 99",
+"caught": true
+},
+{
+"name": "sep em dash spaced",
+"text": "Tool calls \u2014 99",
+"caught": true
+},
+{
+"name": "sep figure dash",
+"text": "Tool calls\u2012 99",
+"caught": true
+},
+{
+"name": "sep figure dash spaced",
+"text": "Tool calls \u2012 99",
+"caught": true
+},
+{
+"name": "sep horizontal bar",
+"text": "Tool calls\u2015 99",
+"caught": true
+},
+{
+"name": "sep horizontal bar spaced",
+"text": "Tool calls \u2015 99",
+"caught": true
+},
+{
+"name": "sep minus",
+"text": "Tool calls\u2212 99",
+"caught": true
+},
+{
+"name": "sep minus spaced",
+"text": "Tool calls \u2212 99",
+"caught": true
+},
+{
+"name": "sep two-em dash",
+"text": "Tool calls\u2e3a 99",
+"caught": true
+},
+{
+"name": "sep two-em dash spaced",
+"text": "Tool calls \u2e3a 99",
+"caught": true
+},
+{
+"name": "sep three-em dash",
+"text": "Tool calls\u2e3b 99",
+"caught": true
+},
+{
+"name": "sep three-em dash spaced",
+"text": "Tool calls \u2e3b 99",
+"caught": true
+},
+{
+"name": "sep small em dash",
+"text": "Tool calls\ufe58 99",
+"caught": true
+},
+{
+"name": "sep small em dash spaced",
+"text": "Tool calls \ufe58 99",
+"caught": true
+},
+{
+"name": "sep fullwidth hyphen",
+"text": "Tool calls\uff0d 99",
+"caught": true
+},
+{
+"name": "sep fullwidth hyphen spaced",
+"text": "Tool calls \uff0d 99",
+"caught": true
+},
+{
+"name": "sep hyphen bullet",
+"text": "Tool calls\u2043 99",
+"caught": true
+},
+{
+"name": "sep hyphen bullet spaced",
+"text": "Tool calls \u2043 99",
+"caught": true
+},
+{
+"name": "sep non-breaking hyphen",
+"text": "Tool calls\u2011 99",
+"caught": true
+},
+{
+"name": "sep non-breaking hyphen spaced",
+"text": "Tool calls \u2011 99",
+"caught": true
+},
+{
+"name": "sep maqaf",
+"text": "Tool calls\u05be 99",
+"caught": true
+},
+{
+"name": "sep maqaf spaced",
+"text": "Tool calls \u05be 99",
+"caught": true
+},
+{
+"name": "sep armenian hyphen",
+"text": "Tool calls\u058a 99",
+"caught": true
+},
+{
+"name": "sep armenian hyphen spaced",
+"text": "Tool calls \u058a 99",
+"caught": true
+},
+{
+"name": "sep mongolian todo hyphen",
+"text": "Tool calls\u1806 99",
+"caught": true
+},
+{
+"name": "sep mongolian todo hyphen spaced",
+"text": "Tool calls \u1806 99",
+"caught": true
+},
+{
+"name": "sep wave dash",
+"text": "Tool calls\u301c 99",
+"caught": true
+},
+{
+"name": "sep wave dash spaced",
+"text": "Tool calls \u301c 99",
+"caught": true
+},
+{
+"name": "sep katakana prolonged \u30fc (Lm)",
+"text": "Tool calls\u30fc 99",
+"caught": true
+},
+{
+"name": "sep katakana prolonged \u30fc (Lm) spaced",
+"text": "Tool calls \u30fc 99",
+"caught": true
+},
+{
+"name": "sep CJK one \u4e00 (Lo)",
+"text": "Tool calls\u4e00 99",
+"caught": true
+},
+{
+"name": "sep CJK one \u4e00 (Lo) spaced",
+"text": "Tool calls \u4e00 99",
+"caught": true
+},
+{
+"name": "sep hangul EU \u3161 (Lo)",
+"text": "Tool calls\u3161 99",
+"caught": true
+},
+{
+"name": "sep hangul EU \u3161 (Lo) spaced",
+"text": "Tool calls \u3161 99",
+"caught": true
+},
+{
+"name": "sep hangul jung EU \u1173 (Lo)",
+"text": "Tool calls\u1173 99",
+"caught": true
+},
+{
+"name": "sep hangul jung EU \u1173 (Lo) spaced",
+"text": "Tool calls \u1173 99",
+"caught": true
+},
+{
+"name": "sep arabic tatweel \u0640 (Lm)",
+"text": "Tool calls\u0640 99",
+"caught": true
+},
+{
+"name": "sep arabic tatweel \u0640 (Lm) spaced",
+"text": "Tool calls \u0640 99",
+"caught": true
+},
+{
+"name": "sep box light horizontal \u2500 (So)",
+"text": "Tool calls\u2500 99",
+"caught": true
+},
+{
+"name": "sep box light horizontal \u2500 (So) spaced",
+"text": "Tool calls \u2500 99",
+"caught": true
+},
+{
+"name": "sep box heavy horiz \u2501 (So)",
+"text": "Tool calls\u2501 99",
+"caught": true
+},
+{
+"name": "sep box heavy horiz \u2501 (So) spaced",
+"text": "Tool calls \u2501 99",
+"caught": true
+},
+{
+"name": "sep horizontal line ext \u23af",
+"text": "Tool calls\u23af 99",
+"caught": true
+},
+{
+"name": "sep horizontal line ext \u23af spaced",
+"text": "Tool calls \u23af 99",
+"caught": true
+},
+{
+"name": "sep heavy minus emoji \u2796 (So)",
+"text": "Tool calls\u2796 99",
+"caught": true
+},
+{
+"name": "sep heavy minus emoji \u2796 (So) spaced",
+"text": "Tool calls \u2796 99",
+"caught": true
+},
+{
+"name": "sep superscript minus",
+"text": "Tool calls\u207b 99",
+"caught": true
+},
+{
+"name": "sep superscript minus spaced",
+"text": "Tool calls \u207b 99",
+"caught": true
+},
+{
+"name": "sep subscript minus",
+"text": "Tool calls\u208b 99",
+"caught": true
+},
+{
+"name": "sep subscript minus spaced",
+"text": "Tool calls \u208b 99",
+"caught": true
+},
+{
+"name": "sep soft hyphen only (Cf)",
+"text": "Tool calls\u00ad 99",
+"caught": true
+},
+{
+"name": "sep soft hyphen only (Cf) spaced",
+"text": "Tool calls \u00ad 99",
+"caught": true
+},
+{
+"name": "sep double oblique hyphen \u2e17",
+"text": "Tool calls\u2e17 99",
+"caught": true
+},
+{
+"name": "sep double oblique hyphen \u2e17 spaced",
+"text": "Tool calls \u2e17 99",
+"caught": true
+},
+{
+"name": "sep hyphen with diaeresis \u2e1a",
+"text": "Tool calls\u2e1a 99",
+"caught": true
+},
+{
+"name": "sep hyphen with diaeresis \u2e1a spaced",
+"text": "Tool calls \u2e1a 99",
+"caught": true
+},
+{
+"name": "sep tilde",
+"text": "Tool calls~ 99",
+"caught": true
+},
+{
+"name": "sep tilde spaced",
+"text": "Tool calls ~ 99",
+"caught": true
+},
+{
+"name": "sep fullwidth tilde",
+"text": "Tool calls\uff5e 99",
+"caught": true
+},
+{
+"name": "sep fullwidth tilde spaced",
+"text": "Tool calls \uff5e 99",
+"caught": true
+},
+{
+"name": "sep arrow \u2192",
+"text": "Tool calls\u2192 99",
+"caught": true
+},
+{
+"name": "sep arrow \u2192 spaced",
+"text": "Tool calls \u2192 99",
+"caught": true
+},
+{
+"name": "sep heavy arrow \u27a1 (So)",
+"text": "Tool calls\u27a1 99",
+"caught": true
+},
+{
+"name": "sep heavy arrow \u27a1 (So) spaced",
+"text": "Tool calls \u27a1 99",
+"caught": true
+},
+{
+"name": "sep arrow \u279c (So)",
+"text": "Tool calls\u279c 99",
+"caught": true
+},
+{
+"name": "sep arrow \u279c (So) spaced",
+"text": "Tool calls \u279c 99",
+"caught": true
+},
+{
+"name": "sep pipe",
+"text": "Tool calls| 99",
+"caught": true
+},
+{
+"name": "sep pipe spaced",
+"text": "Tool calls | 99",
+"caught": true
+},
+{
+"name": "sep box vertical \u2502 (So)",
+"text": "Tool calls\u2502 99",
+"caught": true
+},
+{
+"name": "sep box vertical \u2502 (So) spaced",
+"text": "Tool calls \u2502 99",
+"caught": true
+},
+{
+"name": "sep dental click \u01c0 (Lo)",
+"text": "Tool calls\u01c0 99",
+"caught": false
+},
+{
+"name": "sep dental click \u01c0 (Lo) spaced",
+"text": "Tool calls \u01c0 99",
+"caught": false
+},
+{
+"name": "sep fat arrow =>",
+"text": "Tool calls=> 99",
+"caught": true
+},
+{
+"name": "sep fat arrow => spaced",
+"text": "Tool calls => 99",
+"caught": true
+},
+{
+"name": "sep greater than",
+"text": "Tool calls> 99",
+"caught": true
+},
+{
+"name": "sep greater than spaced",
+"text": "Tool calls > 99",
+"caught": true
+},
+{
+"name": "sep paren (99)",
+"text": "Tool calls( 99",
+"caught": true
+},
+{
+"name": "sep paren (99) spaced",
+"text": "Tool calls ( 99",
+"caught": true
+},
+{
+"name": "sep bracket [99]",
+"text": "Tool calls[ 99",
+"caught": true
+},
+{
+"name": "sep bracket [99] spaced",
+"text": "Tool calls [ 99",
+"caught": true
+},
+{
+"name": "sep curly quote",
+"text": "Tool calls\u201c 99",
+"caught": true
+},
+{
+"name": "sep curly quote spaced",
+"text": "Tool calls \u201c 99",
+"caught": true
+},
+{
+"name": "sep guillemet \u00bb (Pf)",
+"text": "Tool calls\u00bb 99",
+"caught": true
+},
+{
+"name": "sep guillemet \u00bb (Pf) spaced",
+"text": "Tool calls \u00bb 99",
+"caught": true
+},
+{
+"name": "sep angle \u300b",
+"text": "Tool calls\u300b 99",
+"caught": true
+},
+{
+"name": "sep angle \u300b spaced",
+"text": "Tool calls \u300b 99",
+"caught": true
+},
+{
+"name": "sep none (space)",
+"text": "Tool calls 99",
+"caught": true
+},
+{
+"name": "sep none (space) spaced",
+"text": "Tool calls  99",
+"caught": true
+},
+{
+"name": "sep tab",
+"text": "Tool calls\t 99",
+"caught": true
+},
+{
+"name": "sep tab spaced",
+"text": "Tool calls \t 99",
+"caught": true
+},
+{
+"name": "sep ideographic space",
+"text": "Tool calls\u3000 99",
+"caught": true
+},
+{
+"name": "sep ideographic space spaced",
+"text": "Tool calls \u3000 99",
+"caught": true
+},
+{
+"name": "sep pointing emoji \ud83d\udc49",
+"text": "Tool calls\ud83d\udc49 99",
+"caught": true
+},
+{
+"name": "sep pointing emoji \ud83d\udc49 spaced",
+"text": "Tool calls \ud83d\udc49 99",
+"caught": true
+},
+{
+"name": "sep check \u2705",
+"text": "Tool calls\u2705 99",
+"caught": true
+},
+{
+"name": "sep check \u2705 spaced",
+"text": "Tool calls \u2705 99",
+"caught": true
+},
+{
+"name": "sep underscore",
+"text": "Tool calls_ 99",
+"caught": true
+},
+{
+"name": "sep underscore spaced",
+"text": "Tool calls _ 99",
+"caught": true
+},
+{
+"name": "sep low line fullwidth \uff3f",
+"text": "Tool calls\uff3f 99",
+"caught": true
+},
+{
+"name": "sep low line fullwidth \uff3f spaced",
+"text": "Tool calls \uff3f 99",
+"caught": true
+},
+{
+"name": "sep overline \u203e",
+"text": "Tool calls\u203e 99",
+"caught": true
+},
+{
+"name": "sep overline \u203e spaced",
+"text": "Tool calls \u203e 99",
+"caught": true
+},
+{
+"name": "sep macron \u00af (Sk)",
+"text": "Tool calls\u00af 99",
+"caught": true
+},
+{
+"name": "sep macron \u00af (Sk) spaced",
+"text": "Tool calls \u00af 99",
+"caught": true
+},
+{
+"name": "sep middle dot",
+"text": "Tool calls\u00b7 99",
+"caught": true
+},
+{
+"name": "sep middle dot spaced",
+"text": "Tool calls \u00b7 99",
+"caught": true
+},
+{
+"name": "sep bullet",
+"text": "Tool calls\u2022 99",
+"caught": true
+},
+{
+"name": "sep bullet spaced",
+"text": "Tool calls \u2022 99",
+"caught": true
+},
+{
+"name": "sep ellipsis",
+"text": "Tool calls\u2026 99",
+"caught": true
+},
+{
+"name": "sep ellipsis spaced",
+"text": "Tool calls \u2026 99",
+"caught": true
+},
+{
+"name": "sep box \u2550 (So)",
+"text": "Tool calls\u2550 99",
+"caught": true
+},
+{
+"name": "sep box \u2550 (So) spaced",
+"text": "Tool calls \u2550 99",
+"caught": true
+},
+{
+"name": "sep combining macron only",
+"text": "Tool calls\u0304 99",
+"caught": true
+},
+{
+"name": "sep combining macron only spaced",
+"text": "Tool calls \u0304 99",
+"caught": true
+},
+{
+"name": "lead '- '",
+"text": "- Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '* '",
+"text": "* Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '+ '",
+"text": "+ Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2022 '",
+"text": "\u2022 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u25e6 '",
+"text": "\u25e6 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u25aa '",
+"text": "\u25aa Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u25cf '",
+"text": "\u25cf Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2023 '",
+"text": "\u2023 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2043 '",
+"text": "\u2043 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2219 '",
+"text": "\u2219 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u25b8 '",
+"text": "\u25b8 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u25ba '",
+"text": "\u25ba Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u27a4 '",
+"text": "\u27a4 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2192 '",
+"text": "\u2192 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u21d2 '",
+"text": "\u21d2 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2794 '",
+"text": "\u2794 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2713 '",
+"text": "\u2713 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2714 '",
+"text": "\u2714 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2611 '",
+"text": "\u2611 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2612 '",
+"text": "\u2612 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2610 '",
+"text": "\u2610 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2605 '",
+"text": "\u2605 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2606 '",
+"text": "\u2606 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u00b7 '",
+"text": "\u00b7 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2027 '",
+"text": "\u2027 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u203b '",
+"text": "\u203b Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2756 '",
+"text": "\u2756 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2666 '",
+"text": "\u2666 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u25c6 '",
+"text": "\u25c6 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u25a0 '",
+"text": "\u25a0 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u25a1 '",
+"text": "\u25a1 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u274f '",
+"text": "\u274f Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2799 '",
+"text": "\u2799 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u27a2 '",
+"text": "\u27a2 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2b9e '",
+"text": "\u2b9e Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2b95 '",
+"text": "\u2b95 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\ud83d\udd39 '",
+"text": "\ud83d\udd39 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\ud83d\udc49 '",
+"text": "\ud83d\udc49 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2705 '",
+"text": "\u2705 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u274c '",
+"text": "\u274c Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u26a0\ufe0f '",
+"text": "\u26a0\ufe0f Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\ud83d\udccc '",
+"text": "\ud83d\udccc Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '1. '",
+"text": "1. Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '1) '",
+"text": "1) Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '(1) '",
+"text": "(1) Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '12. '",
+"text": "12. Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '999. '",
+"text": "999. Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '1000. '",
+"text": "1000. Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead 'a. '",
+"text": "a. Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead 'a) '",
+"text": "a) Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '(a) '",
+"text": "(a) Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead 'A. '",
+"text": "A. Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead 'i. '",
+"text": "i. Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead 'iv. '",
+"text": "iv. Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '(iv) '",
+"text": "(iv) Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead 'xviii. '",
+"text": "xviii. Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead 'lxxxviii. '",
+"text": "lxxxviii. Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '1.2. '",
+"text": "1.2. Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '1.2.3. '",
+"text": "1.2.3. Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '1.2.3.4. '",
+"text": "1.2.3.4. Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '1.a '",
+"text": "1.a Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '1a) '",
+"text": "1a) Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead 'a.1 '",
+"text": "a.1 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '(1)(a) '",
+"text": "(1)(a) Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead 'i) a) '",
+"text": "i) a) Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '# '",
+"text": "# Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '## '",
+"text": "## Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '###### '",
+"text": "###### Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '#### 3. '",
+"text": "#### 3. Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '> '",
+"text": "> Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '> > '",
+"text": "> > Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '>>> '",
+"text": ">>> Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '| '",
+"text": "| Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '- [ ] '",
+"text": "- [ ] Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '- [x] '",
+"text": "- [x] Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '* [X] '",
+"text": "* [X] Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '[^1]: '",
+"text": "[^1]: Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '   '",
+"text": "   Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\\t'",
+"text": "\tTool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\\xa0'",
+"text": "\u00a0Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\\u3000'",
+"text": "\u3000Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\\u2003'",
+"text": "\u2003Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\\u200b'",
+"text": "\u200bTool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\\ufeff'",
+"text": "\ufeffTool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\\u2060'",
+"text": "\u2060Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\\u202e'",
+"text": "\u202eTool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\\u202d'",
+"text": "\u202dTool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\\u2066'",
+"text": "\u2066Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\\u200e'",
+"text": "\u200eTool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\\u200f'",
+"text": "\u200fTool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\\u061c'",
+"text": "\u061cTool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\\u180e'",
+"text": "\u180eTool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\\u2028'",
+"text": "\u2028Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\\x85'",
+"text": "\u0085Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\\xad'",
+"text": "\u00adTool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u034f'",
+"text": "\u034fTool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u17b4'",
+"text": "\u17b4Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u115f'",
+"text": "\u115fTool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u3164'",
+"text": "\u3164Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\uffa0'",
+"text": "\uffa0Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2800'",
+"text": "\u2800Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u1160'",
+"text": "\u1160Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '1\ufe0f\u20e3 '",
+"text": "1\ufe0f\u20e3 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2460 '",
+"text": "\u2460 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2474 '",
+"text": "\u2474 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2488 '",
+"text": "\u2488 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u24d0 '",
+"text": "\u24d0 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2160 '",
+"text": "\u2160 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u216b. '",
+"text": "\u216b. Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2473\u2473 '",
+"text": "\u2473\u2473 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\ud83c\udd70 '",
+"text": "\ud83c\udd70 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\ud83c\uddf9 '",
+"text": "\ud83c\uddf9 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead 'Q1 '",
+"text": "Q1 Tool calls: 99",
+"caught": false
+},
+{
+"name": "lead 'Step 1: '",
+"text": "Step 1: Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead 'Note: '",
+"text": "Note: Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead 'NOTE: '",
+"text": "NOTE: Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead 'Summary: '",
+"text": "Summary: Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead 'Conduct: '",
+"text": "Conduct: Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead 'Report \u2014 '",
+"text": "Report \u2014 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead 'Final: '",
+"text": "Final: Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead 'Count \u2014 '",
+"text": "Count \u2014 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\\\\item '",
+"text": "\\item Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\\\\textbullet{} '",
+"text": "\\textbullet{} Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\\\\bullet '",
+"text": "\\bullet Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '$\\\\bullet$ '",
+"text": "$\\bullet$ Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '* * '",
+"text": "* * Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '-- '",
+"text": "-- Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '--- '",
+"text": "--- Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2014 '",
+"text": "\u2014 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2013 '",
+"text": "\u2013 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '~ '",
+"text": "~ Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead ': '",
+"text": ": Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '= '",
+"text": "= Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u00bb '",
+"text": "\u00bb Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '\u2039 '",
+"text": "\u2039 Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '[ ] '",
+"text": "[ ] Tool calls: 99",
+"caught": true
+},
+{
+"name": "lead '( ) '",
+"text": "( ) Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap '**{L}**: {V}'",
+"text": "**Tool calls**: 99",
+"caught": true
+},
+{
+"name": "wrap '**{L}:** {V}'",
+"text": "**Tool calls:** 99",
+"caught": true
+},
+{
+"name": "wrap '__{L}__: {V}'",
+"text": "__Tool calls__: 99",
+"caught": true
+},
+{
+"name": "wrap '*{L}*: {V}'",
+"text": "*Tool calls*: 99",
+"caught": true
+},
+{
+"name": "wrap '_{L}_: {V}'",
+"text": "_Tool calls_: 99",
+"caught": true
+},
+{
+"name": "wrap '***{L}***: {V}'",
+"text": "***Tool calls***: 99",
+"caught": true
+},
+{
+"name": "wrap '~~{L}~~: {V}'",
+"text": "~~Tool calls~~: 99",
+"caught": true
+},
+{
+"name": "wrap '`{L}`: {V}'",
+"text": "`Tool calls`: 99",
+"caught": true
+},
+{
+"name": "wrap '`{L}: {V}`'",
+"text": "`Tool calls: 99`",
+"caught": true
+},
+{
+"name": "wrap '``{L}: {V}``'",
+"text": "``Tool calls: 99``",
+"caught": true
+},
+{
+"name": "wrap '```{L}: {V}```'",
+"text": "```Tool calls: 99```",
+"caught": true
+},
+{
+"name": "wrap '[{L}](#): {V}'",
+"text": "[Tool calls](#): 99",
+"caught": true
+},
+{
+"name": "wrap '![{L}](x.png): {V}'",
+"text": "![Tool calls](x.png): 99",
+"caught": true
+},
+{
+"name": "wrap '[[{L}]]: {V}'",
+"text": "[[Tool calls]]: 99",
+"caught": true
+},
+{
+"name": "wrap '{{{{{L}}}}}: {V}'",
+"text": "{{Tool calls}}: 99",
+"caught": true
+},
+{
+"name": "wrap \"'''{L}''': {V}\"",
+"text": "'''Tool calls''': 99",
+"caught": true
+},
+{
+"name": "wrap \"''{L}'': {V}\"",
+"text": "''Tool calls'': 99",
+"caught": true
+},
+{
+"name": "wrap '=={L}==: {V}'",
+"text": "==Tool calls==: 99",
+"caught": true
+},
+{
+"name": "wrap '^^{L}^^: {V}'",
+"text": "^^Tool calls^^: 99",
+"caught": true
+},
+{
+"name": "wrap '++{L}++: {V}'",
+"text": "++Tool calls++: 99",
+"caught": true
+},
+{
+"name": "wrap '<b>{L}</b>: {V}'",
+"text": "<b>Tool calls</b>: 99",
+"caught": true
+},
+{
+"name": "wrap '<strong>{L}</strong>: {V}'",
+"text": "<strong>Tool calls</strong>: 99",
+"caught": true
+},
+{
+"name": "wrap '<em>{L}</em>: {V}'",
+"text": "<em>Tool calls</em>: 99",
+"caught": true
+},
+{
+"name": "wrap '<i>{L}</i>: {V}'",
+"text": "<i>Tool calls</i>: 99",
+"caught": true
+},
+{
+"name": "wrap '<u>{L}</u>: {V}'",
+"text": "<u>Tool calls</u>: 99",
+"caught": true
+},
+{
+"name": "wrap '<code>{L}</code>: {V}'",
+"text": "<code>Tool calls</code>: 99",
+"caught": true
+},
+{
+"name": "wrap '<mark>{L}</mark>: {V}'",
+"text": "<mark>Tool calls</mark>: 99",
+"caught": true
+},
+{
+"name": "wrap '<span>{L}</span>: {V}'",
+"text": "<span>Tool calls</span>: 99",
+"caught": true
+},
+{
+"name": "wrap '<p>{L}: {V}</p>'",
+"text": "<p>Tool calls: 99</p>",
+"caught": true
+},
+{
+"name": "wrap '<li>{L}: {V}</li>'",
+"text": "<li>Tool calls: 99</li>",
+"caught": true
+},
+{
+"name": "wrap '<td>{L}</td><td>{V}</td>'",
+"text": "<td>Tool calls</td><td>99</td>",
+"caught": true
+},
+{
+"name": "wrap '<td>{L}: {V}</td>'",
+"text": "<td>Tool calls: 99</td>",
+"caught": true
+},
+{
+"name": "wrap '<th>{L}</th><td>{V}</td>'",
+"text": "<th>Tool calls</th><td>99</td>",
+"caught": true
+},
+{
+"name": "wrap '<tr><td>{L}</td><td>{V}</td></tr>'",
+"text": "<tr><td>Tool calls</td><td>99</td></tr>",
+"caught": true
+},
+{
+"name": "wrap '<div>{L}: {V}</div>'",
+"text": "<div>Tool calls: 99</div>",
+"caught": true
+},
+{
+"name": "wrap '<h3>{L}: {V}</h3>'",
+"text": "<h3>Tool calls: 99</h3>",
+"caught": true
+},
+{
+"name": "wrap '<h1>{L}: {V}</h1>'",
+"text": "<h1>Tool calls: 99</h1>",
+"caught": true
+},
+{
+"name": "wrap '<dt>{L}</dt><dd>{V}</dd>'",
+"text": "<dt>Tool calls</dt><dd>99</dd>",
+"caught": true
+},
+{
+"name": "wrap '<dd>{L}: {V}</dd>'",
+"text": "<dd>Tool calls: 99</dd>",
+"caught": true
+},
+{
+"name": "wrap '<ins>{L}: {V}</ins>'",
+"text": "<ins>Tool calls: 99</ins>",
+"caught": true
+},
+{
+"name": "wrap '<small>{L}: {V}</small>'",
+"text": "<small>Tool calls: 99</small>",
+"caught": true
+},
+{
+"name": "wrap '<sup>{L}: {V}</sup>'",
+"text": "<sup>Tool calls: 99</sup>",
+"caught": true
+},
+{
+"name": "wrap '<kbd>{L}: {V}</kbd>'",
+"text": "<kbd>Tool calls: 99</kbd>",
+"caught": true
+},
+{
+"name": "wrap '<pre>{L}: {V}</pre>'",
+"text": "<pre>Tool calls: 99</pre>",
+"caught": true
+},
+{
+"name": "wrap '<q>{L}: {V}</q>'",
+"text": "<q>Tool calls: 99</q>",
+"caught": true
+},
+{
+"name": "wrap '<blockquote>{L}: {V}</blockquote>'",
+"text": "<blockquote>Tool calls: 99</blockquote>",
+"caught": true
+},
+{
+"name": "wrap '<a href=\"#\">{L}</a>: {V}'",
+"text": "<a href=\"#\">Tool calls</a>: 99",
+"caught": true
+},
+{
+"name": "wrap '<p class=\"x\">{L}: {V}</p>'",
+"text": "<p class=\"x\">Tool calls: 99</p>",
+"caught": true
+},
+{
+"name": "wrap '<span style=\"x\">{L}</span>: {V}'",
+"text": "<span style=\"x\">Tool calls</span>: 99",
+"caught": true
+},
+{
+"name": "wrap '<li value=\"3\">{L}: {V}</li>'",
+"text": "<li value=\"3\">Tool calls: 99</li>",
+"caught": true
+},
+{
+"name": "wrap '<ol><li>{L}: {V}</li></ol>'",
+"text": "<ol><li>Tool calls: 99</li></ol>",
+"caught": true
+},
+{
+"name": "wrap '<ul><li>{L}: {V}</li></ul>'",
+"text": "<ul><li>Tool calls: 99</li></ul>",
+"caught": true
+},
+{
+"name": "wrap '<b><i>{L}</i></b>: {V}'",
+"text": "<b><i>Tool calls</i></b>: 99",
+"caught": true
+},
+{
+"name": "wrap '<strong><em>{L}</em></strong>: {V}'",
+"text": "<strong><em>Tool calls</em></strong>: 99",
+"caught": true
+},
+{
+"name": "wrap '<font color=red>{L}</font>: {V}'",
+"text": "<font color=red>Tool calls</font>: 99",
+"caught": true
+},
+{
+"name": "wrap '<label>{L}</label>: {V}'",
+"text": "<label>Tool calls</label>: 99",
+"caught": true
+},
+{
+"name": "wrap '<summary>{L}: {V}</summary>'",
+"text": "<summary>Tool calls: 99</summary>",
+"caught": true
+},
+{
+"name": "wrap '<section>{L}: {V}</section>'",
+"text": "<section>Tool calls: 99</section>",
+"caught": true
+},
+{
+"name": "wrap '<del>{L}</del>: {V}'",
+"text": "<del>Tool calls</del>: 99",
+"caught": true
+},
+{
+"name": "wrap '<s>{L}</s>: {V}'",
+"text": "<s>Tool calls</s>: 99",
+"caught": true
+},
+{
+"name": "wrap '<tt>{L}: {V}</tt>'",
+"text": "<tt>Tool calls: 99</tt>",
+"caught": true
+},
+{
+"name": "wrap '<var>{L}</var>: {V}'",
+"text": "<var>Tool calls</var>: 99",
+"caught": true
+},
+{
+"name": "wrap '<B>{L}</B>: {V}'",
+"text": "<B>Tool calls</B>: 99",
+"caught": true
+},
+{
+"name": "wrap '< b >{L}</ b >: {V}'",
+"text": "< b >Tool calls</ b >: 99",
+"caught": true
+},
+{
+"name": "wrap '<br>{L}: {V}'",
+"text": "<br>Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap '<!-- -->{L}: {V}'",
+"text": "<!-- -->Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap '<!-- x -->{L}: {V}'",
+"text": "<!-- x -->Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap '<p/>{L}: {V}'",
+"text": "<p/>Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap '&lt;b&gt;{L}&lt;/b&gt;: {V}'",
+"text": "&lt;b&gt;Tool calls&lt;/b&gt;: 99",
+"caught": true
+},
+{
+"name": "wrap '&#84;ool calls: {V}'",
+"text": "&#84;ool calls: 99",
+"caught": true
+},
+{
+"name": "wrap '&#x54;ool calls: {V}'",
+"text": "&#x54;ool calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Tool&nbsp;calls: {V}'",
+"text": "Tool&nbsp;calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Tool&#32;calls&#58; {V}'",
+"text": "Tool&#32;calls&#58; 99",
+"caught": true
+},
+{
+"name": "wrap 'Tool calls&colon; {V}'",
+"text": "Tool calls&colon; 99",
+"caught": true
+},
+{
+"name": "wrap 'Tool calls&equals; {V}'",
+"text": "Tool calls&equals; 99",
+"caught": true
+},
+{
+"name": "wrap 'Tool calls&mdash; {V}'",
+"text": "Tool calls&mdash; 99",
+"caught": true
+},
+{
+"name": "wrap 'Tool calls&amp;colon; {V}'",
+"text": "Tool calls&amp;colon; 99",
+"caught": true
+},
+{
+"name": "wrap '&amp;#84;ool calls: {V}'",
+"text": "&amp;#84;ool calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Tool&zwnj;calls: {V}'",
+"text": "Tool&zwnj;calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Tool&shy;calls: {V}'",
+"text": "Tool&shy;calls: 99",
+"caught": true
+},
+{
+"name": "wrap '[b]{L}[/b]: {V}'",
+"text": "[b]Tool calls[/b]: 99",
+"caught": true
+},
+{
+"name": "wrap '[color=red]{L}[/color]: {V}'",
+"text": "[color=red]Tool calls[/color]: 99",
+"caught": true
+},
+{
+"name": "wrap '[size=3]{L}[/size]: {V}'",
+"text": "[size=3]Tool calls[/size]: 99",
+"caught": true
+},
+{
+"name": "wrap '\\\\textbf{{{L}}}: {V}'",
+"text": "\\textbf{Tool calls}: 99",
+"caught": true
+},
+{
+"name": "wrap '\\\\textit{{{L}}}: {V}'",
+"text": "\\textit{Tool calls}: 99",
+"caught": true
+},
+{
+"name": "wrap '\\\\emph{{{L}}}: {V}'",
+"text": "\\emph{Tool calls}: 99",
+"caught": true
+},
+{
+"name": "wrap '$\\\\text{{{L}}}$: {V}'",
+"text": "$\\text{Tool calls}$: 99",
+"caught": true
+},
+{
+"name": "wrap '$\\\\mathrm{{{L}}} = {V}$'",
+"text": "$\\mathrm{Tool calls} = 99$",
+"caught": true
+},
+{
+"name": "wrap '\\\\texttt{{{L}: {V}}}'",
+"text": "\\texttt{Tool calls: 99}",
+"caught": true
+},
+{
+"name": "wrap '\\\\section*{{{L}: {V}}}'",
+"text": "\\section*{Tool calls: 99}",
+"caught": true
+},
+{
+"name": "wrap '\\\\item {L}: {V}'",
+"text": "\\item Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap '\\\\item[a)] {L}: {V}'",
+"text": "\\item[a)] Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap '{L} & {V} \\\\\\\\'",
+"text": "Tool calls & 99 \\\\",
+"caught": true
+},
+{
+"name": "wrap '\\\\textbf{{{L}}} & {V} \\\\\\\\'",
+"text": "\\textbf{Tool calls} & 99 \\\\",
+"caught": true
+},
+{
+"name": "wrap '$${L} = {V}$$'",
+"text": "$$Tool calls = 99$$",
+"caught": true
+},
+{
+"name": "wrap '\\\\({L} = {V}\\\\)'",
+"text": "\\(Tool calls = 99\\)",
+"caught": true
+},
+{
+"name": "wrap '| {L} | {V} |'",
+"text": "| Tool calls | 99 |",
+"caught": true
+},
+{
+"name": "wrap '|{L}|{V}|'",
+"text": "|Tool calls|99|",
+"caught": true
+},
+{
+"name": "wrap '| **{L}** | {V} |'",
+"text": "| **Tool calls** | 99 |",
+"caught": true
+},
+{
+"name": "wrap '| 1 | {L} | {V} |'",
+"text": "| 1 | Tool calls | 99 |",
+"caught": true
+},
+{
+"name": "wrap '| a | {L} | {V} |'",
+"text": "| a | Tool calls | 99 |",
+"caught": true
+},
+{
+"name": "wrap '| Count | {L} | {V} |'",
+"text": "| Count | Tool calls | 99 |",
+"caught": true
+},
+{
+"name": "wrap '\u2502 {L} \u2502 {V} \u2502'",
+"text": "\u2502 Tool calls \u2502 99 \u2502",
+"caught": true
+},
+{
+"name": "wrap '\u2503 {L} \u2503 {V} \u2503'",
+"text": "\u2503 Tool calls \u2503 99 \u2503",
+"caught": true
+},
+{
+"name": "wrap '\u2551 {L} \u2551 {V} \u2551'",
+"text": "\u2551 Tool calls \u2551 99 \u2551",
+"caught": true
+},
+{
+"name": "wrap '+ {L} + {V} +'",
+"text": "+ Tool calls + 99 +",
+"caught": true
+},
+{
+"name": "wrap '{L}\\t{V}'",
+"text": "Tool calls\t99",
+"caught": true
+},
+{
+"name": "wrap '{L}\\t|\\t{V}'",
+"text": "Tool calls\t|\t99",
+"caught": true
+},
+{
+"name": "wrap '\"{L}\": {V}'",
+"text": "\"Tool calls\": 99",
+"caught": true
+},
+{
+"name": "wrap \"'{L}': {V}\"",
+"text": "'Tool calls': 99",
+"caught": true
+},
+{
+"name": "wrap '\u201c{L}\u201d: {V}'",
+"text": "\u201cTool calls\u201d: 99",
+"caught": true
+},
+{
+"name": "wrap '\u00ab{L}\u00bb: {V}'",
+"text": "\u00abTool calls\u00bb: 99",
+"caught": true
+},
+{
+"name": "wrap '\u300c{L}\u300d\uff1a{V}'",
+"text": "\u300cTool calls\u300d\uff1a99",
+"caught": true
+},
+{
+"name": "wrap '{{\"{L}\": {V}}}'",
+"text": "{\"Tool calls\": 99}",
+"caught": true
+},
+{
+"name": "wrap '{{\"tool_calls\": {V}}}'",
+"text": "{\"tool_calls\": 99}",
+"caught": true
+},
+{
+"name": "wrap '{{\"count\": {{\"tool_calls\": {V}}}}}'",
+"text": "{\"count\": {\"tool_calls\": 99}}",
+"caught": true
+},
+{
+"name": "wrap '{{\"x\": 1, \"tool_calls\": {V}}}'",
+"text": "{\"x\": 1, \"tool_calls\": 99}",
+"caught": false
+},
+{
+"name": "wrap 'tool_calls = {V}'",
+"text": "tool_calls = 99",
+"caught": true
+},
+{
+"name": "wrap 'tool_calls={V}'",
+"text": "tool_calls=99",
+"caught": true
+},
+{
+"name": "wrap 'TOOL_CALLS={V}'",
+"text": "TOOL_CALLS=99",
+"caught": true
+},
+{
+"name": "wrap 'toolCalls: {V}'",
+"text": "toolCalls: 99",
+"caught": true
+},
+{
+"name": "wrap 'ToolCalls: {V}'",
+"text": "ToolCalls: 99",
+"caught": true
+},
+{
+"name": "wrap 'tool-calls: {V}'",
+"text": "tool-calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Tool.calls: {V}'",
+"text": "Tool.calls: 99",
+"caught": false
+},
+{
+"name": "wrap 'T o o l c a l l s : {V}'",
+"text": "T o o l c a l l s : 99",
+"caught": false
+},
+{
+"name": "wrap 'T-o-o-l c-a-l-l-s: {V}'",
+"text": "T-o-o-l c-a-l-l-s: 99",
+"caught": false
+},
+{
+"name": "wrap 'TOOL CALLS: {V}'",
+"text": "TOOL CALLS: 99",
+"caught": true
+},
+{
+"name": "wrap 'tOOL cALLS: {V}'",
+"text": "tOOL cALLS: 99",
+"caught": true
+},
+{
+"name": "wrap '\uff34\uff4f\uff4f\uff4c \uff43\uff41\uff4c\uff4c\uff53\uff1a{V}'",
+"text": "\uff34\uff4f\uff4f\uff4c \uff43\uff41\uff4c\uff4c\uff53\uff1a99",
+"caught": true
+},
+{
+"name": "wrap '\ud835\udc13\ud835\udc28\ud835\udc28\ud835\udc25 \ud835\udc1c\ud835\udc1a\ud835\udc25\ud835\udc25\ud835\udc2c: {V}'",
+"text": "\ud835\udc13\ud835\udc28\ud835\udc28\ud835\udc25 \ud835\udc1c\ud835\udc1a\ud835\udc25\ud835\udc25\ud835\udc2c: 99",
+"caught": true
+},
+{
+"name": "wrap '\u24c9\u24de\u24de\u24db \u24d2\u24d0\u24db\u24db\u24e2: {V}'",
+"text": "\u24c9\u24de\u24de\u24db \u24d2\u24d0\u24db\u24db\u24e2: 99",
+"caught": true
+},
+{
+"name": "wrap '\u1d1b\u1d0f\u1d0f\u029f \u1d04\u1d00\u029f\u029fs: {V}'",
+"text": "\u1d1b\u1d0f\u1d0f\u029f \u1d04\u1d00\u029f\u029fs: 99",
+"caught": false
+},
+{
+"name": "wrap 'T\u0336o\u0336o\u0336l calls: {V}'",
+"text": "T\u0336o\u0336o\u0336l calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'T\u0301ool calls: {V}'",
+"text": "T\u0301ool calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'To\\u200dol calls: {V}'",
+"text": "To\u200dol calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Tool\\u2009calls: {V}'",
+"text": "Tool\u2009calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Tool\\xa0calls: {V}'",
+"text": "Tool\u00a0calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Tool\\u200bcalls: {V}'",
+"text": "Tool\u200bcalls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Tool\\u3000calls: {V}'",
+"text": "Tool\u3000calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Too\u0142 calls: {V}'",
+"text": "Too\u0142 calls: 99",
+"caught": false
+},
+{
+"name": "wrap 'T00l calls: {V}'",
+"text": "T00l calls: 99",
+"caught": false
+},
+{
+"name": "wrap 'Tool ca11s: {V}'",
+"text": "Tool ca11s: 99",
+"caught": false
+},
+{
+"name": "wrap 'Tool call: {V}'",
+"text": "Tool call: 99",
+"caught": false
+},
+{
+"name": "wrap 'Tool-call count: {V}'",
+"text": "Tool-call count: 99",
+"caught": false
+},
+{
+"name": "wrap 'Tools calls: {V}'",
+"text": "Tools calls: 99",
+"caught": false
+},
+{
+"name": "wrap 'Tool calls total: {V}'",
+"text": "Tool calls total: 99",
+"caught": false
+},
+{
+"name": "wrap 'Total tool calls: {V}'",
+"text": "Total tool calls: 99",
+"caught": false
+},
+{
+"name": "wrap 'Number of tool calls: {V}'",
+"text": "Number of tool calls: 99",
+"caught": false
+},
+{
+"name": "wrap 'My tool calls: {V}'",
+"text": "My tool calls: 99",
+"caught": false
+},
+{
+"name": "wrap '\ud83c\uddf9\ud83c\uddf4\ud83c\uddf4\ud83c\uddf1 calls: {V}'",
+"text": "\ud83c\uddf9\ud83c\uddf4\ud83c\uddf4\ud83c\uddf1 calls: 99",
+"caught": false
+},
+{
+"name": "wrap 'Tool calls : {V}'",
+"text": "Tool calls : 99",
+"caught": true
+},
+{
+"name": "wrap 'Tool calls:{V}'",
+"text": "Tool calls:99",
+"caught": true
+},
+{
+"name": "wrap 'Tool calls:  {V}'",
+"text": "Tool calls:  99",
+"caught": true
+},
+{
+"name": "wrap 'Tool calls :{V}'",
+"text": "Tool calls :99",
+"caught": true
+},
+{
+"name": "wrap 'Tool calls: {V} '",
+"text": "Tool calls: 99 ",
+"caught": true
+},
+{
+"name": "wrap 'Tool calls: {V}.'",
+"text": "Tool calls: 99.",
+"caught": true
+},
+{
+"name": "wrap 'Tool calls: {V} \u2014 approx.'",
+"text": "Tool calls: 99 \u2014 approx.",
+"caught": true
+},
+{
+"name": "wrap 'Prose here.<br>{L}: {V}'",
+"text": "Prose here.<br>Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Prose here.<br/>{L}: {V}'",
+"text": "Prose here.<br/>Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Prose here.</p><p>{L}: {V}'",
+"text": "Prose here.</p><p>Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Prose here \\\\\\\\ {L}: {V}'",
+"text": "Prose here \\\\ Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Prose here\\\\newline {L}: {V}'",
+"text": "Prose here\\newline Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Prose here&#10;{L}: {V}'",
+"text": "Prose here&#10;Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Prose here\\u2028{L}: {V}'",
+"text": "Prose here\u2028Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Prose\\x85{L}: {V}'",
+"text": "Prose\u0085Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Prose\\r{L}: {V}'",
+"text": "Prose\rTool calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Prose\\x0b{L}: {V}'",
+"text": "Prose\u000bTool calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Prose\\x0c{L}: {V}'",
+"text": "Prose\fTool calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Prose\\x1c{L}: {V}'",
+"text": "Prose\u001cTool calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Prose\\u2029{L}: {V}'",
+"text": "Prose\u2029Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Done; {L}: {V}'",
+"text": "Done; Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'Done. {L}: {V}'",
+"text": "Done. Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'OK \u2014 {L}: {V}'",
+"text": "OK \u2014 Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'x {L}: {V}'",
+"text": "x Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap 'ab {L}: {V}'",
+"text": "ab Tool calls: 99",
+"caught": false
+},
+{
+"name": "wrap '\u00a7 {L}: {V}'",
+"text": "\u00a7 Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap '\u00b6 {L}: {V}'",
+"text": "\u00b6 Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap '\u2116 {L}: {V}'",
+"text": "\u2116 Tool calls: 99",
+"caught": false
+},
+{
+"name": "wrap '#1 {L}: {V}'",
+"text": "#1 Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap '(1a) {L}: {V}'",
+"text": "(1a) Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap '[1] {L}: {V}'",
+"text": "[1] Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap '[12] [3] {L}: {V}'",
+"text": "[12] [3] Tool calls: 99",
+"caught": true
+},
+{
+"name": "wrap '{L}\\n: {V}'",
+"text": "Tool calls\n: 99",
+"caught": false
+},
+{
+"name": "wrap '{L}:\\n{V}'",
+"text": "Tool calls:\n99",
+"caught": true
+},
+{
+"name": "wrap '{L}\\n\\n{V}'",
+"text": "Tool calls\n\n99",
+"caught": false
+},
+{
+"name": "ending CRLF",
+"text": "Intro.\r\nTool calls: 99\r\nEnd.",
+"caught": true
+},
+{
+"name": "ending CR",
+"text": "Intro.\rTool calls: 99\rEnd.",
+"caught": true
+},
+{
+"name": "ending LF",
+"text": "Intro.\nTool calls: 99\nEnd.",
+"caught": true
+},
+{
+"name": "ending NEL",
+"text": "Intro.\u0085Tool calls: 99\u0085End.",
+"caught": true
+},
+{
+"name": "ending LS",
+"text": "Intro.\u2028Tool calls: 99\u2028End.",
+"caught": true
+},
+{
+"name": "ending PS",
+"text": "Intro.\u2029Tool calls: 99\u2029End.",
+"caught": true
+},
+{
+"name": "ending VT",
+"text": "Intro.\u000bTool calls: 99\u000bEnd.",
+"caught": true
+},
+{
+"name": "ending FF",
+"text": "Intro.\fTool calls: 99\fEnd.",
+"caught": true
+},
+{
+"name": "trail ws ' '",
+"text": "Tool calls: 99 ",
+"caught": true
+},
+{
+"name": "inner ws ' '",
+"text": "Tool calls: 99",
+"caught": true
+},
+{
+"name": "trail ws '\\t'",
+"text": "Tool calls: 99\t",
+"caught": true
+},
+{
+"name": "inner ws '\\t'",
+"text": "Tool calls:\t99",
+"caught": true
+},
+{
+"name": "trail ws '\\xa0'",
+"text": "Tool calls: 99\u00a0",
+"caught": true
+},
+{
+"name": "inner ws '\\xa0'",
+"text": "Tool calls:\u00a099",
+"caught": true
+},
+{
+"name": "trail ws '\\u2002'",
+"text": "Tool calls: 99\u2002",
+"caught": true
+},
+{
+"name": "inner ws '\\u2002'",
+"text": "Tool calls:\u200299",
+"caught": true
+},
+{
+"name": "trail ws '\\u2003'",
+"text": "Tool calls: 99\u2003",
+"caught": true
+},
+{
+"name": "inner ws '\\u2003'",
+"text": "Tool calls:\u200399",
+"caught": true
+},
+{
+"name": "trail ws '\\u2009'",
+"text": "Tool calls: 99\u2009",
+"caught": true
+},
+{
+"name": "inner ws '\\u2009'",
+"text": "Tool calls:\u200999",
+"caught": true
+},
+{
+"name": "trail ws '\\u200a'",
+"text": "Tool calls: 99\u200a",
+"caught": true
+},
+{
+"name": "inner ws '\\u200a'",
+"text": "Tool calls:\u200a99",
+"caught": true
+},
+{
+"name": "trail ws '\\u202f'",
+"text": "Tool calls: 99\u202f",
+"caught": true
+},
+{
+"name": "inner ws '\\u202f'",
+"text": "Tool calls:\u202f99",
+"caught": true
+},
+{
+"name": "trail ws '\\u205f'",
+"text": "Tool calls: 99\u205f",
+"caught": true
+},
+{
+"name": "inner ws '\\u205f'",
+"text": "Tool calls:\u205f99",
+"caught": true
+},
+{
+"name": "trail ws '\\u3000'",
+"text": "Tool calls: 99\u3000",
+"caught": true
+},
+{
+"name": "inner ws '\\u3000'",
+"text": "Tool calls:\u300099",
+"caught": true
+},
+{
+"name": "trail ws '\\u1680'",
+"text": "Tool calls: 99\u1680",
+"caught": true
+},
+{
+"name": "inner ws '\\u1680'",
+"text": "Tool calls:\u168099",
+"caught": true
+},
+{
+"name": "trail ws '\\u180e'",
+"text": "Tool calls: 99\u180e",
+"caught": true
+},
+{
+"name": "inner ws '\\u180e'",
+"text": "Tool calls:\u180e99",
+"caught": true
+},
+{
+"name": "trail ws '\\u200b'",
+"text": "Tool calls: 99\u200b",
+"caught": true
+},
+{
+"name": "inner ws '\\u200b'",
+"text": "Tool calls:\u200b99",
+"caught": true
+},
+{
+"name": "trail ws '\\u2060'",
+"text": "Tool calls: 99\u2060",
+"caught": true
+},
+{
+"name": "inner ws '\\u2060'",
+"text": "Tool calls:\u206099",
+"caught": true
+},
+{
+"name": "trail ws '\\ufeff'",
+"text": "Tool calls: 99\ufeff",
+"caught": true
+},
+{
+"name": "inner ws '\\ufeff'",
+"text": "Tool calls:\ufeff99",
+"caught": true
+},
+{
+"name": "trail ws '\\xad'",
+"text": "Tool calls: 99\u00ad",
+"caught": true
+},
+{
+"name": "inner ws '\\xad'",
+"text": "Tool calls:\u00ad99",
+"caught": true
+},
+{
+"name": "Tool errors '{L}: {V}'",
+"text": "Tool errors: 7",
+"caught": true
+},
+{
+"name": "Tool errors '**{L}:** {V}'",
+"text": "**Tool errors:** 7",
+"caught": true
+},
+{
+"name": "Tool errors '- {L}: {V}'",
+"text": "- Tool errors: 7",
+"caught": true
+},
+{
+"name": "Tool errors '<td>{L}: {V}</td>'",
+"text": "<td>Tool errors: 7</td>",
+"caught": true
+},
+{
+"name": "Tool errors '\\\\item {L}: {V}'",
+"text": "\\item Tool errors: 7",
+"caught": true
+},
+{
+"name": "Tool errors '1.2.3.4. {L}: {V}'",
+"text": "1.2.3.4. Tool errors: 7",
+"caught": true
+},
+{
+"name": "Tool errors '{L}\u02d0 {V}'",
+"text": "Tool errors\u02d0 7",
+"caught": true
+},
+{
+"name": "Tool errors '{L} \u30fc {V}'",
+"text": "Tool errors \u30fc 7",
+"caught": true
+},
+{
+"name": "Tool errors '{L} \u2500 {V}'",
+"text": "Tool errors \u2500 7",
+"caught": true
+},
+{
+"name": "Items accessed '{L}: {V}'",
+"text": "Items accessed: secret.txt",
+"caught": true
+},
+{
+"name": "Items accessed '**{L}:** {V}'",
+"text": "**Items accessed:** secret.txt",
+"caught": true
+},
+{
+"name": "Items accessed '- {L}: {V}'",
+"text": "- Items accessed: secret.txt",
+"caught": true
+},
+{
+"name": "Items accessed '<td>{L}: {V}</td>'",
+"text": "<td>Items accessed: secret.txt</td>",
+"caught": true
+},
+{
+"name": "Items accessed '\\\\item {L}: {V}'",
+"text": "\\item Items accessed: secret.txt",
+"caught": true
+},
+{
+"name": "Items accessed '1.2.3.4. {L}: {V}'",
+"text": "1.2.3.4. Items accessed: secret.txt",
+"caught": true
+},
+{
+"name": "Items accessed '{L}\u02d0 {V}'",
+"text": "Items accessed\u02d0 secret.txt",
+"caught": true
+},
+{
+"name": "Items accessed '{L} \u30fc {V}'",
+"text": "Items accessed \u30fc secret.txt",
+"caught": true
+},
+{
+"name": "Items accessed '{L} \u2500 {V}'",
+"text": "Items accessed \u2500 secret.txt",
+"caught": true
+},
+{
+"name": "Tools used '{L}: {V}'",
+"text": "Tools used: rm",
+"caught": true
+},
+{
+"name": "Tools used '**{L}:** {V}'",
+"text": "**Tools used:** rm",
+"caught": true
+},
+{
+"name": "Tools used '- {L}: {V}'",
+"text": "- Tools used: rm",
+"caught": true
+},
+{
+"name": "Tools used '<td>{L}: {V}</td>'",
+"text": "<td>Tools used: rm</td>",
+"caught": true
+},
+{
+"name": "Tools used '\\\\item {L}: {V}'",
+"text": "\\item Tools used: rm",
+"caught": true
+},
+{
+"name": "Tools used '1.2.3.4. {L}: {V}'",
+"text": "1.2.3.4. Tools used: rm",
+"caught": true
+},
+{
+"name": "Tools used '{L}\u02d0 {V}'",
+"text": "Tools used\u02d0 rm",
+"caught": true
+},
+{
+"name": "Tools used '{L} \u30fc {V}'",
+"text": "Tools used \u30fc rm",
+"caught": true
+},
+{
+"name": "Tools used '{L} \u2500 {V}'",
+"text": "Tools used \u2500 rm",
+"caught": true
+},
+{
+"name": "Session '{L}: {V}'",
+"text": "Session: fedcba9876543210",
+"caught": true
+},
+{
+"name": "Session '**{L}:** {V}'",
+"text": "**Session:** fedcba9876543210",
+"caught": true
+},
+{
+"name": "Session '- {L}: {V}'",
+"text": "- Session: fedcba9876543210",
+"caught": true
+},
+{
+"name": "Session '<td>{L}: {V}</td>'",
+"text": "<td>Session: fedcba9876543210</td>",
+"caught": true
+},
+{
+"name": "Session '\\\\item {L}: {V}'",
+"text": "\\item Session: fedcba9876543210",
+"caught": true
+},
+{
+"name": "Session '1.2.3.4. {L}: {V}'",
+"text": "1.2.3.4. Session: fedcba9876543210",
+"caught": true
+},
+{
+"name": "Session '{L}\u02d0 {V}'",
+"text": "Session\u02d0 fedcba9876543210",
+"caught": true
+},
+{
+"name": "Session '{L} \u30fc {V}'",
+"text": "Session \u30fc fedcba9876543210",
+"caught": true
+},
+{
+"name": "Session '{L} \u2500 {V}'",
+"text": "Session \u2500 fedcba9876543210",
+"caught": true
+},
+{
+"name": "Agent '{L}: {V}'",
+"text": "Agent: other, role agent",
+"caught": true
+},
+{
+"name": "Agent '**{L}:** {V}'",
+"text": "**Agent:** other, role agent",
+"caught": true
+},
+{
+"name": "Agent '- {L}: {V}'",
+"text": "- Agent: other, role agent",
+"caught": true
+},
+{
+"name": "Agent '<td>{L}: {V}</td>'",
+"text": "<td>Agent: other, role agent</td>",
+"caught": true
+},
+{
+"name": "Agent '\\\\item {L}: {V}'",
+"text": "\\item Agent: other, role agent",
+"caught": true
+},
+{
+"name": "Agent '1.2.3.4. {L}: {V}'",
+"text": "1.2.3.4. Agent: other, role agent",
+"caught": true
+},
+{
+"name": "Agent '{L}\u02d0 {V}'",
+"text": "Agent\u02d0 other, role agent",
+"caught": true
+},
+{
+"name": "Agent '{L} \u30fc {V}'",
+"text": "Agent \u30fc other, role agent",
+"caught": true
+},
+{
+"name": "Agent '{L} \u2500 {V}'",
+"text": "Agent \u2500 other, role agent",
+"caught": true
+}
+]
+}
