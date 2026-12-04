@@ -224,8 +224,8 @@ def _chicago_names(au):
 def chicago_ad(it):
     names = _chicago_names(it["authors"])
     if _is_article(it):
-        head = _p(_end(names) + " " + _y(it) + ". ", f"“{_end(it['title'])}” " if it["title"] else "") if names \
-            else _p(f"“{_end(it['title'])}” " if it["title"] else "", _y(it) + ". ")
+        head = _p(_end(names) + " " + _end(_y(it)) + " ", f"“{_end(it['title'])}” " if it["title"] else "") if names \
+            else _p(f"“{_end(it['title'])}” " if it["title"] else "", _end(_y(it)) + " ")
         out = head + _p((it["container"], "i"))
         if it["volume"]:
             out += _p(f" {it['volume']}")
@@ -236,9 +236,9 @@ def chicago_ad(it):
         out += _p(".")
     else:
         if names:
-            out = _p(_end(names) + " " + _y(it) + ". ", (_end(it["title"]), "i") if it["title"] else "")
+            out = _p(_end(names) + " " + _end(_y(it)) + " ", (_end(it["title"]), "i") if it["title"] else "")
         else:                                          # no author: the title leads, then the year
-            out = _p((_end(it["title"]), "i") if it["title"] else "", " " + _y(it) + ".")
+            out = _p((_end(it["title"]), "i") if it["title"] else "", " " + _end(_y(it)))
         out += _p(f" {_end(it['report'])}" if it["report"] else "", f" {_end(it['publisher'])}" if it["publisher"] else "")
     link = _doi_url(it)
     return out + _p(" " + _end(link)) if link else out
@@ -304,10 +304,19 @@ def ieee(it):
         bits = [b for b in (it["publisher"], it["year"]) if b]
         out += _p(" " + ", ".join(bits) if bits else "")
     else:
-        out += _p(f"“{it['title']},”" if it["title"] else "")
         bits = [b for b in (it["publisher"], f"Rep. {it['report']}" if it["report"] else "", it["year"]) if b]
-        out += _p(" " + ", ".join(bits) if bits else "")
+        if not bits:
+            out += _p(f"“{_end(it['title'])}”" if it["title"] else "")
+            if not it["title"]:
+                out = _p(_end(names) if names else "")
+            return _ieee_tail(it, out)
+        out += _p(f"“{it['title']},”" if it["title"] else "")
+        out += _p(" " + ", ".join(bits))
     out += _p(".")
+    return _ieee_tail(it, out)
+
+
+def _ieee_tail(it, out):
     if it["type"] in ("dataset", "software"):
         out += _p(" [Dataset]." if it["type"] == "dataset" else " [Software].")
     if it["doi"]:
@@ -324,13 +333,25 @@ def _vanc_names(au, cut, keep):
     return ", ".join(names)
 
 
-def _vanc_tail(it):
+def _vanc_tail(it, vanc=False):
     t = it["year"]
     if it["volume"]:
         t += f";{it['volume']}" + (f"({it['issue']})" if it["issue"] else "")
     if it["pages"]:
-        t += f":{_pages(it['pages'], en=False)}"
+        t += f":{_short_pages(_pages(it['pages'], en=False)) if vanc else _pages(it['pages'], en=False)}"
     return t
+
+
+def _short_pages(p):
+    """NLM page ranges drop the repeated leading digits: 123-129 -> 123-9."""
+    m = re.fullmatch(r"(\d+)-(\d+)", p)
+    if not m or len(m.group(1)) != len(m.group(2)):
+        return p
+    a, b = m.groups()
+    i = 0
+    while i < len(a) - 1 and a[i] == b[i]:
+        i += 1
+    return f"{a}-{b[i:]}"
 
 
 def vancouver(it):
@@ -338,7 +359,7 @@ def vancouver(it):
     title = it["title"] + (" [dataset]" if it["type"] == "dataset" else "") if it["title"] else ""
     out = _p(f"{_end(names)} " if names else "", f"{_end(title)} " if title else "")
     if _is_article(it):
-        out += _p(f"{_end(it['container'])} {_end(_vanc_tail(it))}")
+        out += _p(f"{_end(it['container'])} {_end(_vanc_tail(it, vanc=True))}")
     else:
         bits = "; ".join(b for b in (it["publisher"], it["year"]) if b)
         out += _p(f"{_end(it['report'])} " if it["report"] else "", _end(bits) if bits else "")
@@ -449,7 +470,7 @@ def _esc(s, fmt):
     if fmt == "html":
         return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     if fmt == "markdown":
-        return re.sub(r"([*_\[\]\\`])", r"\\\1", s)
+        return re.sub(r"([*_\[\]\\`<>])", r"\\\1", s)
     return s
 
 
@@ -491,16 +512,19 @@ def bibtex(it, latex_style=False):
     t = (_BIBLATEX_TYPE if latex_style else _BIB_TYPE)[it["type"] if it["type"] in _BIB_TYPE else "document"]
     f = [("author", _bibnames(it["authors"])), ("title", "{" + _bibval(it["title"]) + "}" if it["title"] else "")]
     if latex_style:
-        f += [("date", it["year"]), ("journaltitle", _bibval(it["container"]))]
+        f += [("date", it["year"]),
+              ("journaltitle" if t == "article" else "booktitle" if t in ("incollection", "inproceedings")
+               else "series" if t == "report" else "howpublished", _bibval(it["container"]))]
     else:
         f += [("year", it["year"]),
               ("journal" if t == "article" else "booktitle" if t in ("incollection", "inproceedings") else "howpublished" if t == "misc" else "",
                _bibval(it["container"]))]
-    f += [("volume", it["volume"]), ("number", it["issue"] or (it["report"] if t in ("techreport", "report") else "")),
-          ("pages", _pages(it["pages"], en=False).replace("-", "--") if it["pages"] else ""),
+    f += [("volume", _bibval(it["volume"])),
+          ("number", _bibval(it["issue"] or (it["report"] if t in ("techreport", "report") else ""))),
+          ("pages", _bibval(_pages(it["pages"], en=False)).replace("-", "--") if it["pages"] else ""),
           ("institution" if t in ("techreport", "report") else "publisher", _bibval(it["publisher"])),
-          ("doi", it["doi"]), ("isbn", it["isbn"]), ("url", it["url"] if not it["doi"] else ""),
-          ("eprint", it["arxiv"]), ("eprinttype" if latex_style else "archiveprefix", "arXiv" if it["arxiv"] else "")]
+          ("doi", it["doi"]), ("isbn", _bibval(it["isbn"])), ("url", it["url"] if not it["doi"] else ""),
+          ("eprint", _bibval(it["arxiv"])), ("eprinttype" if latex_style else "archiveprefix", "arXiv" if it["arxiv"] else "")]
     if it["report"] and t not in ("techreport", "report"):
         f.append(("note", _bibval(it["report"])))
     body = ",\n".join(f"  {k} = {{{v}}}" for k, v in f if k and v)   # a title in double braces keeps its case
@@ -512,7 +536,13 @@ _RIS_TYPE = {"article-journal": "JOUR", "article": "GEN", "report": "RPRT", "boo
              "document": "GEN"}
 
 
+def _one_line(v):
+    return " ".join(str(v).split())
+
+
 def ris(it):
+    it = {k: (_one_line(v) if isinstance(v, str) else v) for k, v in it.items()}
+    it["authors"] = [{k: _one_line(v) for k, v in a.items()} for a in it["authors"]]
     lines = [f"TY  - {_RIS_TYPE.get(it['type'], 'GEN')}"]
     lines += [f"AU  - {a['family'] if _org(a) else a['family'] + ', ' + a['given']}" for a in it["authors"]]
     for tag, v in (("TI", it["title"]), ("T2", it["container"]), ("PY", it["year"]), ("VL", it["volume"]),
@@ -568,16 +598,16 @@ def sort_keys(led, keys, style):
     return sorted(keys, key=k)
 
 
-def _suffixes(items):
-    """Author-date styles tell apart two works by the same authors in one year as 2005a, 2005b (by title)."""
-    groups = {}
+def _suffixes(led, items):
+    """Author-date styles tell apart works by one first author in one year as 2005a, 2005b. The letters are
+    given over the whole ledger, by title, which is the rule 'candor cite' reads them back by, so a
+    built citation and the check agree even when only some of those works are in this list."""
     for it in items:
         if it["year"] and it["authors"]:
-            groups.setdefault((tuple(fold(a["family"]) for a in it["authors"]), it["year"]), []).append(it)
-    for g in groups.values():
-        if len(g) > 1:
-            for n, it in enumerate(sorted(g, key=lambda x: fold(x["title"]))):
-                it["suffix"] = chr(ord("a") + n)
+            same = led.by_author_year(it["authors"][0]["family"], it["year"])
+            if len(same) > 1:
+                order = sorted(same, key=lambda k: fold(led.entries[k]["meta"].get("title", "")))
+                it["suffix"] = chr(ord("a") + order.index(it["key"])) if it["key"] in order else ""
 
 
 def build(led, keys, style="apa", fmt="text", csl=None):
@@ -591,7 +621,7 @@ def build(led, keys, style="apa", fmt="text", csl=None):
     keys = sort_keys(led, keys, style)
     items = [_item(k, led.entries[k]) for k in keys]
     if style in AUTHOR_DATE:
-        _suffixes(items)
+        _suffixes(led, items)
     if style == "csl-json":
         return json.dumps([csl_json(i) for i in items], indent=2, ensure_ascii=False), {}
     if style in ("bibtex", "biblatex"):
@@ -602,7 +632,10 @@ def build(led, keys, style="apa", fmt="text", csl=None):
         raise ValueError(f"unknown style {style!r}; choose from {', '.join(STYLES)} or give --csl")
     lines, cites = [], {}
     for n, it in enumerate(items, 1):
-        body = render(_RENDER[style](it), fmt)
+        pieces = _RENDER[style](it)
+        if it["arxiv"] and not it["doi"] and it["arxiv"] not in "".join(t for t, _ in pieces):
+            pieces = pieces + _p(f" arXiv:{it['arxiv']}.")
+        body = render(pieces, fmt)
         if style in NUMERIC:
             body = (f"[{n}] " if style == "ieee" else f"{n}. ") + body
         lines.append(body)

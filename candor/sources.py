@@ -53,10 +53,10 @@ DATA = Path(__file__).resolve().parent / "data"
 
 # ---------------------------------------------------------------- identifiers
 def norm_doi(s):
-    """'https://doi.org/10.1000/ABC.' -> '10.1000/abc' (DOIs are case-insensitive)."""
-    s = (s or "").strip()
+    """'https://doi.org/10.1000/ABC.' -> '10.1000/abc' (DOIs are case-insensitive; %2F is read as /)."""
+    s = urllib.parse.unquote((s or "").strip())
     s = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", s, flags=re.I)
-    s = s.rstrip(".,;:")
+    s = s.rstrip(".,;:`'*_|")
     while s.endswith(")") and s.count(")") > s.count("("):
         s = s[:-1]
     while s.endswith("]") and s.count("]") > s.count("["):
@@ -75,7 +75,8 @@ def report_prefix(s):
 
 
 def norm_arxiv(s):
-    s = re.sub(r"^arxiv:\s*", "", (s or "").strip(), flags=re.I)
+    s = re.sub(r"^(?:arxiv:?\s*|https?://(?:www\.)?arxiv\.org/(?:abs|pdf)/)", "", (s or "").strip(), flags=re.I)
+    s = re.sub(r"\.pdf$", "", s)
     return re.sub(r"v\d+$", "", s).lower()
 
 
@@ -104,7 +105,7 @@ def norm_isbn(s):
 
 
 def norm_url(s):
-    s = (s or "").strip().rstrip(".,;")
+    s = (s or "").strip().rstrip(".,;`'*|")
     p = urllib.parse.urlsplit(s)
     if not p.scheme or not p.netloc:
         return ""
@@ -114,9 +115,14 @@ def norm_url(s):
     return host + (p.path.rstrip("/") or "") + (("?" + p.query) if p.query else "")
 
 
+_LETTERS = str.maketrans({"\u00f8": "o", "\u00d8": "O", "\u00e6": "ae", "\u00c6": "AE", "\u00df": "ss", "\u0142": "l",
+                          "\u0141": "L", "\u0111": "d", "\u0110": "D", "\u00fe": "th", "\u00de": "Th", "\u0153": "oe",
+                          "\u0152": "OE", "\u0131": "i"})
+
+
 def fold(s):
-    """Case, accents and punctuation folded: 'Würtz' and 'wurtz' match."""
-    s = unicodedata.normalize("NFKD", s or "")
+    """Case, accents and punctuation folded: 'Würtz' and 'wurtz' match, 'Øverby' and 'Overby' too."""
+    s = unicodedata.normalize("NFKD", (s or "").translate(_LETTERS))
     s = "".join(c for c in s if not unicodedata.combining(c))
     return re.sub(r"[^\w]+", " ", s.casefold()).strip()
 
@@ -205,11 +211,16 @@ class Ledger:
     def load(cls, path, strict=True):
         led = cls(str(path))
         p = Path(path)
+        hp0 = Path(str(path) + ".head")
         if not p.exists():
+            if hp0.exists():
+                led.problems.append(f"the ledger file is missing but its head file {hp0.name} is there (the ledger was deleted?)")
+                if strict:
+                    raise LedgerError(f"{path}: " + led.problems[0])
             return led
         raw = p.read_bytes()
         try:
-            text = raw.decode("utf-8")
+            text = raw.decode("utf-8-sig").replace("\r\n", "\n")      # a BOM or Windows line ends change no record
         except UnicodeDecodeError:
             raise LedgerError(f"{path}: not UTF-8") from None
         if text and not text.endswith("\n"):
@@ -237,6 +248,8 @@ class Ledger:
                 led._apply(rec)
             except LedgerError as e:
                 led.problems.append(f"line {n}: {e}")
+            except (AttributeError, TypeError, KeyError, ValueError) as e:
+                led.problems.append(f"line {n}: a field has the wrong type ({type(e).__name__}: {e})")
             prev = _line_hash(line)
             led.lines = n
         led.head = prev
@@ -269,7 +282,54 @@ class Ledger:
                 if other:
                     raise LedgerError(f"{kind} {v} is already recorded as {other[0]!r}")
 
+    @staticmethod
+    def _typed(rec):
+        """Refuse records whose fields have the wrong types, so a damaged line is reported, not a crash."""
+        def strlist(d, what):
+            if not isinstance(d, dict):
+                raise LedgerError(f"{what} is not an object")
+            for kind, vals in d.items():
+                if not isinstance(vals, list) or not all(isinstance(v, str) for v in vals):
+                    raise LedgerError(f"{what}.{kind} is not a list of text")
+        def meta(m, what):
+            if not isinstance(m, dict):
+                return
+            for f, v in m.items():
+                if v is None:
+                    continue
+                if f == "authors":
+                    if not isinstance(v, list) or not all(isinstance(a, dict) and all(isinstance(x, str) for x in a.values())
+                                                          for a in v):
+                        raise LedgerError(f"{what}.authors is not a list of names")
+                elif f == "alt_titles":
+                    if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+                        raise LedgerError(f"{what}.alt_titles is not a list of text")
+                elif f == "authors_partial":
+                    if not isinstance(v, bool):
+                        raise LedgerError(f"{what}.authors_partial is not true or false")
+                elif not isinstance(v, str):
+                    raise LedgerError(f"{what}.{f} is not text (a {type(v).__name__})")
+        if rec.get("op") == "add":
+            e = rec.get("entry")
+            if not isinstance(e, dict) or not isinstance(e.get("key"), str):
+                raise LedgerError("entry is not an object with a text key")
+            strlist(e.get("ids") or {}, "ids")
+            meta(e.get("meta"), "meta")
+            for part in ("meta", "retrieval"):
+                if not isinstance(e.get(part) or {}, dict):
+                    raise LedgerError(f"{part} is not an object")
+            if not isinstance(e.get("excerpts") or [], list):
+                raise LedgerError("excerpts is not a list")
+        elif rec.get("op") == "amend":
+            if not isinstance(rec.get("key"), str) or not isinstance(rec.get("set") or {}, dict):
+                raise LedgerError("amendment has no text key or its set is not an object")
+            strlist((rec.get("set") or {}).get("ids") or {}, "set.ids")
+            meta((rec.get("set") or {}).get("meta"), "set.meta")
+            if not isinstance(rec.get("add_excerpts") or [], list):
+                raise LedgerError("add_excerpts is not a list")
+
     def _apply(self, rec):
+        self._typed(rec)
         op = rec.get("op")
         if op == "add":
             e = rec.get("entry") or {}
@@ -343,9 +403,9 @@ class Ledger:
         if not hits and kind == "report":
             # A standard cited without its edition ('IEEE Std 603') matches the recorded edition
             # ('IEEE Std 603-1991'); a cited edition never matches another edition.
-            ed = re.compile(r"[\-:\s]\d{4}$")
+            ed = re.compile(r"[\-:]\d{4}$")
             hits = [key for key, e in self.entries.items() for x in e.get("ids", {}).get("report", [])
-                    if ed.search(x.strip()) and n(ed.sub("", x.strip())) == v and not ed.search(value.strip())]
+                    if ed.search(x.strip()) and n(ed.sub("", x.strip())) == v]
             hits = list(dict.fromkeys(hits))
         return hits
 
@@ -472,7 +532,7 @@ def resolve_doi(doi, fetch=None):
 
 # ---------------------------------------------------------------- reading citations out of text
 _DOI_RE = re.compile(r"(?:https?://(?:dx\.)?doi\.org/|\bdoi:\s*)?\b(10\.\d{4,9}/[^\s\"<>{}\\\u201c\u201d\u2018\u2019]+)", re.I)
-_ARXIV_RE = re.compile(r"\barXiv:\s*(\d{4}\.\d{4,5}(?:v\d+)?|[a-z\-]+(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?)", re.I)
+_ARXIV_RE = re.compile(r"(?:\barXiv:?\s*|arxiv\.org/(?:abs|pdf)/)(\d{4}\.\d{4,5}(?:v\d+)?|[a-z\-]+(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?)", re.I)
 _ISBN_RE = re.compile(r"\bISBN(?:-1[03])?:?\s*((?:97[89][\s\-]?)?\d[\d\s\-]{7,15}[\dXx])\b")
 _URL_RE = re.compile(r"https?://[^\s\"<>{}\\\u201c\u201d\u2018\u2019]+")
 _YEAR = r"(?:1[5-9]\d\d|20\d\d)"
@@ -493,7 +553,7 @@ def _report_re(prefixes):
     if not prefixes:
         return None
     alts = "|".join(sorted((re.escape(p).replace("/", r"\s*/\s*") for p in prefixes), key=len, reverse=True))
-    return re.compile(r"(?<![A-Za-z/])(?P<r>(?:" + alts + r")(?:\s*/\s*[A-Z]{1,4})*[\s\-]?(?:[A-Z]{1,3}[\-\s])?"
+    return re.compile(r"(?<![A-Za-z/])(?P<r>(?:" + alts + r")(?:\s*/\s*[A-Z]{1,4})*[\s\-/]?(?:[A-Z]{1,3}[\-\s])?"
                       r"\d[\dA-Z]*(?:[\-/.]\d[\dA-Z]*)*)(?![\w])")
 
 
@@ -523,32 +583,83 @@ class Citation:
     in_references: bool = False
 
 
-_REF_HEAD = re.compile(r"^\s*(?:#{1,6}\s*|\\(?:sub)*section\*?\{|\\chapter\*?\{|\*\*)?\s*(?:\d+(?:\.\d+)*\.?\s+)?"
-                       r"(?:references|bibliography|works cited|literature cited|reference list|sources|"
-                       r"works consulted|cited works)\s*(?:\*\*)?\}?\s*:?\s*"
-                       r"(?:\\[A-Za-z]+\*?(?:\[[^\]]*\])?(?:\{[^{}]*\})*\s*)*$", re.I)   # '\section*{References}\small' too
-_ANY_HEAD = re.compile(r"^\s*(?:#{1,6}\s+\S|\\(?:sub)*section\*?\{|\\chapter\*?\{|\\end\{document\})")
-_ITEM = re.compile(r"^\s*(?:\\item\b|\\bibitem(?:\[[^\]]*\])?\{[^}]*\}|[-*\u2022]\s+|\[\d+\]\s*|\d+[.)]\s+)")
+_HEAD_WORDS = (r"(?:references?|reference\s+list|bibliograph(?:y|ies|ie)|bibliograf[ií]a|literature(?:\s+cited)?|"
+               r"literaturverzeichnis|literatur|literatura|r[ée]f[ée]rences(?:\s+bibliographiques)?|referencias|"
+               r"refer[êe]ncias|riferimenti(?:\s+bibliografici)?|works\s+cited|works\s+consulted|cited\s+works|"
+               r"sources(?:\s+cited)?|citations|notes|endnotes|footnotes|further\s+reading|selected\s+bibliography|"
+               r"(?:references|notes)\s+(?:and|&)\s+(?:notes|references))")
+_REF_HEAD = re.compile(
+    r"^\s*(?:#{1,6}\s*|\\(?:sub)*section\*?\{|\\chapter\*?\{|\*\*|__|<h[1-6][^>]*>\s*)?\s*(?:\d+(?:\.\d+)*\.?\s+)?"
+    r"(?:selected\s+|cited\s+)?" + _HEAD_WORDS + r"\s*[.:]?\s*(?:\*\*|__)?\}?\s*[.:]?\s*(?:</h[1-6]>)?\s*"
+    r"(?:\\[A-Za-z]+\*?(?:\[[^\]]*\])?(?:\{[^{}]*\})*\s*)*$", re.I)   # '\section*{References}\small' too
+_ANY_HEAD = re.compile(r"^\s*(?:#{1,6}\s+\S|\\(?:sub)*section\*?\{|\\chapter\*?\{|\\end\{document\}|<h[1-6][\s>])", re.I)
+_ITEM = re.compile(r"^\s*(?:\\item\b|\\bibitem(?:\[[^\]]*\])?\{[^}]*\}|[-*\u2022]\s+|\[\d+\]\s*|\d{1,3}[.)]\s+)")
 _LATEX_LINE = re.compile(r"\\(?:begin|end|small|footnotesize|normalsize|raggedright|setlength|vspace|noindent)\b")
 _UPI = r"[^\W\d_]"                                       # any letter
-_REF_START = re.compile(
+_REF_START = re.compile(                                 # a line that opens a reference with an author list
     r"^\s*(?:"
     rf"(?:{_UPI}[\w'\u2019\-]*\s+){{0,3}}{_UPI}[\w'\u2019\-]*,\s+(?:{_UPI}\.|{_UPI}[\w'\u2019\-]+[,.])"   # Family, I. / Family, Given,
-    rf"|(?:{_UPI}\.\s*(?:-\s*{_UPI}\.\s*)?){{1,3}}\s*{_UPI}[\w'\u2019\-]+\s*(?:,|and\b|&)"               # I. Family,
+    rf"|(?:{_UPI}\.\s*(?:-\s*{_UPI}\.\s*)?){{1,3}}\s*(?:{_UPI}[\w'\u2019\-]+\s+){{0,3}}{_UPI}[\w'\u2019\-]+\s*(?:,|and\b|&)"   # I. Family,
     rf"|(?:{_UPI}[\w'\u2019\-]+\s+){{1,4}}[A-Z]{{1,3}}[,.]"                                               # Family IN,
-    rf"|[^\n]{{1,120}}?\((?:{_YEAR}[a-z]?|n\.\s?d\.|in press)[^)]*\)"                                    # anything (year)
     r")")
+_REF_ANY = re.compile(rf"^\S[^\n]{{0,160}}?(?:\((?:{_YEAR}[a-z]?|n\.\s?d\.|in press)[^)]*\)|\b{_YEAR}[a-z]?\.)")
 
 
 def _is_label(line):
-    """A group label between reference lists ('External:', 'Programme records (on Zenodo):')."""
-    st = line.strip()
-    return st.endswith(":") or (len(st.split()) <= 8 and not re.search(_YEAR, st) and "(" not in st and "doi" not in st.lower())
+    """A group label between reference lists ('External:', 'Programme records (on Zenodo):'): six words or
+    fewer ending in a colon, with no digit, no full stop inside and no link. Anything else in a reference
+    section is read as a reference, so that nothing written there is dropped."""
+    st = line.strip().strip("*_").strip()
+    return (st.endswith(":") and len(st.split()) <= 6 and not re.search(r"\d|doi|https?://", st, re.I)
+            and "." not in st[:-1])
+
+
+_ANYYEAR = re.compile(rf"(?<!\d){_YEAR}[a-z]?(?!\d)|\bn\.\s?d\.|\bno\s+date\b", re.I)
+_ENDS_LINK = re.compile(r"(?:https?://\S+|\b10\.\d{4,9}/\S+|\barXiv:\S+)$")
+
+
+def _complete(cur):
+    """Whether the entry read so far is a whole reference, so that the next line, even with no marker or
+    blank line before it, starts another one: it ends with a link, or it ends with a full stop and has a
+    year with the title on one side of it. An author list and a year alone ('Hartwell, B. (2016).') is
+    only the head of a reference wrapped onto the next line."""
+    t = cur.rstrip()
+    if _ENDS_LINK.search(t):
+        return True
+    if not t.endswith((".", ">")):
+        return False
+    m = _ANYYEAR.search(t)
+    if not m:
+        return False
+    if len(t[m.end():].split()) >= 3:
+        return True
+    ale = _author_list_end(t)
+    return not (ale is not None and m.start() - ale <= 3)
+
+
+_LINK_LEAD = re.compile(r"\s*(?:available\s+(?:at|from|online)|retrieved|accessed|\[online\]|online|url|doi|https?://|"
+                        r"10\.\d{4,9}/|arxiv|isbn|pmid|pmcid)\b", re.I)
+
+
+def _starts_ref(lines, j, cur=""):
+    l = lines[j]
+    if cur and _LINK_LEAD.match(l):
+        return False                                    # 'Available at: https://...' ends the reference above it
+    if cur:
+        return _complete(cur) and not l[:1].isspace() and len(l.split()) >= 3 and \
+            bool(_REF_START.match(l) or _REF_ANY.match(l) or (_ANYYEAR.search(l) or _DOI_RE.search(l) or _URL_RE.search(l))
+                 and bool(re.match(r"[\"\u201c\u2018'(\[]?[^\W\d_a-z]", l.strip())) and not _REPORTISH.match(l.strip()))
+    if _REF_START.match(l):
+        return True
+    prev = lines[j - 1].rstrip() if j else ""
+    return bool(_REF_ANY.match(l)) and not l[:1].isspace() and (not prev or prev.endswith((".", ">")))
 
 
 def split_references(text):
     """(body, [(line_no, entry_text)]): the reference list, if the text has one, as separate entries.
-    Lines of the reference section that are neither references nor group labels stay in the body."""
+    Every line of the reference section is part of an entry unless it is a group label; a line that
+    opens a reference starts a new entry even with no marker or blank line before it. Prose that does
+    not look like a reference goes back to the body, where its citations are read."""
     lines = text.split("\n")
     start = next((i for i, l in enumerate(lines) if _REF_HEAD.match(l) or "\\begin{thebibliography}" in l), None)
     if start is None:
@@ -558,55 +669,49 @@ def split_references(text):
     used = set(range(start, end))                       # line indexes removed from the body
     block = list(range(start + 1, end))
     entries = []
-    items = any(_ITEM.match(lines[i]) for i in block)
-    if items:
-        cur, cur_line, open_item = [], None, False
-        for i in block:
-            l = lines[i]
-            st = l.strip()
-            m = _ITEM.match(l)
-            if m:
-                if cur:
-                    entries.append((cur_line, " ".join(cur)))
-                cur, cur_line, open_item = [l[m.end():].strip()], i + 1, True
-            elif not st or _LATEX_LINE.match(st):
-                if cur:
-                    entries.append((cur_line, " ".join(cur)))
-                cur, cur_line, open_item = [], None, False
-            elif open_item:
-                cur.append(st)                          # a wrapped line of the open item
-            elif not _is_label(l):
-                used.discard(i)                         # prose after a list: back to the body, checked there
-        if cur:
-            entries.append((cur_line, " ".join(cur)))
-    else:
-        para = []
+    cur, cur_line = [], None
 
-        def flush_para():
-            if not para:
-                return
-            starts = [j for j, (i, l) in enumerate(para) if _REF_START.match(l)]
-            every_line_dated = len(para) > 1 and all(re.search(_YEAR, l) for _, l in para)
-            if len(starts) >= 2 or every_line_dated:
-                # One reference per line (no blank lines between): split at each line that starts one.
-                cuts = starts if len(starts) >= 2 else list(range(len(para)))
-                if cuts[0] != 0:
-                    cuts = [0] + cuts
-                for a, b in zip(cuts, cuts[1:] + [len(para)]):
-                    entries.append((para[a][0] + 1, " ".join(l.strip() for _, l in para[a:b])))
-            else:
-                if len(para) == 1 and _is_label(para[0][1]):
-                    return
-                entries.append((para[0][0] + 1, " ".join(l.strip() for _, l in para)))
+    def flush():
+        nonlocal cur, cur_line
+        if cur and " ".join(cur).strip():
+            entries.append((cur_line, " ".join(x.strip() for x in cur)))
+        cur, cur_line = [], None
 
-        for i in block:
-            st = lines[i].strip()
-            if not st or _LATEX_LINE.match(st):
-                flush_para()
-                para = []
+    texts = [lines[i] for i in block]
+    for n, i in enumerate(block):
+        l = lines[i]
+        st = l.strip()
+        if not st or _LATEX_LINE.match(st):
+            flush()
+            continue
+        m = _ITEM.match(l)
+        if m:
+            flush()
+            cur, cur_line = [l[m.end():]], i + 1
+            continue
+        if _is_label(l):
+            flush()
+            continue
+        if cur and not _starts_ref(texts, n, " ".join(x.strip() for x in cur)):
+            if _complete(" ".join(x.strip() for x in cur)) and not _ANYYEAR.search(l) and not _DOI_RE.search(l) \
+                    and not _REF_START.match(l) and len(l.split()) >= 8:
+                flush()                                 # prose after a finished reference: back to the body
+                used.discard(i)
                 continue
-            para.append((i, lines[i]))
-        flush_para()
+            cur.append(l)                               # a wrapped line of the entry being read
+            continue
+        if not cur and not _starts_ref(texts, n) and not _DOI_RE.search(l) and not re.search(_YEAR, l):
+            para = []                                   # the rest of this paragraph, up to a blank line or marker
+            for t in texts[n + 1:]:
+                if not t.strip() or _ITEM.match(t) or _is_label(t):
+                    break
+                para.append(t)
+            if not any(_DOI_RE.search(t) or re.search(_YEAR, t) for t in para[:4]):
+                used.discard(i)                         # prose with no year or link: back to the body
+                continue
+        flush()
+        cur, cur_line = [l], i + 1
+    flush()
     body = "\n".join(l if i not in used else "" for i, l in enumerate(lines))
     return body, entries
 
@@ -615,11 +720,15 @@ def _ids_in(s, prefixes):
     found = []
     for m in _DOI_RE.finditer(s):
         d = m.group(1)
-        if "](" in d:                                      # a Markdown link [doi](url): the link text only
-            d = d.split("](", 1)[0]
-        if "]" in d and "[" not in d:
-            d = d.split("]", 1)[0]
-        found.append(("doi", norm_doi(d), m.group(0)))
+        parts = d.split("](", 1) if "](" in d else [d]       # a Markdown link [doi](url): text and target both
+        for k, d in enumerate(parts):
+            d = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/)", "", d, flags=re.I)
+            if "]" in d and "[" not in d:
+                d = d.split("]", 1)[0]
+            if ")" in d and d.count(")") > d.count("("):
+                d = d[:d.rindex(")")] if k else d
+            if re.match(r"10\.\d{4,9}/\S", d):
+                found.append(("doi", norm_doi(d), m.group(0) if len(parts) == 1 else d))
     for m in _ARXIV_RE.finditer(s):
         found.append(("arxiv", norm_arxiv(m.group(1)), m.group(0)))
     for m in _ISBN_RE.finditer(s):
@@ -655,7 +764,7 @@ _NOT_NAMES = {fold(w) for w in (
     "Published Released Revised Updated Accessed Retrieved Copyright Ref Refs Vol No Pp Page Pages Model Models Paper "
     "Record Records Report Reports Dataset Data Year Years Edition Issue Volume Total Since Reaffirmed Issued Est "
     "Founded Born Died Circa Ca Approx About Around Here There Now Then When Today Yesterday").split()}
-_YFORM = rf"(?P<y>{_YEAR})(?P<s>[a-z])?(?:\s*/\s*(?P<y2>{_YEAR}))?|(?P<nd>n\.\s?d\.)|(?P<ip>in\s+press|forthcoming)"
+_YFORM = rf"(?P<y>{_YEAR})(?P<s>[a-z])?(?:\s*/\s*(?P<y2>{_YEAR}))?|(?P<nd>n\.\s?d\.|no\s+date|undated)|(?P<ip>in\s+press|forthcoming)"
 
 
 def _auth(name):
@@ -663,13 +772,13 @@ def _auth(name):
             rf"|(?P<etal>\s+et\s+al\.?))?")
 
 
-_NARR = re.compile(_auth(_NAME) + rf"\s*\((?:{_YFORM})(?:,\s*(?:p|pp)\.?\s*[\w\-\u2013]+)?\)")
-_PAREN = re.compile(r"\(([^()]*)\)")
-_PART = re.compile(rf"^\s*(?:(?:see|e\.g\.|cf\.|also|i\.e\.)[,\s]+)*{_auth(_NAMEW)}\s*,?\s+(?:{_YFORM})"
-                   r"(?:\s*,\s*(?:p|pp|ch|sec|table|fig)\.?\s*[\w\-\u2013.]+)?\s*$", re.I)
+_NARR = re.compile(_auth(_NAME) + rf"\s*[(\[](?:{_YFORM})(?:,\s*(?:p|pp)\.?\s*[\w\-\u2013]+)?[)\]]")
+_PAREN = re.compile(r"[(\[]([^()\[\]]*)[)\]]")
+_PART = re.compile(rf"^\s*(?:(?i:see|e\.g\.|cf\.|also|i\.e\.)[,\s]+)*{_auth(_NAMEW)}\s*,?\s+(?:{_YFORM})"
+                   r"(?:\s*,\s*(?i:p|pp|ch|sec|table|fig)\.?\s*[\w\-\u2013.]+)?\s*$")
 _CITECMD = re.compile(r"\\[A-Za-z]*[Cc]ite[A-Za-z]*\*?((?:\s*\[[^\]]*\])*(?:\s*\{[^{}]*\}(?:\s*\[[^\]]*\])*)+)")
 _LATEX_HINT = re.compile(r"\\[A-Za-z]*[Cc]ite[A-Za-z]*\*?\s*[\[{]|\\begin\{|\\section|\\documentclass")
-_YEARISH = re.compile(rf"\b{_YEAR}[a-z]?\b|\bn\.\s?d\.|\bin\s+press\b", re.I)
+_YEARISH = re.compile(rf"\b{_YEAR}[a-z]?\b|\bn\.\s?d\.|\bno\s+date\b|\bin\s+press\b", re.I)
 
 
 def _is_name(w):
@@ -681,10 +790,13 @@ def _family_of(name):
     return name.strip()
 
 
-def _cite_from_match(m):
+def _cite_from_match(m, name=None):
     y = m.group("y") or ""
     form = "range" if m.group("y2") else ("nd" if m.group("nd") else ("press" if m.group("ip") else "year"))
-    return {"a1": m.group("a1"), "a2": m.group("a2"), "y": y, "s": m.group("s") or "", "form": form,
+    co = []
+    if m.group("more"):
+        co = [x.strip() for x in re.split(r"\s*,\s*(?:and\s+|&\s*)?|\s+(?:and|&)\s+", m.group("more")) if x.strip()]
+    return {"a1": m.group("a1"), "a2": m.group("a2"), "co": co, "y": y, "s": m.group("s") or "", "form": form,
             "etal": bool(m.group("etal"))}
 
 
@@ -768,18 +880,72 @@ def _sig_words(s):
 _REPORTISH = re.compile(r"\b[A-Z]{2,}(?:/[A-Z]+)*(?:[\s\-][A-Z]{1,3})?[\s\-]?\d[\w\-/.:]*")
 
 
-def _ref_title(ref):
-    """The reference's own title as written, or None when the code cannot tell where it is.
-    Returns (text, had_identifier): the second says the place held a report number or DOI."""
-    for q in re.finditer(r"[\"\u201c\u2018]([^\"\u201d\u2019]{3,}?)[,.]?[\"\u201d\u2019]", ref):
+def _clean_title_text(t):
+    return _REPORTISH.sub(" ", _URL_RE.sub(" ", _DOI_RE.sub(" ", t)))
+
+
+def _title_places(ref):
+    """Where a reference's title can stand, as (kind, text): a quoted title; the sentence after
+    '(year).'; the text before '(year)' when no author list is there (an author-less work); the
+    sentence after the author list; the sentence after a bare 'Year.' (Chicago author-date)."""
+    out = []
+    for q in re.finditer(r"[\"“‘]([^\"”’]{2,}?)[,.]?[\"”’]", ref):
         if not re.match(r"\s*(?:https?://|doi:|10\.\d)", q.group(1), re.I):     # a quoted link is not a title
-            return q.group(1), False
-    m = re.search(rf"\((?:{_YEAR}[a-z]?|n\.\s?d\.|in press)(?:,[^()]*)?\)\.?\s*(.+?)(?:\.(?:\s|$)|$)", ref)
-    if m and m.group(1).strip():
-        t = m.group(1)
-        had = bool(_DOI_RE.search(t) or _REPORTISH.search(t))
-        return _REPORTISH.sub(" ", _DOI_RE.sub(" ", t)), had
-    return None, False
+            out.append(("quoted", q.group(1)))
+    m = re.search(rf"[(\[](?:{_YEAR}[a-z]?|n\.\s?d\.|no date|in press)(?:,[^()\[\]]*)?[)\]]\.?\s*(.*?)(?:\.(?:\s|$)|$)", ref)
+    if m:
+        out.append(("after year", m.group(1)))
+        before = ref[:m.start()].strip()
+        if before and not _listed_families(before + " ") and not _first_author(ref):
+            out.append(("before year", before))
+    span = _author_list_end(ref)
+    if span:
+        rest = re.sub(rf"^\s*[(\[]?(?:{_YEAR}[a-z]?|n\.\s?d\.)[)\]]?\.?\s*", "", ref[span:])
+        if not re.match(r"\s*(?:and|&)\b", rest):          # the list goes on in another form (MLA): not read
+            s2 = re.match(r"\s*(.+?)(?:\.(?:\s|$)|$)", rest)
+            if s2:
+                out.append(("after authors", s2.group(1)))
+    b = re.search(rf"(?:^|\.\s)(?:{_YEAR}[a-z]?)\.\s+(.+?)(?:\.(?:\s|$)|$)", ref)
+    if b:
+        out.append(("after bare year", b.group(1)))
+    # a title ends before '; Publisher' (ACS) or a closing '(Publisher, Year)' (Nature)
+    return [(k, re.sub(r"\s*\([^()]*\)\s*$", "", t.split(";")[0])) for k, t in out]
+
+
+def _second_sentence(ref):
+    """The sentence after the first full stop that does not close an initial (a last resort)."""
+    for m in re.finditer(r"\.\s+", ref):
+        before = ref[:m.start()].split()
+        if before and re.fullmatch(r"[^\W\d_](?:\.[^\W\d_])*", before[-1].rstrip(".")) and len(before[-1].rstrip(".")) <= 3 \
+                and before[-1].rstrip(".").isupper():
+            continue
+        s2 = re.match(r"(.+?)(?:\.(?:\s|$)|$)", ref[m.end():])
+        return s2.group(1) if s2 else ""
+    return ""
+
+
+def _stem(ws):
+    return {w[:-1] if len(w) > 4 and w.endswith("s") else w for w in ws}
+
+
+def _twords(t):
+    return _stem(_sig_words(_clean_title_text(t)) - _GENERIC)
+
+
+def _title_fits(e, words):
+    """The words of a title as written fit the recorded title (or an alternative title): none is
+    foreign to it, and they cover at least 80% of it, or of its main title before a colon."""
+    m = e["meta"]
+    for t in [m.get("title", "")] + list(m.get("alt_titles") or []):
+        rec = _twords(t)
+        if not rec:
+            continue
+        if words - rec:
+            continue
+        main = _twords(t.split(":")[0]) if ":" in t else set()
+        if len(words & rec) >= 0.8 * len(rec) or (main and len(words & main) >= 0.9 * len(main)):
+            return True
+    return False
 
 
 def _title_ratio(e, ref_text):
@@ -788,37 +954,37 @@ def _title_ratio(e, ref_text):
 
 
 def _title_agrees(e, ref_text):
-    """None if there is nothing to compare; else True/False.
-    Where the reference's title can be found (quoted, or after '(year).'), it is compared word for word
-    with the recorded title, whatever its length. A place that holds only a report description
-    ('Euratom report EUR 3113') is not a title. Where no title can be found, the recorded title (three or
-    more significant words) must appear for at least half its words in the reference, if the reference
-    has six or more significant words; otherwise there is no verdict on the title."""
-    titles = [e["meta"]["title"]] if e["meta"].get("title") else []
-    titles += list(e["meta"].get("alt_titles") or [])
-    recorded = [w for w in (_sig_words(t) for t in titles) if w]
-    if not recorded:
-        return None
-    t, had_id = _ref_title(ref_text)
-    if t is not None:
-        tw = _sig_words(t) - _GENERIC
-        if had_id and 0 < len(tw) < 3:
-            return None                                    # a report description, not a title
-        if tw:
-            return any(len(w & tw) >= max(1, 0.5 * min(len(w), len(tw))) for w in recorded)
-    # No title place found: compare the words left once the recorded authors, journal, publisher,
-    # identifiers and generic words are taken out. Three or more such words are taken to include a title.
+    """None if there is nothing to compare; else True/False. Each place a title can stand is read; the
+    title agrees if any of them fits the recorded title closely (no foreign word, 80% of its words). If
+    a title place holds words and none fits, it disagrees. A place that holds only a report number or a
+    description such as 'Test series report' is not a title. With no title place at all, the words left
+    once the recorded authors, journal, publisher and identifiers are removed are compared instead."""
     m = e["meta"]
+    if not any(_twords(t) for t in [m.get("title", "")] + list(m.get("alt_titles") or [])):
+        return None
+    raw = _title_places(ref_text)
+    places = [(k, _twords(t), bool(_clean_title_text(t).strip(" .,;:"))) for k, t in raw]
+    filled = [(k, w) for k, w, _ in places if w]
+    if any(_title_fits(e, w) for _, w in filled):
+        return True
+    if filled:
+        return False
+    if any(text for _, _, text in places):      # only a description where a title goes ('Test series report')
+        return None
     known = set()
     for a in m.get("authors") or []:
         known |= set(fold(a.get("family", "")).split()) | set(fold(a.get("given", "")).split())
     for f in ("container", "publisher"):
         known |= _sig_words(m.get(f, ""))
-    rest = _REPORTISH.sub(" ", _URL_RE.sub(" ", _DOI_RE.sub(" ", ref_text)))
-    have = _sig_words(rest) - known - _GENERIC - {"https", "http", "available", "online", "accessed", "retrieved"}
+    w2 = _stem(_sig_words(_clean_title_text(_second_sentence(ref_text))) - known - _GENERIC)
+    if w2:
+        return _title_fits(e, w2)
+    have = _stem(_sig_words(_clean_title_text(ref_text)) - known - _GENERIC
+                 - {"https", "http", "available", "online", "accessed", "retrieved"})
     if len(have) < 3:
         return None
-    return any(len(w & have) / len(w) >= 0.5 for w in recorded)
+    rec = _twords(m.get("title", ""))
+    return len(have & rec) >= 0.5 * len(rec)
 
 
 def _title_strong(e, ref_text):
@@ -852,8 +1018,12 @@ def _clean_family(fam):
     fam = re.sub(r"\s+(?:et\s+al\.?|and|&)$", "", fam.strip()).strip()
     first = re.split(r"\s+(?:and|&)\s+", fam)[0]
     ft = first.split()
-    if len(ft) > 1 and all(_is_initials(t) for t in ft[:-1]):           # IEEE: 'B. Hartwell and D. Novak'
-        fam = ft[-1]
+    if len(ft) > 1 and _is_initials(ft[0]):                            # IEEE: 'B. Hartwell', 'B. R. van der Berg'
+        rest = ft[:]
+        while len(rest) > 1 and _is_initials(rest[0]):
+            rest = rest[1:]
+        if re.fullmatch(rf"(?:(?:{_PARTICLES})\s+)*\S+", " ".join(rest)):
+            fam = " ".join(rest)
     toks = fam.split()
     while len(toks) > 1 and re.fullmatch(r"[^\W\d_a-z]{1,3}", toks[-1]) and not toks[0].isupper():
         toks = toks[:-1]                                                  # Vancouver: 'Hartwell BR', 'van der Berg A'
@@ -884,6 +1054,19 @@ _FI = rf"(?P<f>{_FAMP}),\s+{_INI}"                                     # Hartwel
 _IF = rf"{_INI}\s*(?P<f>{_FAMP})"                                      # B. R. Hartwell     (IEEE)
 _VF = rf"(?P<f>{_FAMP})\s+[^\W\d_a-z]{{1,3}}(?![\w'\u2019\-])"           # Hartwell BR        (Vancouver, AMA)
 _SEP = r"\s*(?:[,;]\s*(?:&\s*|and\s+)?|,?\s*&\s*|,?\s*and\s+)"
+
+
+def _author_list_end(ref):
+    """Where the author list at the start of a reference ends, for the forms 'Family, I.', 'I. Family'
+    and 'Family IN' (with 'et al.' after it); None for any other form."""
+    lead = len(ref) - len(re.sub(r"^\W+", "", ref))
+    s = ref[lead:]
+    for one in (_FI, _IF, _VF):
+        unit = one.replace("(?P<f>", "(?:")
+        m = re.match(rf"{unit}(?:{_SEP}(?:\.\s\.\s\.\s)?{unit})*(?:,?\s*et\s+al\.?)?[,.]?", s)
+        if m and m.end() >= 4 and any(_is_name(x.group("f").split()[-1]) for x in re.finditer(one, m.group(0))):
+            return lead + m.end()
+    return None
 
 
 def _listed_families(ref):
@@ -927,6 +1110,11 @@ def check_reference(led, ref, line, require_read=False):
     prefixes = set(report_series()) | led.report_prefixes()
     ids = _ids_in(ref, prefixes)
     c = Citation(ref if len(ref) <= 160 else ref[:157] + "...", "reference", line, in_references=True)
+    blocks = re.findall(rf"\((?:{_YEAR}[a-z]?|n\.\s?d\.)\)\.", ref)
+    if len(blocks) > 1:
+        c.reason = (f"the entry seems to hold {len(blocks)} references ({', '.join(blocks)}); split it so each "
+                    "is checked on its own")
+        return c
     matched = []                                       # (identifier text, set of keys recording it)
     for kind, val, raw in ids:
         if kind == "isbn-invalid":
@@ -951,6 +1139,12 @@ def check_reference(led, ref, line, require_read=False):
         if len(common) > 1:                            # a shared report number: tell the sections apart
             fits = [k for k in sorted(common) if (not year or led.entries[k]["meta"].get("year") in (None, year))
                     and _title_agrees(led.entries[k], ref) is True]
+            wrong = [k for k in sorted(common) if (year and led.entries[k]["meta"].get("year") not in (None, year))
+                     or _title_agrees(led.entries[k], ref) is False]
+            if not fits and len(wrong) == len(common):
+                c.label, c.reason = CONTRADICTED, ", ".join(t for t, _ in matched) + \
+                    f" is recorded for {', '.join(sorted(common))}, but the reference's title and year fit none of them"
+                return c
             if len(fits) != 1:
                 c.label, c.reason = NOT_CHECKED, "several recorded sources share " + \
                     ", ".join(t for t, _ in matched) + f": {', '.join(sorted(common))}"
@@ -1050,6 +1244,12 @@ def _read_label(led, k):
         (NOT_READ, f"{k} is recorded with metadata only")
 
 
+def _same_name(recorded, cited):
+    """'Pemberton-Vale' and 'Pemberton Vale' match; a cited last word matches a recorded multi-word name."""
+    r, c = fold(recorded), fold(cited)
+    return bool(c) and (r == c or r.endswith(" " + c) or (" " not in c and r.split()[-1:] == [c]))
+
+
 def _check_author_year(led, raw, f, n):
     c = Citation(raw.strip(), "author-year", n)
     a1 = f["a1"].strip()
@@ -1069,17 +1269,24 @@ def _check_author_year(led, raw, f, n):
         if not cands:
             c.reason = why
             return c
-    if f["a2"] and cands:
-        a2 = fold(f["a2"].split()[-1])
-        keep = []
+    names = [x for x in (f.get("co") or ([f["a2"]] if f["a2"] else [])) if x]
+    if (names or f["etal"]) and cands:
+        keep, why = [], ""
         for k in cands:
-            au = led.entries[k]["meta"].get("authors") or []
-            if any(fold(a["family"]).split()[-1:] == [a2] for a in au[1:]):
+            m = led.entries[k]["meta"]
+            au = m.get("authors") or []
+            if m.get("authors_partial"):
                 keep.append(k)
-            elif led.entries[k]["meta"].get("authors_partial"):
+                continue
+            missing = [x for x in names if not any(_same_name(a["family"], x) for a in au[1:])]
+            if missing:
+                why = f"the recorded {fam} {year or 'n.d.'} does not list {', '.join(missing)} as an author"
+            elif f["etal"] and len(au) == 1:
+                why = f"cites '{fam} et al.', but the recorded {fam} {year or 'n.d.'} has one author"
+            else:
                 keep.append(k)
         if not keep:
-            c.label, c.reason = CONTRADICTED, f"the recorded {fam} {year or 'n.d.'} does not list {f['a2']} as an author"
+            c.label, c.reason = CONTRADICTED, why
             return c
         cands = keep
     if not cands:
@@ -1096,6 +1303,48 @@ def _check_author_year(led, raw, f, n):
     return c
 
 
+_BODY_YEAR = re.compile(rf"\((?:{_YEAR}[a-z]?|n\.\s?d\.)\)|(?<!\d){_YEAR}[a-z]?(?!\d)|\b10\.\d{{4,9}}/")
+
+
+def _body_ref(line):
+    """A line of the body that is itself a reference: it opens with an author list in one of the usual
+    forms and has a year or DOI, and five words or more."""
+    st = line.strip()
+    return (len(st.split()) >= 5 and bool(_REF_START.match(st)) and bool(_BODY_YEAR.search(st))
+            and (_author_list_end(st) is not None or bool(re.match(rf"\s*{_FI}", st))))
+
+
+_OPENERS = {"the", "a", "an", "we", "this", "these", "those", "it", "its", "in", "our", "they", "there", "here",
+            "however", "as", "for", "on", "at", "to", "if", "when", "while", "since", "results", "i", "you", "he",
+            "she", "after", "before", "during", "all", "each", "both", "some", "most", "many", "one", "two", "data"}
+
+
+def _loose_ref(p):
+    """A paragraph of the body that is a reference in a form with no author-initials pattern ('Agency.
+    Title. Report. Publisher; 2007.', 'Delgado, Avery J. 1999. Title.'): it opens like a reference,
+    has a year or identifier, and is made of three or more short parts closed by full stops."""
+    words = p.split()
+    if not 5 <= len(words) <= 120 or not (_ANYYEAR.search(p) or _DOI_RE.search(p)):
+        return False
+    if not (_REF_ANY.match(p) or _REF_START.match(p)):
+        return False
+    y = _ANYYEAR.search(p)
+    if y and not re.match(r"[a-z]?(?:\)?[.,;:]|\)\s+[\"\u201c\u2018'A-Z])", p[y.end():]):
+        return False                                    # 'Hartwell and Novak (2016) measured it': prose
+    segs = [x for x in re.split(r"(?<=[.\u201d\"])\s+", p) if x.strip()]
+    first = re.sub(r"[^\w\s]", " ", segs[0]).split()
+    return len(segs) >= 3 and len(first) <= 12 and bool(first) and fold(first[0]) not in _OPENERS
+
+
+def _id_ref(p):
+    """A short paragraph of the body that ends with an identifier, in two or more parts ('Title. DOI: 10...'):
+    it may be a reference that opens with its title."""
+    p = p.strip()
+    segs = [x for x in re.split(r"(?<=[.\u201d\"])\s+", p) if x.strip()]
+    return len(p.split()) <= 30 and len(segs) >= 2 and bool(re.search(
+        r"(?:https?://\S+|\b10\.\d{4,9}/\S+|arXiv:\S+)$", p))
+
+
 def check_text(led, text, latex=None, require_read=False):
     """Every citation in the text, each with a label. A reference list, when the text has one, is
     checked entry by entry; a line of the body that is itself a full reference is checked as one;
@@ -1108,18 +1357,40 @@ def check_text(led, text, latex=None, require_read=False):
         if "\\begin{document}" in text:          # the preamble (running heads, PDF metadata) is not the work's text
             pre, _, rest = text.partition("\\begin{document}")
             text = "\n" * pre.count("\n") + rest
+        text = re.sub(r"(?<!\\)%[^\n]*", "", text)     # comments are not the work's text
         text = detex(text)
     body, refs = split_references(text)
     out = [check_reference(led, r, n, require_read) for n, r in refs]
     prefixes = set(report_series()) | led.report_prefixes()
     blines = body.split("\n")
-    for i, l in enumerate(blines):           # a reference written in the body, with no heading over it
-        st = re.sub(r"^\s*(?:[-*\u2022]\s+|\[\d+\]\s*|\d+[.)]\s+)", "", l)
-        if re.match(rf"\s*{_FI}", st) and re.search(rf"\((?:{_YEAR}[a-z]?|n\.\s?d\.)\)\.", st) and len(st.split()) >= 6:
-            c = check_reference(led, st.strip(), i + 1, require_read)
+    i = 0
+    strip_mark = lambda l: re.sub(r"^\s*(?:[-*\u2022]\s+|\[\d+\]\s*|\d{1,3}[.)]\s+)", "", l)
+    while i < len(blines):                   # a reference written in the body, with no heading over it
+        st = strip_mark(blines[i])
+        para_start = st.strip() and (i == 0 or not blines[i - 1].strip() or bool(_ITEM.match(blines[i])))
+        para = []
+        if para_start and not _body_ref(st):
+            for t in blines[i:]:
+                if not t.strip() or (para and _ITEM.match(t)):
+                    break
+                para.append(strip_mark(t).strip())
+        maybe = bool(para) and not _loose_ref(" ".join(para)) and _id_ref(" ".join(para))
+        if _body_ref(st) or (para and _loose_ref(" ".join(para))) or maybe:
+            j, parts = i + 1, [st.strip()]
+            while j < len(blines) and blines[j].strip() and not _ITEM.match(blines[j]) \
+                    and not _starts_ref(blines, j, " ".join(parts)):
+                parts.append(blines[j].strip())     # the wrapped lines of the same reference
+                j += 1
+            c = check_reference(led, " ".join(parts), i + 1, require_read)
             c.in_references = False
+            if maybe and c.label == CONTRADICTED:      # it may be prose that ends with a link, not a reference
+                c.label, c.reason = NOT_CHECKED, "a short paragraph ending in an identifier, read as a reference: " + c.reason
             out.append(c)
-            blines[i] = ""
+            for x in range(i, j):
+                blines[x] = ""
+            i = j
+            continue
+        i += 1
     body = "\n".join(blines)
     for n, s in _sentences(body):
         first = len(out)
@@ -1304,3 +1575,96 @@ def calibrate(led, seed=0, per_entry=1, styles=None):
     return {"fakes": nf, "caught": caught, "catch_rate_95ci": wilson(caught, nf) if nf else None,
             "faithful": nt, "false_alarms": alarms, "false_alarm_rate_95ci": wilson(alarms, nt) if nt else None,
             "missed": miss_list, "alarms": alarm_list, "seed": seed}
+
+
+_LAYOUTS = ("markdown", "plain", "numbered", "bullets", "bracketed", "latex", "html", "wrapped", "no heading", "bold")
+_HEADINGS = ("References", "Bibliography", "Works Cited", "Reference list", "Literature cited", "Sources",
+             "References:", "Notes", "Literaturverzeichnis", "R\u00e9f\u00e9rences")
+
+
+def _doc(rows, layout, heading, rng):
+    """A short document holding the references in one layout."""
+    intro = "Results are compared with the published work below. The comparison is made line by line.\n\n"
+    refs = [r for r, _, _ in rows]
+    if layout == "markdown":
+        return intro + f"## {heading}\n\n" + "\n\n".join(refs) + "\n"
+    if layout == "plain":
+        return intro + f"{heading}\n" + "\n".join(refs) + "\n"
+    if layout == "numbered":
+        return intro + f"{heading}\n\n" + "\n".join(f"{n}. {r}" for n, r in enumerate(refs, 1)) + "\n"
+    if layout == "bullets":
+        return intro + f"# {heading}\n\n" + "\n".join(f"- {r}" for r in refs) + "\n"
+    if layout == "bracketed":
+        return intro + f"{heading}\n\n" + "\n".join(f"[{n}] {r}" for n, r in enumerate(refs, 1)) + "\n"
+    if layout == "bold":
+        return intro + f"**{heading}**\n\n" + "\n\n".join(refs) + "\n"
+    if layout == "html":
+        return "<p>" + intro.strip() + "</p>\n" + f"<h2>{heading}</h2>\n" + "\n".join(refs) + "\n"
+    if layout == "latex":
+        esc = lambda t: t.replace("&", "\\&").replace("%", "\\%").replace("_", "\\_")
+        return ("\\documentclass{article}\n\\begin{document}\n" + intro +
+                "\\begin{thebibliography}{99}\n" + "\n".join(f"\\bibitem{{r{n}}} {esc(r)}" for n, r in enumerate(refs))
+                + "\n\\end{thebibliography}\n\\end{document}\n")
+    if layout == "wrapped":
+        out = []
+        for r in refs:
+            words, line, lines = r.split(" "), "", []
+            for w in words:
+                if line and len(line) + len(w) > 70:
+                    lines.append(line)
+                    line = w
+                else:
+                    line = (line + " " + w).strip()
+            lines.append(line)
+            out.append("\n".join(lines))
+        return intro + f"{heading}\n\n" + "\n\n".join(out) + "\n"
+    return intro + "\n\n".join(refs) + "\n"          # no heading: the references sit in the body
+
+
+def _ref_key(t):
+    t = t[:-3] if t.endswith("...") else t
+    return re.sub(r"[^a-z0-9]", "", fold(detex(t)))
+
+
+def calibrate_documents(led, seed=0, docs=40, per_doc=6, styles=None):
+    """Whole documents, not single references: the planted references (faithful and fake) are set in a
+    reference list in one of several layouts and headings, or in the body with no heading, and the
+    document is checked as 'candor cite' checks it. Each planted reference is then counted as caught
+    (contradicted or unsupported), not checked (no verdict) or passed (verified or not read); a reference
+    the check did not report at all is counted as dropped, which is the worst outcome."""
+    from .harness import wilson
+    rng = random.Random(seed)
+    pool = plant(led, seed, per_entry=max(1, (docs * per_doc) // max(1, len(led.entries)) + 1), styles=styles)
+    tally = {x: {"caught": 0, "not_checked": 0, "passed": 0, "dropped": 0} for x in ("fake", "faithful")}
+    by_layout, examples = {}, []
+    for d in range(docs):
+        rows = list({r[0]: r for r in (pool[(d * per_doc + i) % len(pool)] for i in range(per_doc))}.values())
+        layout, heading = _LAYOUTS[d % len(_LAYOUTS)], rng.choice(_HEADINGS)
+        text = _doc(rows, layout, heading, rng)
+        cites = [c for c in check_text(led, text) if c.kind == "reference"]
+        for ref, fake, how in rows:
+            k = _ref_key(ref)
+            hit = next((c for c in cites if _ref_key(c.text) == k or c.text.endswith("...")
+                        and len(_ref_key(c.text)) >= 20 and k.startswith(_ref_key(c.text))), None)
+            if hit is not None:
+                cites.remove(hit)                       # each reported entry answers for one planted reference
+            if hit is None:
+                out = "dropped"
+            elif hit.label in (CONTRADICTED, UNSUPPORTED):
+                out = "caught"
+            elif hit.label == NOT_CHECKED:
+                out = "not_checked"
+            else:
+                out = "passed"
+            kind = "fake" if fake else "faithful"
+            tally[kind][out] += 1
+            by_layout.setdefault(layout, {"fake": {}, "faithful": {}})[kind][out] = \
+                by_layout.setdefault(layout, {"fake": {}, "faithful": {}})[kind].get(out, 0) + 1
+            if (fake and out in ("passed", "dropped")) or (not fake and out in ("caught", "dropped")):
+                examples.append((layout, heading, how, out, ref, hit.label if hit else "", hit.reason if hit else ""))
+    f, g = tally["fake"], tally["faithful"]
+    nf, ng = sum(f.values()), sum(g.values())
+    return {"documents": docs, "fake": f, "faithful": g,
+            "fake_passed_or_dropped_95ci": wilson(f["passed"] + f["dropped"], nf) if nf else None,
+            "faithful_flagged_or_dropped_95ci": wilson(g["caught"] + g["dropped"], ng) if ng else None,
+            "by_layout": by_layout, "problems": examples, "seed": seed}

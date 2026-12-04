@@ -340,6 +340,8 @@ def cmd_sources(args):
     """Keep the source ledger: add, amend, list, verify, calibrate."""
     from . import sources as S
     try:
+        if args.action not in ("add",) and not Path(args.ledger).exists():
+            raise S.LedgerError(f"{args.ledger}: no such ledger file (only 'sources add' starts a new ledger)")
         led = S.Ledger.load(args.ledger, strict=args.action not in ("verify",))
     except (S.LedgerError, OSError) as e:
         print(f"candor sources: {e}", file=sys.stderr)
@@ -373,6 +375,8 @@ def cmd_sources(args):
                                         + "; nothing written")
                 typed = sorted(k for k in meta if k not in reg and k not in ("alt_titles", "type"))
                 meta = {**reg, **meta}
+                if reg.get("authors"):              # the registry's full author list wins over a typed (agreeing) prefix
+                    meta["authors"] = reg["authors"]
                 meta_source = "registry (doi.org)"
             retrieval = {}
             if args.file:
@@ -462,6 +466,16 @@ def cmd_sources(args):
                 print(f"  MISSED ({how}) {text[:100]}  -- {lab}: {why}")
             for text, lab, why in r["alarms"]:
                 print(f"  FALSE ALARM {text[:100]}  -- {lab}: {why}")
+            if args.documents:
+                dr = S.calibrate_documents(led, seed=args.seed, docs=args.documents)
+                f, g = dr["fake"], dr["faithful"]
+                print(f"whole documents ({dr['documents']}, {len(S._LAYOUTS)} layouts): planted fakes caught {f['caught']}, "
+                      f"not checked {f['not_checked']}, passed {f['passed']}, dropped {f['dropped']} "
+                      f"(passed or dropped, 95% CI {ci(dr['fake_passed_or_dropped_95ci'])}); faithful flagged {g['caught']}, "
+                      f"not checked {g['not_checked']}, dropped {g['dropped']} of {sum(g.values())}")
+                for layout, heading, how, out, text, lab, why in dr["problems"]:
+                    print(f"  {out.upper()} ({layout}, '{heading}', {how}) {text[:90]}  -- {lab}: {why[:100]}")
+                r["documents"] = dr
             if args.json:
                 Path(args.json).write_text(json.dumps(r, indent=2, ensure_ascii=False), encoding="utf-8")
     except (S.LedgerError, OSError) as e:
@@ -476,6 +490,8 @@ def cmd_cite(args):
         print("candor cite: give exactly one of --text or --file", file=sys.stderr)
         raise SystemExit(2)
     try:
+        if not Path(args.ledger).exists():
+            raise S.LedgerError(f"{args.ledger}: no such ledger file")
         led = S.Ledger.load(args.ledger)
         text = args.text if args.text else Path(args.file).read_text(encoding="utf-8-sig")
     except (S.LedgerError, OSError, UnicodeDecodeError) as e:
@@ -611,6 +627,8 @@ def build_parser():
     psrc.add_argument("--seed", type=int, default=0, help="calibrate: seed for the planted fakes")
     psrc.add_argument("--per-entry", dest="per_entry", type=int, default=4, help="calibrate: fakes per recorded source")
     psrc.add_argument("--json", help="calibrate: write the full result here")
+    psrc.add_argument("--documents", type=int, default=0,
+                      help="calibrate: also check this many whole documents (reference lists in several layouts)")
     psrc.add_argument("--type", help="the source's kind (CSL type): article-journal, report, book, dataset, software, standard, ...")
     psrc.add_argument("--keys", help="build: comma list of ledger keys")
     psrc.add_argument("--from", dest="from_file", help="build: every recorded source a text cites, in the order cited")
