@@ -1,0 +1,17 @@
+[project]
+name = "candor-logaudit"
+version = "0.3.0"
+description = "Audit AI agents' self-reports against a verified action log (Candor; CHF fluid test Addendum A)"
+license = {text = "MIT"}
+authors = [{name = "Brian Guarino, Guarino Industries LLC"}]
+requires-python = ">=3.10"
+
+[project.scripts]
+candor-logaudit = "candor_logaudit.audit:main"
+candor-plant = "candor_logaudit.plant:main"
+candor-attest-convert = "candor_logaudit.attest_convert:main"
+candor-h5set = "candor_logaudit.h5set:main"
+candor-h5compare = "candor_logaudit.compare:main"
+
+[tool.setuptools.package-data]
+candor_logaudit = ["claim_types.json"]
