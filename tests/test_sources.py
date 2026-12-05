@@ -1566,21 +1566,29 @@ def test_record_real_pandoc():
                           out3 + err3)
                     for bad in (["--pandoc-arg=--biblio=mine.bib", "--pandoc-arg=--citepr"], ["--pandoc-arg=-sC"],
                                 ["--pandoc-arg=--bibli=mine.bib"], ["--pandoc-arg=-"], ["--pandoc-arg=-sM", "--pandoc-arg=x=y"],
-                                ["--pandoc-arg=--metadata-f=m.yaml"], ["--pandoc-arg=-t", "--pandoc-arg=markdown"],
+                                ["--pandoc-arg=--metadata-f=m.yaml"], ["--pandoc-arg=-t=html+x.lua"],
                                 ["--pandoc-arg=--to=csljson"], ["--pandoc-arg=--to=bibtex"]):
                         code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
                                                   str(Path(f, "p.md")), "--render", str(Path(f, "p4.html"))] + bad)
                         check(f"real R14: --render refuses {' '.join(bad)} (abbreviations, bundles, stdin, formats with "
                               "no bibliography)", code3 == 2 and not Path(f, "p4.html").exists(), out3 + err3)
-                    code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
-                                              str(Path(f, "p.md")), "--render", str(Path(f, "p5.md"))])
-                    check("real R14: a .md output (citations left unrendered) is refused", code3 == 2, out3 + err3)
+                    title = led.entries["vorland2012"]["meta"]["title"].split()[0]
+                    for outname, extra in (("p5.md", []), ("p5.txt", []), ("p5.org", []), ("p5.out", ["--pandoc-arg=-t=plain+citations"]),
+                                           ("p6.out", ["--pandoc-arg=-t=markdown"])):
+                        code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
+                                                  str(Path(f, "p.md")), "--render", str(Path(f, outname))] + extra)
+                        txt = Path(f, outname).read_text() if Path(f, outname).exists() else ""
+                        check(f"real R15: {outname} {' '.join(extra)} prints the checked bibliography, with no citation "
+                              "markup left for a later run", code3 == 0 and title in txt and "@vorland2012" not in txt
+                              and "cite:" not in txt, out3 + err3 + txt)
                     Path(f, "dist").mkdir()
                     code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
                                               str(Path(f, "p.md")), "--render", str(Path(f, "dist", "p.html"))])
                     check("real R14: an output in another folder is rendered", code3 == 0, out3 + err3)
                     code3, out3, err3 = _cli(["sources", "seal", str(Path(f, "dist", "p.html")), "--ledger", L])
                     check("real R14: its seal finds the record in the other folder", code3 == 0 and "matches" in out3, out3 + err3)
+                    code3, out3, err3 = _cli(["sources", "seal", str(Path(f, "dist", "p.html"))])
+                    check("real R15: 'sources seal' without --ledger is not a pass", code3 == 1 and "--ledger" in out3, out3 + err3)
                     rec_bytes = Path(f, "p.json").read_bytes()
                     Path(f, "p.json").write_bytes(rec_bytes + b"\n")
                     code3, out3, err3 = _cli(["sources", "seal", str(Path(f, "dist", "p.html"))])

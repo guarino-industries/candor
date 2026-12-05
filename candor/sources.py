@@ -2128,12 +2128,8 @@ _RENDER_OK = {"-s": False, "--standalone": False, "--toc": False, "--table-of-co
               "--columns": True, "--highlight-style": True, "--no-highlight": False, "--mathjax": False,
               "--katex": False, "--mathml": False, "--section-divs": False, "--top-level-division": True,
               "--shift-heading-level-by": True, "--eol": True, "--dpi": True, "--pdf-engine": True, "--ascii": False}
-_RENDER_FORMATS = {"html", "html4", "html5", "latex", "docx", "odt", "epub", "epub2", "epub3", "plain", "pdf",
-                   "context", "rtf", "beamer", "revealjs", "slidy", "dzslides", "s5", "slideous", "ms", "man", "texinfo",
-                   "asciidoc", "rst", "org", "mediawiki", "dokuwiki", "jira", "textile", "icml", "opendocument"}
-_RENDER_EXT = {".html": "html", ".htm": "html", ".xhtml": "html", ".tex": "latex", ".docx": "docx", ".odt": "odt",
-               ".epub": "epub", ".txt": "plain", ".pdf": "pdf", ".rtf": "rtf", ".rst": "rst", ".org": "org",
-               ".adoc": "asciidoc", ".texi": "texinfo", ".ms": "ms", ".fodt": "opendocument"}
+_RENDER_DATA = {"json", "native", "bibtex", "biblatex", "csljson", "ipynb", "chunkedhtml"}
+_RENDER_DATA_EXT = {".json", ".native", ".bib", ".ipynb", ".yaml", ".yml"}
 
 
 def check_render_args(args, output=None):
@@ -2141,7 +2137,7 @@ def check_render_args(args, output=None):
     abbreviations and bundled short flags, so anything not on the list is refused). The output format must
     print the bibliography (not Markdown, JSON, BibTeX or CSL-JSON, which leave citations to a later run).
     Returns the arguments to pass, as separate words."""
-    out, args, fmt = [], list(args or ()), None
+    out, args, fmt, fmt_full = [], list(args or ()), None, None
     i = 0
     while i < len(args):
         a = args[i]
@@ -2158,17 +2154,15 @@ def check_render_args(args, output=None):
         if eq and not _RENDER_OK[name]:
             raise LedgerError(f"--pandoc-arg {a}: {name} takes no value")
         if name in ("-t", "--to"):
+            fmt_full = val
             fmt = re.split(r"[+-]", val, maxsplit=1)[0]
         out += [name, val] if eq else [name]
         i += 1
-    if fmt is None and output is not None:
-        fmt = _RENDER_EXT.get(Path(output).suffix.lower())
-        if fmt is None:
-            raise LedgerError(f"{Path(output).name}: give the output format with --pandoc-arg=-t=FORMAT, or use an "
-                              f"extension pandoc maps to a format that prints the bibliography ({', '.join(sorted(_RENDER_EXT))})")
-    if fmt is not None and fmt not in _RENDER_FORMATS:
-        raise LedgerError(f"output format {fmt} does not print the bibliography (it leaves the citations to a later "
-                          f"run); use one of {', '.join(sorted(_RENDER_FORMATS))}")
+    if fmt is not None and not re.fullmatch(r"[a-z0-9_]+(?:[+-][a-z0-9_]+)*", fmt_full or ""):
+        raise LedgerError(f"-t {fmt_full}: give a pandoc output format by name (no files, such as a Lua writer)")
+    if fmt in _RENDER_DATA or (fmt is None and output is not None and Path(output).suffix.lower() in _RENDER_DATA_EXT):
+        raise LedgerError(f"{fmt or Path(output).suffix}: this output is data, not a document a reader sees; render a "
+                          "document format (HTML, PDF, LaTeX, Word, plain text and the like)")
     return out
 
 
@@ -2214,8 +2208,27 @@ def render_record(record, output, extra_args=()):
     exe = shutil.which("pandoc")
     if not exe:
         raise LedgerError("pandoc is not installed, so the output cannot be written from the record")
-    r = subprocess.run([exe, "-f", "json", str(Path(record).resolve()), "-o", str(Path(output).resolve())] + list(extra_args),
-                       cwd=str(Path(record).resolve().parent), capture_output=True, timeout=300)
+    import tempfile
+    doc = json.loads(Path(record).read_text(encoding="utf-8"))
+    if _refs_div(doc) is None:
+        raise LedgerError("the record holds no bibliography (no refs Div), so there is nothing checked to print")
+
+    def flat(x):                     # every citation becomes the text citeproc printed, so no writer can leave
+        if isinstance(x, list):      # [@key] or org-cite markup for a later run with another bibliography
+            return [flat(y) for y in x]
+        if isinstance(x, dict):
+            if x.get("t") == "Cite":
+                return {"t": "Span", "c": [["", ["citation"], []], flat(x["c"][1])]}
+            if x.get("t") == "Div" and x["c"][0][0] == "refs":       # writers that know citations drop #refs
+                return {"t": "Div", "c": [["candor-refs", x["c"][0][1], x["c"][0][2]], flat(x["c"][1])]}
+            return {k: flat(v) for k, v in x.items()}
+        return x
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t) / "record.json"
+        tmp.write_text(json.dumps(flat(doc)), encoding="utf-8")
+        r = subprocess.run([exe, "-f", "json", str(tmp), "-o", str(Path(output).resolve())] + list(extra_args),
+                           cwd=str(Path(record).resolve().parent), capture_output=True, timeout=300,
+                           stdin=subprocess.DEVNULL)
     if r.returncode != 0:
         raise LedgerError("pandoc could not write the output: " + r.stderr.decode("utf-8", "replace")[:300])
     return sha256_file(output)

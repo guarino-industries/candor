@@ -353,6 +353,8 @@ def _sources_no_ledger(args, S):
     for f in files:
         try:
             print(f"{f}: {S.check_seal(f, args.ledger)}")
+            if not args.ledger:
+                bad += 1                                    # not a full check without the ledger
         except (S.LedgerError, OSError, ValueError) as e:
             print(f"{f}: FAILED: {e}")
             bad += 1
