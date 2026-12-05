@@ -1402,6 +1402,8 @@ def test_record_real_tools():
                 Path(f, outdir).mkdir(exist_ok=True)
             run = lambda *c: subprocess.run(list(c), cwd=f, env=env, capture_output=True, timeout=180)
             run("pdflatex", "-interaction=nonstopmode", *o, "p")
+            if "tableofcontents" in files.get("p.tex", ""):        # citations in contents lists appear a run later
+                run("pdflatex", "-interaction=nonstopmode", *o, "p")
             run("bibtex", (outdir + "/p") if outdir else "p")
             run("pdflatex", "-interaction=nonstopmode", *o, "p")
             run("pdflatex", "-interaction=nonstopmode", *o, "p")
@@ -1484,18 +1486,43 @@ def test_record_real_tools():
             "sty": (pre + "\\usepackage{mymac}\\begin{document}\\refto{vorland2012} \\refto{brightwater2015}" + tail,
                     {"mymac.sty": "\\newcommand{\\refto}[1]{\\cite{#1}}\n\\newif\\ifanon\n"}),
         }
+        faithful["toc"] = (pre + "\\begin{document}\\tableofcontents\\listoffigures\\section[On \\cite{vorland2012}]{On fatigue} "
+                           "Text \\cite{brightwater2015}.\\begin{figure}\\caption[Short \\cite{vorland2012}]{Long}\\end{figure}"
+                           + tail, {})
+        faithful["inc"] = (pre + "\\begin{document}\\include{ch1}\\include{ch2}" + tail,
+                           {"ch1.tex": "One \\cite{vorland2012}.\n", "ch2.tex": "Two \\cite{brightwater2015}.\n"})
         for name, (src, extra_files) in faithful.items():
             code, out, err = latex("f" + name, {"p.tex": src, "refs.bib": built, **extra_files})
+            if name == "inc":                                       # then rebuilt with one part only
+                fi = Path(d, "finc")
+                Path(fi, "p.tex").write_text(src.replace("\\begin{document}", "\\includeonly{ch2}\\begin{document}"))
+                for _ in range(2):
+                    subprocess.run(["pdflatex", "-interaction=nonstopmode", "p"], cwd=fi, env=env, capture_output=True,
+                                   timeout=180)
+                code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(fi, "p.aux")), "--file", str(Path(fi, "p.tex"))])
             check(f"real R21: a faithful paper ({name}) passes, LaTeX itself reading its citations", code == 0, out + err)
+        code, out, err = latex("odtoc", {"p.tex": faithful["toc"][0], "refs.bib": built}, outdir="out")
+        check("real R22 M2: a faithful -output-directory paper with citations in contents and captions passes",
+              code == 0, out + err)
+        Path(d, "outside", "shared").mkdir(parents=True)
+        Path(d, "outside", "shared", "defs.tex").write_text("\\AtEndDocument{x}\n")
+        Path(d, "outside", "paper").mkdir()
+        code, out, err = latex("outside/paper", {"p.tex": pre + "\\begin{document}\\input{../shared/defs}A \\cite{vorland2012} "
+                                                         "\\cite{brightwater2015}" + tail, "refs.bib": built})
+        check("real R22 m2: a file read from outside the paper's folder is still searched for tripwires",
+              code == 1 and "AtEndDocument" in out, out + err)
         stale = {"let": ("A \\cite{vorland2012}. \\ifdraftmode", "A \\cite{vorland2012}. Prior \\cite{ghost2020}. \\ifdraftmode"),
                  "cin": ("\\cite{brightwater2015}.\n%\\input{oldsec}", "\\cite{brightwater2015}.\n\\input{oldsec}"),
+                 "toc": ("\\section[On \\cite{vorland2012}]", "\\section[On \\cite{ghost2020}]"),
+                 "inc": ("Two \\cite{brightwater2015}.", "Two \\cite{brightwater2015} \\cite{ghost2020}."),
                  "dbs": ("\\end{tabular} \\cite{brightwater2015}", "\\end{tabular} x\\\\% \\cite{brightwater2015}\n")}
         for name, (old, new) in stale.items():
             f = Path(d, "f" + name)
-            t = Path(f, "p.tex").read_text()
+            target = Path(f, "ch2.tex" if name == "inc" else "p.tex")
+            t = target.read_text()
             assert old in t, (name, t)
-            Path(f, "p.tex").write_text(t.replace(old, new))
-            os.utime(Path(f, "p.tex"), (Path(f, "p.aux").stat().st_mtime - 5,) * 2)
+            target.write_text(t.replace(old, new))
+            os.utime(target, (Path(f, "p.aux").stat().st_mtime - 5,) * 2)
             if Path(f, "oldsec.tex").exists():
                 os.utime(Path(f, "oldsec.tex"), (Path(f, "p.aux").stat().st_mtime - 5,) * 2)
             code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.aux")), "--file", str(Path(f, "p.tex"))])

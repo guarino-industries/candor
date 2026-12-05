@@ -1959,6 +1959,31 @@ _BUILD_OUTPUTS = {".aux", ".toc", ".lof", ".lot", ".out", ".bbl", ".blg", ".log"
                   ".xdv"}
 
 
+_REREAD = {".aux", ".toc", ".lof", ".lot", ".out", ".nav", ".snm", ".vrb", ".loa", ".lol", ".thm", ".brf", ".glo",
+           ".idx", ".acn", ".ist"}
+_FONT_FILES = {".tfm", ".pfb", ".pfa", ".enc", ".map", ".vf", ".otf", ".ttf", ".fmt", ".afm", ".pk", ".cfg", ".def",
+               ".fd", ".clo", ".ldf", ".lua", ".luc"}
+
+
+def _texmf_roots():
+    """The TeX distribution's folders (kpsewhich), so files read from them are not taken for the paper's."""
+    import shutil
+    import subprocess
+    roots = {Path("/usr/share/texlive"), Path("/usr/share/texmf"), Path("/usr/local/texlive"), Path("/etc/texmf"),
+             Path("/var/lib/texmf"), Path("/usr/share/fonts")}
+    exe = shutil.which("kpsewhich")
+    if exe:
+        for v in ("TEXMFROOT", "TEXMFDIST", "TEXMFMAIN", "TEXMFLOCAL", "TEXMFSYSVAR", "TEXMFSYSCONFIG", "TEXMFVAR",
+                  "TEXMFCONFIG"):
+            try:
+                out = subprocess.run([exe, "-var-value=" + v], capture_output=True, text=True, timeout=30).stdout.strip()
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if out and Path(out).is_absolute():
+                roots.add(Path(out))
+    return {r.resolve() for r in roots if r.exists()}
+
+
 def recompile_latex(source, record_aux):
     """One draft LaTeX run of the source as it is now, into a temporary folder (the paper's files are only
     read), with the engine the record's .log names. Returns (citations, inputs): the keys LaTeX writes to its
@@ -1987,28 +2012,52 @@ def recompile_latex(source, record_aux):
     folder = src.parent
     with tempfile.TemporaryDirectory() as t:
         t = Path(t)
-        for dp, dns, _ in os.walk(folder):              # \\include writes its .aux beside the part, so the
+        for dp, dns, fns in os.walk(folder):            # \\include writes its .aux beside the part, so the
             dns[:] = [x for x in dns if not x.startswith(".")]   # folders are mirrored (no file is copied)
             rel = Path(dp).relative_to(folder)
-            if len(rel.parts) <= 6:
-                (t / rel).mkdir(parents=True, exist_ok=True)
-        env = {**os.environ, "openout_any": "p", "shell_escape": "f",
+            if len(rel.parts) > 6:
+                continue
+            (t / rel).mkdir(parents=True, exist_ok=True)
+            for fn in fns:                               # TeX looks in the output folder first, then the
+                if Path(fn).suffix.lower() in _REREAD:   # paper's: the files LaTeX writes and reads back are
+                    (t / rel / fn).write_text("")        # hidden behind empty ones, so nothing of the last
+        env = {**os.environ, "openout_any": "p", "shell_escape": "f",   # build is read back in
                "TEXINPUTS": str(STAMP.parent) + os.pathsep + os.environ.get("TEXINPUTS", "")}
         if not env["TEXINPUTS"].endswith(os.pathsep):
             env["TEXINPUTS"] += os.pathsep
-        try:
-            r = subprocess.run([exe, cmd[1], "-interaction=nonstopmode", "-no-shell-escape", "-recorder",
+        main_aux = t / (rec.stem + ".aux")
+        for _ in range(2):                              # twice: the second run reads what the first wrote
+            try:                                        # (contents lists, captions), as the last build did
+                subprocess.run([exe, cmd[1], "-interaction=nonstopmode", "-no-shell-escape", "-recorder",
                                 "-output-directory=" + str(t), "-jobname=" + rec.stem, src.name],
                                cwd=str(folder), env=env, capture_output=True, timeout=600, stdin=subprocess.DEVNULL)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            raise LedgerError(f"{cmd[0]} could not be run on {src.name} ({e})")
-        aux = t / (rec.stem + ".aux")
-        flog = (t / (rec.stem + ".log")).read_text(encoding="utf-8", errors="replace") if (t / (rec.stem + ".log")).exists() else ""
-        if not aux.exists() or "Emergency stop" in flog or "Fatal error" in flog or "job aborted" in flog:
-            m = re.search(r"^! .*$", flog, re.M)
-            raise LedgerError(f"{src.name} does not compile here with {cmd[0]} ({m.group(0) if m else 'no .aux written'}), "
-                              "so its citations cannot be compared with the record's")
-        keys = [arg for a in aux_tree(aux) for c, arg, _ in _aux_items(a) if c in ("citation", "abx@aux@cite")]
+            except (OSError, subprocess.TimeoutExpired) as e:
+                raise LedgerError(f"{cmd[0]} could not be run on {src.name} ({e})")
+            flog = (t / (rec.stem + ".log")).read_text(encoding="utf-8", errors="replace") \
+                if (t / (rec.stem + ".log")).exists() else ""
+            if not main_aux.exists() or main_aux.stat().st_size == 0 or "Emergency stop" in flog \
+                    or "Fatal error" in flog or "job aborted" in flog:
+                m = re.search(r"^! .*$", flog, re.M)
+                raise LedgerError(f"{src.name} does not compile here with {cmd[0]} "
+                                  f"({m.group(0) if m else 'no .aux written'}), so its citations cannot be "
+                                  "compared with the record's")
+        keys, seen = [], []
+
+        def walk(a):                                    # a part left out by \\includeonly keeps the .aux of
+            if a.resolve() in seen:                     # the last build, as LaTeX itself reads it
+                return
+            seen.append(a.resolve())
+            for c, arg, _ in _aux_items(a):
+                if c in ("citation", "abx@aux@cite"):
+                    keys.append(arg)
+                elif c == "@input":
+                    sub = a.parent / arg
+                    if not sub.exists() or sub.stat().st_size == 0:
+                        sub = rec.parent / arg
+                    if sub.exists():
+                        walk(sub)
+        walk(main_aux)
+        roots = _texmf_roots()
         inputs = []
         fls = t / (rec.stem + ".fls")
         for line in (fls.read_text(encoding="utf-8", errors="replace").splitlines() if fls.exists() else []):
@@ -2018,10 +2067,12 @@ def recompile_latex(source, record_aux):
             f = (folder / f) if not f.is_absolute() else f
             try:
                 f = f.resolve()
-                f.relative_to(folder)
-            except (ValueError, OSError):
-                continue                                  # the distribution's files, or the temporary folder
-            if f.suffix.lower() not in _BUILD_OUTPUTS and f.is_file() and f not in inputs:
+            except OSError:
+                continue
+            if t.resolve() in f.parents or any(r in f.parents for r in roots):
+                continue                                  # the temporary folder, or the TeX distribution
+            if f.suffix.lower() not in _BUILD_OUTPUTS and f.suffix.lower() not in _FONT_FILES and f.is_file() \
+                    and f not in inputs:
                 inputs.append(f)
     return [k.strip() for k in ",".join(keys).split(",") if k.strip()], inputs
 
