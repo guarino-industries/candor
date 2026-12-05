@@ -228,10 +228,11 @@ creation times and hand-overs too. A keyring that does not match counts for noth
 key alone is not enough: a thief with an older key can hand you a keyring cut back to it, or forked from
 it with a later key re-dated, and so hide that key's retirement. A prefix pin catches both for every key
 before KID, because each key's retirement is recorded in the record after it. It does not fix the
-retirement of key KID itself, nor of any later key: a thief holding key KID can hand you the keyring as it
-stood at pin time, or a fork re-dating the key after it, and that key's late signatures then verify.
-Refresh each pin after every rotation, and require both signers, so one stolen key is not enough. `--anchor LINES:HEAD` names a state published earlier; a
-ledger cut back or rewritten behind it is reported.
+retirement of key KID itself, nor of any later key. A thief holding key KID can hand you the keyring as
+it stood at pin time, so that key's late signatures verify; or a fork in which key KID hands over to a new
+key the thief made, which is never retired and signs anything, dated any time. Refresh each pin after
+every rotation, and require both signers, so one stolen key is not enough. `--anchor LINES:HEAD` names a
+state published earlier; a ledger cut back or rewritten behind it is reported.
 
 The limits. A signature vouches for a ledger state, not for the truth of what the lines say. Any account
 that can read a signer's key folder (that signer, or root), or may run that signer's `keys sign` (for

@@ -110,7 +110,8 @@ def check_signatures(led, rings, require=None, pins=None, anchors=None):
     does not match every pin is a problem and its signatures count for nothing. A first-key pin alone does
     not catch a keyring cut back to an old key, or forked from a stolen older key and re-dated; a prefix pin
     at KID does, for every key before KID. The retirement of key KID itself, and of later keys, is not
-    fixed by the pin (it is recorded in the record after it).
+    fixed by the pin (it is recorded in the record after it): a thief holding key KID can fork the keyring
+    to a key of their own that is never retired and signs anything.
     anchors: [(lines, head)] published elsewhere; this ledger must hold each (so a ledger cut back, or
     rewritten, behind an anchor is found)."""
     require = list(require or rings)
@@ -119,7 +120,7 @@ def check_signatures(led, rings, require=None, pins=None, anchors=None):
     for s, pin in (pins or {}).items():
         pin = [pin] if isinstance(pin, str) else list(pin) if isinstance(pin, (list, tuple)) else []
         if not pin or not isinstance(pin[0], str):
-            problems.append(f"{s}: an empty pin")
+            problems.append(f"{s}: an empty or malformed pin")
             rings.pop(s, None)
             continue
         if s not in rings:
@@ -133,7 +134,7 @@ def check_signatures(led, rings, require=None, pins=None, anchors=None):
         for item in pin[1:]:
             try:
                 kid, h = item
-                ok = isinstance(kid, int) and 1 <= kid <= len(ring["keys"]) and K.prefix_hash(ring, kid) == h
+                ok = isinstance(kid, int) and not isinstance(kid, bool) and 1 <= kid <= len(ring["keys"]) and K.prefix_hash(ring, kid) == h
             except (TypeError, ValueError):
                 ok = False
             if not ok:

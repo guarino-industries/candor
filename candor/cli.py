@@ -370,6 +370,8 @@ def cmd_keys(args):
             rec = K.init(args.dir, args.signer, args.max_age_days)
             print(f"signer {rec['signer']}: key {rec['kid']} made; public key {rec['pub']}")
         elif args.action == "rotate":
+            if args.if_older_than is not None and args.if_older_than < 0:
+                raise K.KeyError_("--if-older-than takes a number of days, 0 or more")
             rec = K.rotate(args.dir, if_older_than_days=args.if_older_than)
             print("no rotation due" if rec is None else f"key {rec['kid']} now current; key {rec['prev_kid']} retired "
                   "and its private key destroyed")
@@ -594,7 +596,8 @@ def cmd_sources(args):
                                  f"line(s) {signed + 1} to {led.lines} are not signed by every signer")
                 unpinned = sorted(set(rings) - set(pins))
                 if unpinned:
-                    print(f"note: no --pin for {', '.join(unpinned)}; that keyring is trusted as given")
+                    print(f"note: no --pin for {', '.join(unpinned)}; "
+                          + ("that keyring is" if len(unpinned) == 1 else "those keyrings are") + " trusted as given")
                 print(f"signatures: lines 1 to {signed} signed by every one of {', '.join(sorted(rings))}"
                       if signed else f"signatures: no line signed by every one of {', '.join(sorted(rings))}")
             for p in probs:

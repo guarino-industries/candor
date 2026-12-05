@@ -2950,7 +2950,7 @@ def test_keys():
         check("signing: a pin at the stolen key itself does not catch the re-dated next key (documented limit)",
               sg == 1 and not pr6, (sg, pr6))
         sg, pr4 = G.check_signatures(S.Ledger.load(L4), {"forky": fring}, pins={"forky": []})
-        check("signing: an empty pin is a problem, not a crash", sg == 0 and any("empty pin" in p for p in pr4), pr4)
+        check("signing: an empty pin is a problem, not a crash", sg == 0 and any("empty or malformed pin" in p for p in pr4), pr4)
         code, o, e = _cli(["sources", "sign", "--ledger", L3, "--signer-cmd", "'abc"])
         check("sources sign: an unclosed quote in --signer-cmd is an error, not a crash", code == 2, o + e)
         with open(G.sigs_path(L4), "a") as fh:

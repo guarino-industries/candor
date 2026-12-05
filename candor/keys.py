@@ -31,7 +31,8 @@ What this protects, and what it does not:
   against published anchors (verify --anchor), does;
 - keyrings prove nothing about who owns them, or about being up to date: pin each signer's history
   (verify --pin, as 'keys status' prints it) from a place you trust. A pin at key KID fixes the retirement
-  of every key before KID, not of KID itself or any later key; refresh it after every rotation.
+  of every key before KID, not of KID itself or any later key: a thief holding key KID can fork the
+  keyring to a key of their own that is never retired. Refresh pins after every rotation.
 MIT License, Guarino Industries LLC.
 """
 from __future__ import annotations
