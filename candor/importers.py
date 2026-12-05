@@ -26,7 +26,9 @@ def delatex(s):
     """A BibTeX value as plain text: accents and symbols to Unicode, case-protecting braces dropped,
     -- and --- to dashes, ~ to a space. Markup it does not know is kept as written."""
     import unicodedata
-    t = s
+    t = s.replace("\\{", "\x01").replace("\\}", "\x02")      # escaped braces are characters
+    t = re.sub(r"\\ ", "\x05", t)                                 # a control space: kept as a space
+    t = re.sub(r"\\(?:emph|textit|textbf|textsc|textrm|textsf|texttt|textup|textmd|mathrm|url|nolinkurl)\s*\{", "{", t)
     for _ in range(3):
         t = re.sub(r"\\href\s*\{[^{}]*\}\s*\{((?:[^{}]|\{[^{}]*\})*)\}", r"\1", t)
         t = re.sub(r"\\(?:textsuperscript|textsubscript|mbox|text)\s*\{((?:[^{}]|\{[^{}]*\})*)\}", r"\1", t)
@@ -47,8 +49,8 @@ def delatex(s):
     t = re.sub(r"\{?\\(ss|ae|AE|oe|OE|aa|AA|dh|DH|th|TH|textendash|textemdash|textquoteright|textquoteleft|"
                r"textquotedblleft|textquotedblright)(?![A-Za-z])\s*\}?", lambda m: _SYMBOLS[m.group(1)], t)
     t = re.sub(r"\{\\([oOlLij])\}|\\([oOlLij])(?![A-Za-z])\s?", lambda m: _SYMBOLS[m.group(1) or m.group(2)], t)
-    t = re.sub(r"\\([&%$#_{}])", lambda m: _SYMBOLS[m.group(1)], t)
-    t = re.sub(r"\\(?:emph|textit|textbf|textsc|textrm|textsf|texttt|mathrm|url|nolinkurl)\s*\{", "{", t)
+    t = re.sub(r"\\([&%$#_])", lambda m: _SYMBOLS[m.group(1)], t)
+    t = re.sub(r"(\\[A-Za-z]+)\{([^{}]*)\}", lambda m: m.group(1) + "\x03" + m.group(2) + "\x04", t)   # unknown: kept
     t = t.replace("---", "\u2014").replace("--", "\u2013").replace("~", " ")
     t = t.replace("``", "\u201c").replace("''", "\u201d")
     t = re.sub(r"(?<![A-Za-z0-9])`([^`'\n]*)'", "\u2018\\1\u2019", t)
@@ -61,7 +63,8 @@ def delatex(s):
             depth -= 1
             continue
         out.append(ch)
-    return " ".join("".join(out).split())
+    text = "".join(out).replace("\x01", "{").replace("\x02", "}").replace("\x03", "{").replace("\x04", "}").replace("\x05", " ")
+    return " ".join(text.split())
 
 
 def raw_value(s):
@@ -333,6 +336,13 @@ def _arxiv_of(fields):
 
 
 _RAW_FIELDS = ("doi", "url", "eprint", "isbn", "file", "archiveprefix", "eprinttype")
+_USED_BIB = {"title", "year", "date", "journal", "journaltitle", "booktitle", "volume", "number", "issue", "pages",
+             "publisher", "school", "institution", "doi", "url", "eprint", "archiveprefix", "eprinttype",
+             "primaryclass", "isbn", "file",
+             # kept out on purpose: a library's own bookkeeping, not part of a reference
+             "abstract", "keywords", "urldate", "timestamp", "owner", "langid", "language", "annote", "annotation",
+             "mendeley-tags", "mendeley-groups", "groups", "shorttitle", "issn", "copyright", "pmid", "pmcid",
+             "address", "month", "day"}
 
 
 def bibtex_to_entries(text):
@@ -357,7 +367,7 @@ def bibtex_to_entries(text):
         if d.get("isbn"):
             ids["isbn"] = isbns_in(d["isbn"])
         if d.get("url"):
-            ids["url"] = [d["url"].split()[0]]
+            ids["url"] = d["url"].split()
         if kind in ("techreport", "report", "standard") and d.get("number"):
             ids["report"] = [d["number"]]
         meta = {"title": d.get("title", ""), "authors": authors, "year": _year(d.get("year") or d.get("date", "")),
@@ -368,6 +378,13 @@ def bibtex_to_entries(text):
                 "type": _BIB_TYPES.get(kind, "document")}
         if partial and authors:
             meta["authors_partial"] = True                   # 'and others', 'et al.'
+        if (d.get("year") or d.get("date")) and not meta["year"]:
+            notes.append(f"its year {d.get('year') or d.get('date')!r} cannot be read as a year and was left out")
+        if kind == "article" and d.get("issue") and d.get("number") and d["issue"] != d["number"]:
+            notes.append(f"it has both issue {d['issue']!r} and number {d['number']!r}; the issue was kept")
+        dropped = sorted(k for k in d if k not in _USED_BIB and not k.startswith("\0"))
+        if dropped:
+            notes.append("fields the ledger has no place for were not imported: " + ", ".join(dropped))
         rec = {"key": key, "ids": ids, "meta": {k: v for k, v in meta.items() if v not in ("", [], None)},
                "files": _bib_files(f.get("file", "")), "notes": notes}
         if undefined:
@@ -442,14 +459,16 @@ def ris_to_entries(text):
             if re.fullmatch(r"et\.?\s*al\.?|others", a, re.I):
                 partial = True
                 continue
-            if "," in a:
+            if "," in a:                             # RIS: Lastname, Firstname, Suffix
                 bits = [x.strip() for x in a.split(",")]
-                name = {"family": bits[0], "given": bits[-1] if len(bits) > 1 else ""}
-                if len(bits) == 3:
-                    name["suffix"] = bits[1]
+                name = {"family": bits[0], "given": bits[1] if len(bits) > 1 else ""}
+                if len(bits) > 2 and bits[2]:
+                    name["suffix"] = bits[2]
             elif a:
-                from .sources import arxiv_name     # 'Given [particles] Family', or a body named whole
-                name = arxiv_name(a)
+                m = re.fullmatch(r"(.+?)\s+([A-Z]{1,3})", a)     # 'Pemberton JA' (family, then initials)
+                name = {"family": m.group(1), "given": m.group(2)} if m else {"family": a, "given": ""}
+                # with no comma the name is kept whole (an organisation, or a name the export did not split):
+                # where a person's given name ends is not guessed
             else:
                 continue
             authors.append(name)
@@ -478,7 +497,7 @@ def ris_to_entries(text):
         if ax:
             ids["arxiv"] = [ax]
         if urls:
-            ids["url"] = [urls[0].split()[0]]
+            ids["url"] = [u.split()[0] for u in urls]
         if ty in ("RPRT", "GOVDOC", "STAND") and first("IS", "M1"):
             ids["report"] = [first("IS", "M1")]
         meta = {"title": first("TI", "T1", "CT"), "authors": authors, "year": _year(first("PY", "Y1", "DA")),
@@ -488,9 +507,14 @@ def ris_to_entries(text):
                 "type": _RIS_TYPES.get(ty, "document")}
         if partial and authors:
             meta["authors_partial"] = True
+        notes = []
+        if not authors and (g.get("A2") or g.get("ED")):
+            notes.append("editors are not imported as authors (the ledger records authors only)")
+        if g.get("PY") and not meta.get("year"):
+            notes.append(f"its year {first('PY')!r} cannot be read as a year and was left out")
         files = [re.sub(r"^file://", "", v) for v in (g.get("L1") or []) + (g.get("L4") or []) if v.strip()]
         out.append({"key": first("ID"), "ids": ids, "meta": {k: v for k, v in meta.items() if v not in ("", [], None)},
-                    "files": files, "notes": []})
+                    "files": files, "notes": notes})
     return out
 
 
@@ -567,6 +591,10 @@ def csl_to_entries(text):
                    if n]
         if not authors and it.get("editor"):
             notes.append("editors are not imported as authors (the ledger records authors only)")
+        if it.get("author") and not isinstance(it.get("author"), list):
+            notes.append("its author field is not a list of names, so no author was imported")
+        if it.get("issued") and not _csl_year(it.get("issued")):
+            notes.append("its issued date cannot be read as a year and was left out")
         meta = {"title": _txt(it.get("title")), "authors": authors, "year": _csl_year(it.get("issued")),
                 "container": _txt(it.get("container-title")), "volume": _txt(it.get("volume")),
                 "issue": _txt(it.get("issue")), "pages": _txt(it.get("page")), "publisher": _txt(it.get("publisher")),
@@ -614,7 +642,8 @@ def make_key(entry, taken):
     a0 = au[0] if au else ""
     fam = (a0.get("family") or a0.get("literal") or "") if isinstance(a0, dict) else str(a0)
     fam = fam or (m.get("title") or "anon").split()[0]
-    fam = unicodedata.normalize("NFKD", fam).encode("ascii", "ignore").decode().lower()
+    from .sources import fold                 # its letter table turns Ø, Ł, Æ into O, L, AE
+    fam = unicodedata.normalize("NFKD", fold(fam)).encode("ascii", "ignore").decode().lower()
     base = (re.sub(r"[^a-z0-9]", "", fam) or "anon") + (m.get("year") or "nd")
     low = {k.lower() for k in taken}
     if base not in low:

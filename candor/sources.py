@@ -587,7 +587,9 @@ def _fetch_arxiv(arxiv_id, timeout=20):
 
 
 _ORG_WORDS = re.compile(r"\b(?:collaboration|consortium|group|team|committee|project|network|initiative|"
-                        r"association|society|institute|laboratory|center|centre)\b", re.I)
+                        r"association|society|institute|laboratory|center|centre|organi[sz]ation|commission|"
+                        r"academ(?:y|ies)|agency|council|board|department|ministry|office|foundation|university|"
+                        r"bureau|administration|authority|service|corporation|company|federation|union)\b", re.I)
 
 
 def arxiv_name(name):
@@ -638,26 +640,53 @@ def resolve_arxiv(arxiv_id, fetch=None):
 
 
 def _same_work(a_meta, b_meta):
-    """Same title (folded) and year, and the same first author when both name one."""
+    """Same title (folded) and year, the same first author (family name, and given initial when both have
+    one) or no author on either side, and the same container and type when both record them."""
     if not a_meta.get("title") or fold(a_meta.get("title", "")) != fold(b_meta.get("title", "")):
         return False
     if a_meta.get("year", "") != b_meta.get("year", ""):
         return False
     fa, fb = (a_meta.get("authors") or [None])[0], (b_meta.get("authors") or [None])[0]
-    return not (fa and fb) or fold(_family(fa)["family"]) == fold(_family(fb)["family"])
+    if bool(fa) != bool(fb):
+        return False
+    if fa:
+        a, b = _family(fa), _family(fb)
+        if fold(a["family"]) != fold(b["family"]):
+            return False
+        ga, gb = fold(a.get("given", "")), fold(b.get("given", ""))
+        if ga and gb and ga[:1] != gb[:1]:
+            return False
+    for f in ("container", "type"):
+        if a_meta.get(f) and b_meta.get(f) and fold(a_meta[f]) != fold(b_meta[f]):
+            return False
+    return True
+
+
+def _title_fold(t):
+    return fold(re.sub(r"[$^_{}\\]", "", strip_markup(t)))
+
+
+def _main_title(t):
+    return re.split(r"\s*[:?!]\s+|\.\s+(?=[A-Z])", t, maxsplit=1)[0]
 
 
 def _titles_agree(mine, reg):
-    """A title agrees with the registry's when equal after folding, or equal to its main title (the part
-    before a subtitle), since many exports drop the subtitle."""
-    a = fold(strip_markup(mine))
-    main = re.split(r"\s*[:?!]\s+|\.\s+(?=[A-Z])", reg, maxsplit=1)[0]
-    return a == fold(reg) or a == fold(main)
+    """Equal after folding (markup and TeX math marks removed), or equal to the other's main title: many
+    exports drop a subtitle, and some registries do."""
+    a, b = _title_fold(mine), _title_fold(reg)
+    return a == b or a == _title_fold(_main_title(reg)) or b == _title_fold(_main_title(mine))
+
+
+def _page_range(p):
+    bits = [x.lower() for x in re.split(r"\s*[-\u2010-\u2015]+\s*", p.strip()) if x]
+    if len(bits) == 2 and bits[0].isdigit() and bits[1].isdigit() and len(bits[1]) < len(bits[0]):
+        bits[1] = bits[0][:len(bits[0]) - len(bits[1])] + bits[1]          # 101-18 is 101-118
+    return bits
 
 
 def _pages_agree(mine, reg):
-    a, b = re.split(r"\s*[-\u2010-\u2015]+\s*", mine.strip()), re.split(r"\s*[-\u2010-\u2015]+\s*", reg.strip())
-    return a == b or (len(a) == 1 and a[0] == b[0])
+    a, b = _page_range(mine), _page_range(reg)
+    return a == b or (len(a) == 1 and bool(b) and a[0] == b[0])
 
 
 def import_entries(led, cands, fmt, resolve=False, fetch_doi=None, fetch_arxiv=None, dry_run=False):
@@ -670,6 +699,8 @@ def import_entries(led, cands, fmt, resolve=False, fetch_doi=None, fetch_arxiv=N
     out = []
     keys_low = {k.lower(): k for k in led.entries}
     staged = {}                                       # what this run adds, so a dry run answers as a real one
+    staged_ids = {}                                   # (kind, normalised id) -> key, for what this run adds
+    reserved = {(c.get("key") or "").strip().lower() for c in cands if (c.get("key") or "").strip()}
     by_title = {}
     for k, e in led.entries.items():
         by_title.setdefault((fold(e["meta"].get("title", "")), e["meta"].get("year", "")), []).append(k)
@@ -685,9 +716,9 @@ def import_entries(led, cands, fmt, resolve=False, fetch_doi=None, fetch_arxiv=N
             for v in ids.get(kind, []):
                 n = _ID_NORM[kind](v) if isinstance(v, str) else ""
                 hits += [(kind, k) for k in led.find_ids(kind, v)]
-                hits += [(kind, k) for k, e in staged.items() if n and any(
-                    _ID_NORM[kind](x) == n for x in e["ids"].get(kind, []))]
-        return hits
+                if n and (kind, n) in staged_ids:
+                    hits.append((kind, staged_ids[(kind, n)]))
+        return list(dict.fromkeys(hits))
 
     for c in cands:
         try:
@@ -699,13 +730,20 @@ def import_entries(led, cands, fmt, resolve=False, fetch_doi=None, fetch_arxiv=N
                 continue
             hits = id_hits(ids)
             if hits:
+                works = list(dict.fromkeys(k for _, k in hits))
                 kind, k = hits[0]
-                if _same_work(meta, entry_of(k)["meta"]) or not meta.get("title"):
+                old = entry_of(k)["meta"]
+                if len(works) == 1 and (_same_work(meta, old) or not meta.get("title")):
                     out.append((key0 or k, "duplicate", f"already recorded as {k!r} (same {kind})"))
+                elif len(works) == 1 and fold(meta.get("title", "")) == fold(old.get("title", "")):
+                    diff = [f"{f}: export {meta.get(f)!r}, ledger {old.get(f)!r}" for f in ("year", "container", "type")
+                            if meta.get(f) and old.get(f) and fold(str(meta[f])) != fold(str(old[f]))]
+                    out.append((key0 or k, "refused", f"its {kind} and title are recorded as {k!r}, but the record "
+                                "differs from it (" + ("; ".join(diff) or "first author") + "): correct one of them"))
                 else:
-                    t = entry_of(k)["meta"].get("title", "")
-                    out.append((key0 or k, "refused", f"its {kind} is recorded for another work, {k!r} "
-                                f"({t[:60]!r}); one of the two records has the wrong {kind}"))
+                    named = ", ".join(f"{w!r} ({entry_of(w)['meta'].get('title', '')[:50]!r})" for w in works)
+                    out.append((key0 or k, "refused", f"its identifiers are recorded for another work: {named}; one "
+                                "of the records has a wrong identifier"))
                 continue
             same = [k for k in by_title.get((fold(meta.get("title", "")), meta.get("year", "")), [])
                     if _same_work(meta, entry_of(k)["meta"])]
@@ -713,15 +751,25 @@ def import_entries(led, cands, fmt, resolve=False, fetch_doi=None, fetch_arxiv=N
                 out.append((key0 or same[0], "duplicate", f"already recorded as {same[0]!r} (same title, year and "
                                                           "first author, and no identifier to tell them apart)"))
                 continue
+            if key0 and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:\-]*", key0):
+                notes.append(f"its key {key0!r} cannot be a citation key here (letters, digits and _.:- only), so a "
+                             "key was made")
+                key0 = ""
             if key0 and key0.lower() in keys_low:
                 k = keys_low[key0.lower()]
-                if _same_work(meta, entry_of(k)["meta"]):
+                old = entry_of(k)
+                od, nd = {norm_doi(x) for x in old["ids"].get("doi", [])}, {norm_doi(x) for x in ids.get("doi", [])}
+                core = lambda m: {f: v for f, v in m.items() if f not in ("container", "type")}
+                if _same_work(core(meta), core(old["meta"])) and od and nd and not (od & nd):
+                    out.append((key0, "refused", f"{k!r} records this work with DOI {sorted(od)[0]}, the export with "
+                                f"{sorted(nd)[0]}: two versions of one work, or a wrong DOI; give one of them another key"))
+                elif _same_work(meta, old["meta"]):
                     out.append((key0, "duplicate", f"already recorded as {k!r} (same key, title and year)"))
                 else:
                     out.append((key0, "refused", f"the key {k!r} is already used for another work in the ledger "
                                                  "(rename it in the export, or leave the key out to have one made)"))
                 continue
-            key = key0 or make_key(c, set(keys_low.values()))
+            key = key0 or make_key(c, set(keys_low.values()) | reserved)
             source, typed = f"import ({fmt})", []
             if resolve and not (ids.get("doi") or ids.get("arxiv")):
                 notes.append("no DOI or arXiv id, so nothing was looked up: the export's metadata is written as it is")
@@ -732,6 +780,12 @@ def import_entries(led, cands, fmt, resolve=False, fetch_doi=None, fetch_arxiv=N
                     else:
                         reg, pub = resolve_arxiv(ids["arxiv"][0], fetch=fetch_arxiv)
                         where = "arxiv.org"
+                        if meta.get("container") and fold(meta["container"]) != "arxiv":
+                            # a published version with its preprint's id: arXiv checks the title and authors;
+                            # where and when it was published come from the export, and the import says so
+                            reg = {k: v for k, v in reg.items() if k in ("title", "authors")}
+                            notes.append("checked against its arXiv preprint (title and authors); the journal, "
+                                         "year, volume and pages are the export's")
                 except Exception as e:                    # network or registry failure: this entry is not written
                     out.append((key, "refused", f"lookup failed: {' '.join(str(e).split())[:160]}"))
                     continue
@@ -760,8 +814,15 @@ def import_entries(led, cands, fmt, resolve=False, fetch_doi=None, fetch_arxiv=N
                 if meta.get("authors") and reg.get("authors"):
                     for a, b in zip(meta["authors"], reg["authors"]):
                         ga, gb = fold(_family(a).get("given", "")), fold(_family(b).get("given", ""))
-                        if ga and gb and ga[:1] != gb[:1]:          # initials and full names agree; other letters not
+                        ia, ib = ga.replace(" ", ""), gb.replace(" ", "")
+                        initials = lambda g: "".join(w[:1] for w in g.split())
+                        same = ga == gb or (len(ia) <= 3 and ia == initials(gb)[:len(ia)]) or \
+                            (len(ib) <= 3 and ib == initials(ga)[:len(ib)])
+                        if ga and gb and not same:                  # 'A. B.' and 'Ann Beth' agree; 'Anne' and 'Ada' not
                             differs.append(f"given name of {_family(b)['family']}")
+                if meta.get("type") and reg.get("type") and fold(meta["type"]).replace("journal article", "article journal") \
+                        != fold(reg["type"]).replace("journal article", "article journal"):
+                    differs.append("type")
                 if differs:
                     notes.append("the export differs from the registry on " + ", ".join(differs)
                                  + "; the registry's value was written")
@@ -778,6 +839,11 @@ def import_entries(led, cands, fmt, resolve=False, fetch_doi=None, fetch_arxiv=N
             if not dry_run:
                 led.add(entry)
             staged[key] = e
+            for kind, vals in e["ids"].items():
+                for v in vals:
+                    n = _ID_NORM[kind](v) if kind in _ID_NORM else ""
+                    if n:
+                        staged_ids.setdefault((kind, n), key)
             keys_low[key.lower()] = key
             by_title.setdefault((fold(e["meta"].get("title", "")), e["meta"].get("year", "")), []).append(key)
             detail = source + (f"; fields the registry lacks, kept from the export: {', '.join(typed)}" if typed else "")

@@ -1972,9 +1972,9 @@ def test_import():
           cj2[1:])
     rr = I.ris_to_entries("TY  - JOUR\nAU  - Mira Selk\nAU  - et al.\nTI  - R\nPY  - 2015\nDO  - doi:10.5555/HALV.2015\n"
                           "SN  - 1234-5678\nER  - \n")
-    check("import R1 M4: a RIS DOI with 'doi:' is kept; a name without a comma is split; et al.; an ISSN is not an ISBN",
+    check("import R1 M4/R2 C1: a RIS DOI with 'doi:' is kept; a name without a comma is kept whole; et al.; no ISSN as ISBN",
           rr[0]["ids"].get("doi") == ["10.5555/HALV.2015"] and "isbn" not in rr[0]["ids"]
-          and rr[0]["meta"]["authors"] == [{"family": "Selk", "given": "Mira"}] and rr[0]["meta"].get("authors_partial"),
+          and rr[0]["meta"]["authors"] == [{"family": "Mira Selk", "given": ""}] and rr[0]["meta"].get("authors_partial"),
           rr)
     for broken in ("@article{x, title = {open", "@article{x title={a}}", "@article{x, title = }"):
         try:
@@ -2086,16 +2086,64 @@ def test_import():
               code == 0 and "Traceback" not in err and "org" in " ".join(S.Ledger.load(L).entries).lower(), out + err)
         import time as _t
         big = "".join(f"@article{{k{n}, title={{Title {n}}}, year={{2001}}, author={{A{n}, B}}, doi={{10.5555/big.{n}}}}}\n"
-                      for n in range(3000))
+                      for n in range(4000))
         Path(d, "big.bib").write_text(big)
         t0 = _t.time()
         code, out, err = _cli(["sources", "import", "--ledger", os.path.join(d, "big.jsonl"), str(Path(d, "big.bib"))])
         t1 = _t.time()
         code2, out2, err2 = _cli(["sources", "import", "--ledger", os.path.join(d, "big.jsonl"), str(Path(d, "big.bib"))])
         t2 = _t.time()
-        check("import R1 M11: 3000 records import and re-import in a few seconds (no quadratic lookups)",
-              code == 0 and code2 == 0 and "skipped 3000" in out2 and (t1 - t0) < 30 and (t2 - t1) < 30,
+        check("import R1 M11/R2 M1: 4000 records import and re-import in a few seconds (no quadratic lookups)",
+              code == 0 and code2 == 0 and "skipped 4000" in out2 and (t1 - t0) < 20 and (t2 - t1) < 20,
               f"{t1 - t0:.1f}s, {t2 - t1:.1f}s")
+
+        r2 = I.ris_to_entries("TY  - JOUR\nAU  - World Health Organization\nAU  - Brightwater, Tom, Jr.\nAU  - Pemberton JA\n"
+                              "TI  - x\nER  - \n")[0]["meta"]["authors"]
+        check("import R2 C1-C3: RIS organisation kept whole, Last, First, Suffix order, 'Family Initials'",
+              r2 == [{"family": "World Health Organization", "given": ""},
+                     {"family": "Brightwater", "given": "Tom", "suffix": "Jr."}, {"family": "Pemberton", "given": "JA"}], r2)
+        L14 = os.path.join(d, "l14.jsonl")
+        Path(d, "w1.bib").write_text("@book{smith2020, title={Introduction}, year={2020}, author={Smith, Ann}, booktitle={Book One}}\n"
+                                     "@article{smitha, title={Field notes}, year={2020}, author={Smith, Ann}, journal={J}}\n")
+        _cli(["sources", "import", "--ledger", L14, str(Path(d, "w1.bib"))])
+        Path(d, "w2.bib").write_text("@incollection{jones2020intro, title={Introduction}, year={2020}, booktitle={Book Two}}\n"
+                                     "@book{sb, author={Smith, Bob}, title={Field notes}, year={2020}, publisher={Other House}}\n")
+        code, out, err = _cli(["sources", "import", "--ledger", L14, str(Path(d, "w2.bib"))])
+        led14 = S.Ledger.load(L14)
+        check("import R2 C4: a work with no author, and one by another Smith, are not skipped as the same work",
+              "jones2020intro" in led14.entries and "sb" in led14.entries, out + err)
+        Path(d, "k1.bib").write_text("@inproceedings{kent2019, title={Kent work}, author={Kent, Al}, year={2019}, "
+                                     "doi={10.5555/kent.conf}}\n")
+        Path(d, "k2.bib").write_text("@article{kent2019, title={Kent work}, author={Kent, Al}, year={2019}, "
+                                     "doi={10.5555/kent.journal}}\n")
+        L15 = os.path.join(d, "l15.jsonl")
+        _cli(["sources", "import", "--ledger", L15, str(Path(d, "k1.bib"))])
+        code, out, err = _cli(["sources", "import", "--ledger", L15, str(Path(d, "k2.bib"))])
+        check("import R2 M2: the same key with another DOI is refused and both DOIs are named",
+              code == 1 and "kent.conf" in out and "kent.journal" in out, out + err)
+        Path(d, "res.bib").write_text("@article{, title={First work}, author={Vale, Cy}, year={2021}}\n"
+                                      "@article{vale2021, title={Second, different work}, author={Vale, Cy}, year={2021}}\n")
+        L16 = os.path.join(d, "l16.jsonl")
+        code, out, err = _cli(["sources", "import", "--ledger", L16, str(Path(d, "res.bib"))])
+        check("import R2 M3: a made key does not take a key used later in the same file",
+              code == 0 and len(S.Ledger.load(L16).entries) == 2 and "vale2021" in S.Ledger.load(L16).entries, out + err)
+        Path(d, "drop.bib").write_text("@book{a5, title={A5}, year={20011}, author={Ash, Ed}, edition={2}, series={S}, "
+                                       "note={n}, organization={O}, url={https://a.example https://b.example}}\n"
+                                       "@book{\u00d8verby, title={Key}, year={2020}, author={\u00d8verby, Kai}}\n")
+        L17 = os.path.join(d, "l17.jsonl")
+        code, out, err = _cli(["sources", "import", "--ledger", L17, str(Path(d, "drop.bib"))])
+        led17 = S.Ledger.load(L17)
+        check("import R2 M5: fields with no place in the ledger, an unreadable year and every URL are reported or kept",
+              "edition, note, organization, series" in out and "cannot be read as a year" in out
+              and len(led17.entries["a5"]["ids"]["url"]) == 2, out + err)
+        check("import R2 minor: a key the ledger cannot hold gets a made key (\u00d8 as O) with a note",
+              "overby2020" in led17.entries and "cannot be a citation key" in out, out)
+        check("import R2 minor: escaped braces, \\textbf{\\'E} and unknown macros read correctly",
+              I.delatex(r"The set \{1,2\}") == "The set {1,2}" and I.delatex(r"\textbf{\'E}cole") == "\u00c9cole"
+              and I.delatex(r"\unknownmacro{x}") == r"\unknownmacro{x}" and I.delatex(r"\LaTeX\ guide") == "LaTeX guide")
+        check("import R2 minor: abbreviated page ranges and page case agree; TeX math in a title agrees",
+              S._pages_agree("101--18", "101-118") and S._pages_agree("E1234", "e1234")
+              and S._titles_agree("CO$_2$ capture", "CO2 capture") and S._titles_agree("Flux: a study", "Flux"))
 
         # registry lookups, stubbed: nothing goes to the network
         def fail(*a, **k):
@@ -2173,6 +2221,20 @@ def test_import():
                 "@book{isb, title={Only ISBN}, year={2004}, isbn={978-0-306-40615-7}}"), "bibtex", resolve=True)
             check("import --resolve R1 M10: a record with nothing to look up says so", res[0][1] == "added"
                   and "nothing was looked up" in res[0][2], res)
+            jr = ("@article{pj, title={Loop}, author={Hartwell, Ada}, year={2017}, journal={Physical Review Invented}, "
+                  "volume={99}, pages={1--10}, eprint={1602.00001}, archivePrefix={arXiv}}")
+            res = S.import_entries(S.Ledger.load(os.path.join(d, "l18.jsonl")), I.bibtex_to_entries(jr), "bibtex",
+                                   resolve=True, fetch_arxiv=lambda a: atom)
+            m18 = S.Ledger.load(os.path.join(d, "l18.jsonl")).entries["pj"]["meta"]
+            check("import --resolve R2 M4: a journal article checked against its arXiv preprint keeps its journal and year",
+                  res[0][1] == "added" and m18["container"] == "Physical Review Invented" and m18["year"] == "2017"
+                  and m18.get("type") == "article-journal" and "preprint" in res[0][2], (res, m18))
+            gn = ("@article{gq, title={Dryout margins}, author={Esterby, Anne and Vane, O. and Wick, Pia}, year={2015}, "
+                  "doi={10.5555/esterby.2015}, journal={Heat Transfer Letters}}")
+            res = S.import_entries(S.Ledger.load(os.path.join(d, "l19.jsonl")), I.bibtex_to_entries(gn), "bibtex",
+                                   resolve=True, fetch_doi=lambda doi: reg)
+            check("import --resolve R2 minor: a given name that differs ('Anne' and 'Lia') is named; initials are not",
+                  res[0][1] == "added" and "given name of Esterby" in res[0][2] and "of Vane" not in res[0][2], res)
             S._fetch_arxiv = lambda a, timeout=20: atom
             code, out, err = _cli(["sources", "add", "--ledger", os.path.join(d, "l8.jsonl"), "--key", "hart16",
                                    "--arxiv", "1602.00001", "--resolve"])
