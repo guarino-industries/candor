@@ -650,6 +650,9 @@ def _starts_ref(lines, j, cur=""):
     l = lines[j]
     if cur and _LINK_LEAD.match(l):
         return False                                    # 'Available at: https://...' ends the reference above it
+    head = re.split(r"(?i)\b(?:available\s+(?:at|from|online)|retrieved|accessed|\[online\]|doi:?|https?://)", l)[0]
+    if cur and len(_URL_RE.sub("", _DOI_RE.sub("", head)).split()) < 4 and not _REF_START.match(l):
+        return False                                    # 'Example Repository. https://doi.org/...': the tail of the one above
     if cur:
         return _complete(cur) and not l[:1].isspace() and len(l.split()) >= 3 and \
             bool(_REF_START.match(l) or _REF_ANY.match(l) or (_ANYYEAR.search(l) or _DOI_RE.search(l) or _URL_RE.search(l))
@@ -805,7 +808,8 @@ _NARR = re.compile(_auth(_NAME) + rf"\s*[(\[](?:{_YFORM})(?:,\s*(?:p|pp)\.?\s*[\
 _PAREN = re.compile(r"[(\[]([^()\[\]]*)[)\]]")
 _PART = re.compile(rf"^\s*(?:(?i:see|e\.g\.|cf\.|also|i\.e\.)[,\s]+)*{_auth(_NAMEW)}\s*,?\s+(?:{_YFORM})"
                    r"(?:\s*,\s*(?i:p|pp|ch|sec|table|fig)\.?\s*[\w\-\u2013.]+)?\s*$")
-_CITECMD = re.compile(r"\\[A-Za-z]*[Cc]ite[A-Za-z]*\*?((?:\s*\[[^\]]*\])*(?:\s*\{[^{}]*\}(?:\s*\[[^\]]*\])*)+)")
+_CITECMD = re.compile(r"\\[A-Za-z]*[Cc]ite[A-Za-z]*\*?((?:\s*\([^()]*\))*(?:\s*\[[^\]]*\])*(?:\s*\{[^{}]*\}"
+                      r"(?:\s*\[[^\]]*\])*)+)")
 _LATEX_HINT = re.compile(r"\\[A-Za-z]*[Cc]ite[A-Za-z]*\*?\s*[\[{]|\\begin\{|\\section|\\documentclass")
 _YEARISH = re.compile(rf"\b{_YEAR}[a-z]?\b|\bn\.\s?d\.|\bno\s+date\b|\bin\s+press\b", re.I)
 
@@ -1436,16 +1440,18 @@ def _id_ref(p):
         r"(?:https?://\S+|\b10\.\d{4,9}/\S+|arXiv:\S+)$", p))
 
 
-_CITE_ANY = re.compile(r"\\[A-Za-z]*[Cc]ite[A-Za-z]*\*?((?:\s*\[[^\]]*\])*(?:\s*\{(?:[^{}%]|(?<=\\)%|%[^\n]*\n)*\}"
+_CITE_ANY = re.compile(r"\\[A-Za-z]*[Cc]ite[A-Za-z]*\*?((?:\s*\([^()]*\))*(?:\s*\[[^\]]*\])*(?:\s*\{(?:[^{}%]|(?<=\\)%|%[^\n]*\n)*\}"
                        r"(?:\s*\[[^\]]*\])*)+)")
-_PANDOC_GROUP = re.compile(r"\[([^\[\]]*?(?<![\w.@])-?@[\w][^\[\]]*)\]")
-_PANDOC_KEY = re.compile(r"(?<![\w.@])-?@(\w(?:[\w:.#$%&+?<>~/\-]*\w)?)")
+_PANDOC_GROUP = re.compile(r"\[([^\[\]]{0,2000}?(?<![\w.@])-?@[\w{][^\[\]]{0,2000}?)\]")
+_PANDOC_KEY = re.compile(r"(?<![\w.@])-?@(?:\{([^{}]+)\}|(\w(?:[\w:.#$%&+?<>~/\-]*\w)?))")
+_PANDOC_INTEXT = re.compile(r"(?<![\w.@\[\\])@(?:\{([^{}]+)\}|(\w(?:[\w:.#$%&+?<>~/\-]*\w)?))")
 
 
 def _comment_spans(text):
     """Spans of LaTeX comments: from an unescaped % to the end of its line, but not inside \\url{} or
     \\href{}, where % is a literal character."""
-    masked = re.sub(r"\\(?:url|href)\{[^{}]*\}", lambda m: "x" * len(m.group(0)), text)
+    masked = re.sub(r"\\(?:url|href|path|nolinkurl)\{(?:[^{}]|\{[^{}]*\})*\}|\\(?:verb|lstinline|mintinline\{[^{}]*\})\*?"
+                    r"(?:([^\w\s{])(?:(?!\1)[^\n])*\1|\{[^{}\n]*\})", lambda m: "x" * len(m.group(0)), text)
     return [(m.start(), m.end()) for m in re.finditer(r"(?<!\\)%[^\n]*", masked)]
 
 
@@ -1465,6 +1471,9 @@ def _prepare_latex(text, comments):
                       g2[len(head):])
         return head + re.sub(r"\s*\n\s*", " ", body) + "\n" * g.count("\n")
     out = _CITE_ANY.sub(norm, text)
+    # a Pandoc citation group split over lines is put on one line (its newlines kept after it)
+    out = re.sub(r"\[[^\[\]]{0,2000}?@[^\[\]]{0,2000}?\]", lambda m: m.group(0) if "\n" not in m.group(0) else
+                 re.sub(r"\s*\n\s*", " ", m.group(0)) + "\n" * m.group(0).count("\n"), out)
     if comments:
         spans = _comment_spans(out)
         for a, b in reversed(spans):
@@ -1509,6 +1518,7 @@ _RESIDUE = [
 
 
 def _residue(text, seen):
+    """seen: (line, text) of items already listed that are not quotes or keys; only those hide a residue item."""
     """Citation-like text that is not a citation key, for --keys-only: every bracket with a year or a
     page, every numbered citation or footnote mark, and every reference section, unless already listed."""
     masked = _CITE_ANY.sub(lambda m: " " * len(m.group(0)), text)
@@ -1537,6 +1547,96 @@ _NOT_AUTHORS = {fold(w) for w in ("figure", "fig", "figs", "table", "tables", "c
                                   "item", "rule", "article", "part", "volume", "vol", "box", "exhibit", "line", "lines",
                                   "case", "test", "run", "tier", "type", "group", "round", "week", "day", "year",
                                   "chart", "slide", "plate", "note", "notes", "column", "row", "unit", "lesson")}
+
+
+# ---------------------------------------------------------------- the compiled record (the guaranteed check)
+_AUX_CITE = re.compile(r"\\(?:citation|abx@aux@cite)(?:\{[^{}]*\})?\{([^{}]*)\}")
+
+
+def keys_from_aux(path, _seen=None):
+    """[(key, where)] from a LaTeX .aux file: every key LaTeX itself recorded as cited, whatever command,
+    macro, included file or preamble it came from (BibTeX's \\citation{a,b} and biblatex's
+    \\abx@aux@cite{..}{key}), following \\@input{} into the .aux files of \\include'd chapters."""
+    from pathlib import Path as _P
+    p = _P(path)
+    _seen = _seen if _seen is not None else set()
+    if p.resolve() in _seen:
+        return []
+    _seen.add(p.resolve())
+    text = p.read_text(encoding="utf-8", errors="replace")
+    out = []
+    for n, line in enumerate(text.split("\n"), 1):
+        for m in _AUX_CITE.finditer(line):
+            out += [(k.strip(), f"{p.name}:{n}") for k in m.group(1).split(",") if k.strip()]
+        for m in re.finditer(r"\\@input\{([^{}]+)\}", line):
+            sub = p.parent / m.group(1)
+            if sub.exists():
+                out += keys_from_aux(sub, _seen)
+    return out
+
+
+def keys_from_bcf(path):
+    """[(key, where)] from biber's control file (.bcf): every <bcf:citekey>, '*' for \\nocite{*}."""
+    import xml.etree.ElementTree as ET
+    root = ET.parse(path).getroot()
+    return [((el.text or "").strip(), f"{Path(path).name} citekey {i}") for i, el in
+            enumerate(e for e in root.iter() if str(e.tag).endswith("citekey")) if (el.text or "").strip()]
+
+
+def keys_from_pandoc_json(path):
+    """[(key, where)] from Pandoc's JSON document (pandoc -t json): every citation id of every Cite element,
+    in the body and in the metadata (nocite)."""
+    with open(path, encoding="utf-8-sig") as f:
+        doc = json.load(f)
+    out = []
+
+    def walk(x, where):
+        if isinstance(x, dict):
+            if x.get("t") == "Cite" and isinstance(x.get("c"), list) and x["c"]:
+                for c in x["c"][0] if isinstance(x["c"][0], list) else []:
+                    if isinstance(c, dict) and c.get("citationId"):
+                        out.append((str(c["citationId"]), where))
+            for k, v in x.items():
+                walk(v, "metadata" if k == "meta" else where)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v, where)
+    walk(doc, "body")
+    return out
+
+
+def keys_from_record(path):
+    """The keys of a compiled record, by its kind: .aux, .bcf, or Pandoc .json."""
+    suf = Path(path).suffix.lower()
+    if suf == ".aux":
+        return keys_from_aux(path)
+    if suf == ".bcf":
+        return keys_from_bcf(path)
+    if suf == ".json":
+        return keys_from_pandoc_json(path)
+    raise LedgerError(f"{path}: a compiled record is a .aux, .bcf or Pandoc .json file")
+
+
+def check_keys(led, keys):
+    """Each key of a compiled record against the ledger, once each. '*' (\\nocite{*} or nocite: '@*') is
+    contradicted: it cites every entry of the bibliography file, recorded or not."""
+    out, done = [], set()
+    for key, where in keys:
+        if key in done:
+            continue
+        done.add(key)
+        c = Citation(key, "cite-key", 0)
+        if key == "*":
+            c.label, c.reason = CONTRADICTED, ("\\nocite{*} (or nocite: '@*') cites every entry of the bibliography "
+                                               f"file, recorded or not; cite the keys one by one ({where})")
+        elif key not in led.entries:
+            c.label, c.reason = UNSUPPORTED, f"citation key {key} is not in the ledger ({where})"
+        else:
+            c.key = key
+            c.label, c.reason = _read_label(led, key)
+            c.reason += f" ({where})"
+        out.append(c)
+    return out
 
 
 def check_text(led, text, latex=None, require_read=False, keys_only=False):
@@ -1630,9 +1730,13 @@ def check_text(led, text, latex=None, require_read=False, keys_only=False):
                         c.label, c.reason = _read_label(led, key)
                     out.append(c)
                     cites_here.append(c)
-            for g in _PANDOC_GROUP.finditer(s):
-                for km in _PANDOC_KEY.finditer(g.group(1)):
-                    key = km.group(1)
+            found = [km for g in _PANDOC_GROUP.finditer(s) for km in _PANDOC_KEY.finditer(g.group(1))]
+            rest = _PANDOC_GROUP.sub(lambda g: " " * len(g.group(0)), s)
+            rest = re.sub(r"`[^`]*`|\S+@\S+\.\w+", lambda m: " " * len(m.group(0)), rest)   # code spans, e-mail addresses
+            found += list(_PANDOC_INTEXT.finditer(rest))
+            for km in found:
+                if True:
+                    key = km.group(1) or km.group(2)
                     c = Citation(key, "cite-key", n)
                     if key not in led.entries:
                         c.label, c.reason = UNSUPPORTED, f"citation key {key} is not in the ledger"
@@ -1691,7 +1795,7 @@ def check_text(led, text, latex=None, require_read=False, keys_only=False):
             if c.kind != "cite-key" and c.label in (VERIFIED, NOT_READ):
                 c.label, c.reason = NOT_CHECKED, ("not a citation key: --keys-only trusts only keyed citations "
                                                   f"(as a {c.kind} it reads: {c.reason})")
-        seen = {(c.line, c.text) for c in out}
+        seen = {(c.line, c.text) for c in out if c.kind not in ("quote", "cite-key")}
         out += _residue(text, seen)
     return out
 

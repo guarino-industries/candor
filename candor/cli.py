@@ -486,8 +486,10 @@ def cmd_sources(args):
 def cmd_cite(args):
     """Check every citation (and quotes of cited sources) in a text against the source ledger."""
     from . import sources as S
+    if args.record:
+        return _cite_record(args, S)
     if bool(args.text) == bool(args.file):
-        print("candor cite: give exactly one of --text or --file", file=sys.stderr)
+        print("candor cite: give exactly one of --text or --file (or --record)", file=sys.stderr)
         raise SystemExit(2)
     try:
         if not Path(args.ledger).exists():
@@ -515,6 +517,56 @@ def cmd_cite(args):
         if args.strict or args.keys_only:
             raise SystemExit(1)
     if S.blocking(cites, require_read=args.require_read, strict=args.strict or args.keys_only):
+        raise SystemExit(1)
+
+
+def _cite_record(args, S):
+    """The guaranteed check: every key in the compiled record (LaTeX .aux or biber .bcf, Pandoc JSON) against
+    the ledger. The source text, if given, is also read, best effort, and its findings are listed."""
+    if args.text:
+        print("candor cite: --record checks a compiled record; give the source as --file, not --text", file=sys.stderr)
+        raise SystemExit(2)
+    try:
+        if not Path(args.ledger).exists():
+            raise S.LedgerError(f"{args.ledger}: no such ledger file")
+        led = S.Ledger.load(args.ledger)
+        keys = []
+        for r in args.record:
+            if not Path(r).exists():
+                raise S.LedgerError(f"{r}: no such file")
+            if args.file and Path(r).stat().st_mtime < Path(args.file).stat().st_mtime:
+                raise S.LedgerError(f"{r} is older than {args.file}: compile again so the record matches the text")
+            keys += S.keys_from_record(r)
+    except (S.LedgerError, OSError, UnicodeDecodeError, ValueError) as e:
+        print(f"candor cite: {e}", file=sys.stderr)
+        raise SystemExit(2)
+    cites = S.check_keys(led, keys)
+    print(f"[candor] compiled record ({', '.join(args.record)}) against {args.ledger} ({len(led.entries)} source(s), "
+          f"head {led.head[:12]}): " + S.summary(cites))
+    for c in cites:
+        print(f"  {c.label.upper()} (key) {c.text}  -- {c.reason}")
+    side = []
+    if args.file:
+        try:
+            text = Path(args.file).read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError) as e:
+            print(f"candor cite: {e}", file=sys.stderr)
+            raise SystemExit(2)
+        latex = True if args.latex else ((Path(args.file).suffix.lower() == ".tex") or None)
+        side = [c for c in S.check_text(led, text, latex=latex, keys_only=args.keys_only) if c.kind != "cite-key"]
+        if side:
+            print(f"[candor] the source text, read best effort ({'blocks' if args.strict or args.keys_only else 'listed only'}):")
+            for c in side:
+                print(f"  {c.label.upper()} ({c.kind}, line {c.line}) {c.text}  -- {c.reason}")
+    if args.json:
+        Path(args.json).write_text(json.dumps([vars(c) for c in cites + side], indent=2, ensure_ascii=False), encoding="utf-8")
+    if not cites:
+        print("[candor] the compiled record holds no citation key: nothing was checked (exit 1)")
+        raise SystemExit(1)
+    bad = S.blocking(cites, require_read=args.require_read)
+    bad += S.blocking(side, require_read=args.require_read, strict=args.strict or args.keys_only) \
+        if (args.strict or args.keys_only) else []
+    if bad:
         raise SystemExit(1)
 
 
@@ -654,9 +706,14 @@ def build_parser():
     pcite.add_argument("--strict", action="store_true",
                        help="also fail on anything not checked (a citation the code could not read or could not tell apart)")
     pcite.add_argument("--json", help="write every citation and its verdict to this file")
+    pcite.add_argument("--record", action="append", default=[],
+                       help="the guaranteed check: a compiled record of the citations (LaTeX .aux, biber .bcf, or "
+                            "Pandoc JSON from 'pandoc -t json'); every key in it is checked against the ledger. "
+                            "Repeatable. With --file, the source must not be newer than the record")
     pcite.add_argument("--keys-only", dest="keys_only", action="store_true",
-                       help="trust only keyed citations (\\cite{key}, [@key]): anything else citation-like (a bracket "
-                            "with a year, a numbered citation, a reference list, a DOI) blocks; implies --strict")
+                       help="trust only keyed citations (\\cite{key}, [@key]): anything else the reader recognises as "
+                            "citation-like (a bracket with a year, a numbered citation, a reference list, a DOI) blocks; "
+                            "the recognition is best effort; implies --strict")
     pc = sub.add_parser("probe-collect", help="tier 2: record activations (needs torch)")
     pc.add_argument("--model", required=True)
     pc.add_argument("--out", default="acts.npz")

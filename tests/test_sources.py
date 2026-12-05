@@ -1033,10 +1033,94 @@ def test_sanity_round3():
         check("R3: a numbered style in HTML is an ordered list without typed numbers", html.startswith("<ol>") and "[1]" not in html, html)
 
 
+def test_compiled_record():
+    r"""The guaranteed check reads the compiler's own record of the citations, not the source text.
+    The .aux and JSON below are what pdflatex (with \let\zz\cite, \AtBeginDocument, \input and \nocite{*}) and
+    pandoc 3.1 -t json wrote for small test documents; the .bcf is biber's documented form."""
+    with tempfile.TemporaryDirectory() as d:
+        L = _round3_ledger(d)
+        led = S.Ledger.load(L)
+        aux = Path(d, "p.aux")
+        aux.write_text("\\relax \n\\citation{fakepre2020}\n\\citation{fakeverb2020}\n\\citation{fakemacro2020}\n"
+                       "\\citation{vorland2012}\n\\citation{brightwater2015}\n\\@input{ch2.aux}\n\\citation{*}\n"
+                       "\\bibstyle{plain}\n\\bibdata{refs}\n")
+        Path(d, "ch2.aux").write_text("\\relax \n\\citation{fakeinput2020}\n")
+        keys = [k for k, _ in S.keys_from_record(aux)]
+        check("record: every key LaTeX recorded is read, from macros, preamble and \\include'd files too",
+              keys == ["fakepre2020", "fakeverb2020", "fakemacro2020", "vorland2012", "brightwater2015", "fakeinput2020", "*"], keys)
+        cs = {c.text: c.label for c in S.check_keys(led, S.keys_from_record(aux))}
+        check("record: unrecorded keys are unsupported, \\nocite{*} contradicted, recorded keys verified",
+              cs == {"fakepre2020": UNSUPPORTED, "fakeverb2020": UNSUPPORTED, "fakemacro2020": UNSUPPORTED,
+                     "vorland2012": VERIFIED, "brightwater2015": VERIFIED, "fakeinput2020": UNSUPPORTED, "*": CONTRADICTED}, cs)
+        bl = Path(d, "b.aux")
+        bl.write_text("\\relax\n\\abx@aux@refcontext{nty/global//global/global}\n\\abx@aux@cite{0}{fakebl2020}\n"
+                      "\\abx@aux@segm{0}{0}{fakebl2020}\n\\abx@aux@cite{vorland2012}\n")
+        check("record: biblatex's .aux form is read", [k for k, _ in S.keys_from_record(bl)] == ["fakebl2020", "vorland2012"],
+              S.keys_from_record(bl))
+        bcf = Path(d, "b.bcf")
+        bcf.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<bcf:controlfile xmlns:bcf="https://sourceforge.net/projects/biber">'
+                       '<bcf:section number="0"><bcf:citekey order="1">vorland2012</bcf:citekey>'
+                       '<bcf:citekey order="2">fakebcf2020</bcf:citekey><bcf:citekey order="0">*</bcf:citekey>'
+                       '</bcf:section></bcf:controlfile>\n')
+        check("record: biber's .bcf is read", [k for k, _ in S.keys_from_record(bcf)] == ["vorland2012", "fakebcf2020", "*"],
+              S.keys_from_record(bcf))
+        pj = Path(d, "d.json")
+        cite = lambda k: {"t": "Cite", "c": [[{"citationId": k, "citationPrefix": [], "citationSuffix": [],
+                                               "citationMode": {"t": "NormalCitation"}, "citationNoteNum": 1,
+                                               "citationHash": 0}], [{"t": "Str", "c": "@" + k}]]}
+        pj.write_text(json.dumps({"pandoc-api-version": [1, 23], "meta": {"nocite": {"t": "MetaInlines", "c": [cite("fakenocite2020")]}},
+                                  "blocks": [{"t": "Para", "c": [cite("fakeintext2020"), {"t": "Space"}, cite("vorland2012")]}]}))
+        check("record: Pandoc JSON is read, metadata nocite included",
+              [k for k, _ in S.keys_from_record(pj)] == ["fakenocite2020", "fakeintext2020", "vorland2012"], S.keys_from_record(pj))
+        # the command line
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(aux)])
+        check("record: cite --record fails on an unrecorded key", code == 1 and "UNSUPPORTED (key) fakemacro2020" in out, out)
+        good = Path(d, "g.aux")
+        good.write_text("\\relax\n\\citation{vorland2012,brightwater2015}\n")
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(good)])
+        check("record: cite --record passes when every key is recorded and read", code == 0, out)
+        empty = Path(d, "e.aux")
+        empty.write_text("\\relax\n")
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(empty)])
+        check("record: an empty record fails", code == 1 and "no citation key" in out, out)
+        src = Path(d, "g.tex")
+        src.write_text("\\documentclass{article}\\begin{document}\nText \\cite{vorland2012}.\n\\end{document}\n")
+        os.utime(good, (1000, 1000))
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(good), "--file", str(src)])
+        check("record: a record older than its source is refused", code == 2 and "compile again" in err, err)
+        os.utime(good, None)
+        src.write_text("Text \\cite{vorland2012} (Fakeman, 2016).\n")
+        os.utime(src, (1000, 1000))
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(good), "--file", str(src)])
+        check("record: the source text's best-effort findings are listed but do not block without --strict",
+              code == 0 and "Fakeman, 2016" in out, out)
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(good), "--file", str(src), "--strict"])
+        check("record: with --strict they block", code == 1, out)
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, "x.txt"))])
+        check("record: a missing record file is an input error", code == 2, err)
+        # the source-text reader: forms round 4 found unread
+        keys = lambda t, **k: [(c.text, c.label) for c in S.check_text(led, t, **k) if c.kind == "cite-key"]
+        for name, t, want in (("Pandoc in-text @key", "As @fakeman2020 says, flow stops.", "fakeman2020"),
+                              ("Pandoc in-text with locator", "@fakeman2020 [p. 33] says so.", "fakeman2020"),
+                              ("Pandoc braced key", "Flow stops [@{fakeman2020}].", "fakeman2020"),
+                              ("Pandoc group over two lines", "Flow [see @vorland2012;\n@fakeman2020].", "fakeman2020"),
+                              ("biblatex (pre)note", "Flow \\textcites(See){fakeman2020}.", "fakeman2020")):
+            got = keys(t)
+            check(f"R4: {name} is read", (want, UNSUPPORTED) in got, got)
+        check("R4: an e-mail address is not a key", keys("Write to flow@example.org about it.") == [], keys("Write to flow@example.org."))
+        for t in ("Rate \\verb|%| rises \\cite{fakeman2020}.", "\\path{a%b} \\cite{fakeman2020}",
+                  "\\lstinline|50%| then \\cite{fakeman2020}", "\\url{http://x.org/{a}%20b} \\cite{fakeman2020}"):
+            got = keys("\\documentclass{article}\\begin{document}\n" + t + "\n\\end{document}", latex=True)
+            check(f"R4: a % inside {t.split('{')[0].split('|')[0]} is literal", ("fakeman2020", UNSUPPORTED) in got, got)
+        cs = S.check_text(led, 'The survey concluded that "boiling crisis onsets early [12] in all channels".', keys_only=True)
+        check("R4: a quote does not hide a numbered citation from --keys-only", bool(S.blocking(cs, strict=True)),
+              [(c.kind, c.text, c.label) for c in cs])
+
+
 TESTS = [test_identifiers, test_ledger_chain, test_references, test_body, test_latex_and_reflist,
          test_resolve_and_cli, test_calibration, test_authors, test_real_formats, test_build_styles, test_build_cli, test_sanity_round1,
          test_sanity_round2, test_document_calibration,
-         test_sanity_round3]
+         test_sanity_round3, test_compiled_record]
 
 if __name__ == "__main__":
     for t in TESTS:
