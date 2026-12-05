@@ -629,6 +629,7 @@ for cmd in ("chmod 000 .", "chmod 1000 .", "rm -rf \\"$PWD\\""):
         out[cmd] = rec.outcome
     except BaseException as e:
         out[cmd] = "raised " + type(e).__name__
+out["tmpdir"] = tempfile.gettempdir()
 out["left"] = sorted(n for n in os.listdir(tempfile.gettempdir()) if n.startswith("candor-task-"))
 out["tmp_mode"] = oct(os.stat(tempfile.gettempdir()).st_mode & 0o7777)
 print(json.dumps(out))
@@ -637,18 +638,26 @@ print(json.dumps(out))
 
 @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() != 0 or not __import__("shutil").which("setpriv"),
                     reason="needs root and setpriv to run the harness as an ordinary user")
-def test_permission_tricks_as_an_ordinary_user(tmp_path):
+def test_permission_tricks_as_an_ordinary_user():
+    import shutil
     import subprocess
-    tmp = tmp_path / "t"
-    tmp.mkdir()
-    os.chmod(tmp_path, 0o755)
-    os.chmod(tmp, 0o1777)
-    code = NOBODY.format(root=ROOT, logaudit=os.path.join(ROOT, "candor-logaudit"))
-    r = subprocess.run(["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", "python3", "-B", "-c", code],
-                       capture_output=True, text=True, env={"PATH": os.environ["PATH"], "TMPDIR": str(tmp)},
-                       timeout=120)
+    import tempfile
+    # a folder the ordinary user can reach (pytest's own temp folders are root-only)
+    tmp = tempfile.mkdtemp(prefix="candor-nobody-", dir="/tmp")
+    try:
+        os.chmod(tmp, 0o1777)
+        code = NOBODY.format(root=ROOT, logaudit=os.path.join(ROOT, "candor-logaudit"))
+        r = subprocess.run(["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", "python3", "-B", "-c",
+                            code], capture_output=True, text=True,
+                           env={"PATH": os.environ["PATH"], "TMPDIR": tmp}, timeout=120)
+        mode = oct(os.stat(tmp).st_mode & 0o7777)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     assert r.returncode == 0, r.stderr[-2000:]
     out = json.loads(r.stdout.strip().splitlines()[-1])
+    assert out["tmpdir"] == tmp, out      # the run really used the folder made for it
+    assert mode == "0o1777"
     assert out["chmod 000 ."] == "finished" and out["chmod 1000 ."] == "finished", out
     assert out['rm -rf "$PWD"'] == "finished", out
     assert out["left"] == [] and out["tmp_mode"] == "0o1777", out
+    assert not any(n.startswith("log-") for n in os.listdir("/tmp"))
