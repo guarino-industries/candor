@@ -2134,9 +2134,9 @@ _RENDER_DATA_EXT = {".json", ".native", ".bib", ".ipynb", ".yaml", ".yml", ".opm
 
 def check_render_args(args, output=None):
     """Only layout options may be given to pandoc with --render, spelled out in full (pandoc also accepts
-    abbreviations and bundled short flags, so anything not on the list is refused). The output format must
-    print the bibliography (not Markdown, JSON, BibTeX or CSL-JSON, which leave citations to a later run).
-    Returns the arguments to pass, as separate words."""
+    abbreviations and bundled short flags, so anything not on the list is refused). Data formats (JSON,
+    BibTeX, CSL-JSON, OPML and the like) are refused; Markdown and other text formats are allowed, since
+    render_record writes every citation as text. Returns the arguments to pass, as separate words."""
     out, args, fmt, fmt_full = [], list(args or ()), None, None
     i = 0
     while i < len(args):
@@ -2201,8 +2201,22 @@ def check_seal(output, ledger=None):
 
 
 def cite_sequence(doc):
-    """The citation keys of a Pandoc document's body (its Cite elements), in reading order."""
+    """The citations of a Pandoc document, in reading order, metadata (an abstract, say) included: each as its
+    key, mode (in-text, author suppressed) and the text of its prefix and suffix (locator), with citations
+    nested in a prefix or suffix listed in their place."""
     out = []
+
+    def bare(x):                     # a nested citation counts by its keys (it is listed itself, in its place)
+        if isinstance(x, list):
+            return [bare(y) for y in x]
+        if isinstance(x, dict):
+            if x.get("t") == "Cite":
+                return {"t": "Cite", "keys": [c.get("citationId") for c in x["c"][0]]}
+            return {k: bare(v) for k, v in x.items()}
+        return x
+
+    def text(x):
+        return json.dumps(bare(x), sort_keys=True, ensure_ascii=False)
 
     def walk(x):
         if isinstance(x, list):
@@ -2210,13 +2224,17 @@ def cite_sequence(doc):
                 walk(y)
         elif isinstance(x, dict):
             if x.get("t") == "Cite":
-                out.extend(c.get("citationId") for c in x["c"][0])
-                walk(x["c"][1])
+                for c in x["c"][0]:
+                    mode = c.get("citationMode")
+                    out.append((c.get("citationId"), mode.get("t") if isinstance(mode, dict) else mode,
+                                text(c.get("citationPrefix")), text(c.get("citationSuffix"))))
+                    walk(c.get("citationPrefix"))
+                    walk(c.get("citationSuffix"))
             else:
                 for k, v in x.items():
-                    if k != "meta":
+                    if k not in ("nocite",):
                         walk(v)
-    walk(doc.get("blocks", doc))
+    walk({"meta": doc.get("meta", {}), "blocks": doc.get("blocks", doc)} if isinstance(doc, dict) else doc)
     return out
 
 

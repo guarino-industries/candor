@@ -688,8 +688,10 @@ def _cite_record(args, S):
                                "with the record's")
             elif got != want:
                 c = S.Citation(Path(r).name, "build", 0, S.CONTRADICTED,
-                               f"the source cites {len(want)} time(s) in another order or with other keys than the record "
-                               f"({len(got or [])}): the record is not from this source as it is now; make it again")
+                               f"the source's citations ({len(want)}) differ from the record's ({len(got or [])}) in key, order, "
+                               "page, prefix or form: the record is not from this source as it is now (or the input "
+                               "files are in another order than pandoc was given them: --file first, then each --also "
+                               "in order); make it again")
             else:
                 continue
             side.append(c)
@@ -708,6 +710,12 @@ def _cite_record(args, S):
     bad += S.blocking(side, require_read=args.require_read, strict=args.strict or args.keys_only)
     if bad:
         raise SystemExit(1)
+    try:
+        for out in args.render:                      # every output's options are checked before any is written
+            S.check_render_args(args.pandoc_arg, out)
+    except S.LedgerError as e:
+        print(f"candor cite: {e}", file=sys.stderr)
+        raise SystemExit(2)
     for out in args.render:
         try:
             h = S.render_record(pandoc_rec[0], out, S.check_render_args(args.pandoc_arg, out))

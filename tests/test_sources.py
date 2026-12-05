@@ -1614,7 +1614,18 @@ def test_record_real_pandoc():
                     code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
                                               str(Path(f, "p.md")), "--render", str(Path(f, "p7.html"))])
                     check("real R16: a source whose citations moved since the record (same keys) is contradicted",
-                          code3 == 1 and "another order" in out3 and not Path(f, "p7.html").exists(), out3 + err3)
+                          code3 == 1 and "differ from the record" in out3 and not Path(f, "p7.html").exists(), out3 + err3)
+                    for what, new in (("a page added", src0.replace("[@vorland2012]", "[@vorland2012, p. 40]")),
+                                      ("a prefix added", src0.replace("[@vorland2012]", "[contra @vorland2012]")),
+                                      ("author suppressed", src0.replace("[@vorland2012]", "[-@vorland2012]")),
+                                      ("in-text form", src0.replace("[@vorland2012]", "@vorland2012")),
+                                      ("a citation added to the abstract", src0.replace("---\n", "---\nabstract: Uses [@vorland2012].\n", 1))):
+                        Path(f, "p.md").write_text(new)
+                        os.utime(Path(f, "p.md"), (Path(f, "p.json").stat().st_mtime - 5,) * 2)
+                        code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
+                                                  str(Path(f, "p.md")), "--render", str(Path(f, "p8.html"))])
+                        check(f"real R17: a source changed since the record ({what}) is contradicted",
+                              code3 == 1 and "differ from the record" in out3 and not Path(f, "p8.html").exists(), out3 + err3)
                     Path(f, "p.md").write_text(src0)
                     os.utime(Path(f, "p.md"), (Path(f, "p.json").stat().st_mtime - 5,) * 2)
                     code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
