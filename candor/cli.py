@@ -440,11 +440,10 @@ def cmd_sources(args):
                     read.append(I.read_export(f, args.import_format))
                 except (I.ImportError_, OSError, UnicodeDecodeError) as e:
                     raise S.LedgerError(f"{f}: {e}")
-            for fmt, cands in read:
-                res = S.import_entries(led, cands, fmt, resolve=args.resolve, dry_run=args.dry_run)
-                for key, status, detail in res:
-                    print(f"{status.upper():9} {key}  -- {detail}")
-                results += res
+            cands = [{**c, "fmt": fmt} for fmt, cs in read for c in cs]      # one run over every file
+            results = S.import_entries(led, cands, resolve=args.resolve, dry_run=args.dry_run)
+            for key, status, detail in results:
+                print(f"{status.upper():9} {key}  -- {detail}")
             n = {s_: sum(1 for _, x, _ in results if x == s_) for s_ in ("added", "duplicate", "refused")}
             print(f"{'would add' if args.dry_run else 'added'} {n['added']}, skipped {n['duplicate']} already recorded, "
                   f"refused {n['refused']}; none recorded as read (record a file you read with "

@@ -2134,7 +2134,7 @@ def test_import():
         code, out, err = _cli(["sources", "import", "--ledger", L17, str(Path(d, "drop.bib"))])
         led17 = S.Ledger.load(L17)
         check("import R2 M5: fields with no place in the ledger, an unreadable year and every URL are reported or kept",
-              "edition, note, organization, series" in out and "cannot be read as a year" in out
+              "edition, note, organization, series" in out and "not plainly a year" in out
               and len(led17.entries["a5"]["ids"]["url"]) == 2, out + err)
         check("import R2 minor: a key the ledger cannot hold gets a made key (\u00d8 as O) with a note",
               "overby2020" in led17.entries and "cannot be a citation key" in out, out)
@@ -2143,7 +2143,76 @@ def test_import():
               and I.delatex(r"\unknownmacro{x}") == r"\unknownmacro{x}" and I.delatex(r"\LaTeX\ guide") == "LaTeX guide")
         check("import R2 minor: abbreviated page ranges and page case agree; TeX math in a title agrees",
               S._pages_agree("101--18", "101-118") and S._pages_agree("E1234", "e1234")
-              and S._titles_agree("CO$_2$ capture", "CO2 capture") and S._titles_agree("Flux: a study", "Flux"))
+              and S._titles_agree("CO$_2$ capture", "CO2 capture"))
+        check("import R3 C1: a title is never cut at a colon or full stop: 'Flux' and 'Flux: Part II' disagree, either way",
+              not any(S._titles_agree(a, b) for a, b in (("Flux", "Flux: Part II"), ("Flux: Part II", "Flux"),
+                                                        ("Flux", "Flux. A reply"), ("Heat. II. Boiling", "Heat")))
+              and S._titles_agree("Flux", "Flux: A Study", reg_main="Flux"))
+        yrs = {y: I._year(y) for y in ("2015", "2015-06-01", "2015///", "June 2015", "1890s", "c. 1850", "1850?",
+                                       "2019--2020", "2019/2020", "in press, 2027")}
+        check("import R3 C4: a year is read only when the field plainly is one",
+              [yrs[y] for y in yrs] == ["2015"] * 4 + [""] * 6, yrs)
+        names = {n: I.ris_to_entries(f"TY  - JOUR\nAU  - {n}\nTI  - x\nER  - \n")[0] for n in
+                 ("Example Agency EPA", "Quarrel III", "National Academies of Sciences, Engineering, and Medicine",
+                  "Example Labs, Inc.", ", Ann")}
+        check("import R3 C3/C5: RIS organisations kept whole, a numeral not read as initials, an empty family name refused",
+              names["Example Agency EPA"]["meta"]["authors"][0]["family"] == "Example Agency EPA"
+              and names["Quarrel III"]["meta"]["authors"][0]["family"] == "Quarrel III"
+              and names["National Academies of Sciences, Engineering, and Medicine"]["meta"]["authors"][0]["given"] == ""
+              and names["Example Labs, Inc."]["meta"]["authors"][0]["family"] == "Example Labs, Inc."
+              and "no family name" in names[", Ann"].get("problem", ""), names)
+        check("import R3 C5: empty names in BibTeX and CSL refuse the record",
+              "no family name" in I.bibtex_to_entries("@article{x, title={T}, author={, Ann and Bo, C}}")[0].get("problem", "")
+              and "no family name" in I.csl_to_entries('[{"title":"T","author":[{"given":"Ann"}]}]')[0].get("problem", ""))
+        try:
+            I.ris_to_entries("TY  - JOUR\nTI  - First\nTY  - JOUR\nTI  - Second\nER  - \n")
+            ok = False
+        except I.ImportError_:
+            ok = True
+        check("import R3 M2: a RIS record whose ER line is missing before the next TY stops the file", ok)
+        rec = I.ris_to_entries("TY  - BOOK\nAU  - Ash, Ed\nTI  - B\nT2  - A Series\nPY  - 2001\nCY  - Town\nET  - 2\n"
+                               "UR  - https://e.example/x extra words\nER  - \n")[0]
+        check("import R3 M1/minor: RIS fields with no place are named; a book's T2 series is not its container; URL words",
+              "container" not in rec["meta"] and "CY" in " ".join(rec["notes"]) and "ET" in " ".join(rec["notes"])
+              and "more than a URL" in " ".join(rec["notes"]), rec)
+        cj = I.csl_to_entries('[{"id":"c1","type":"book","title":"T","edition":"2","collection-title":"S","event":"E"}]')[0]
+        check("import R3 M1: CSL fields with no place are named", "collection-title, edition, event" in " ".join(cj["notes"]),
+              cj)
+
+        L20 = os.path.join(d, "l20.jsonl")
+        Path(d, "ed.bib").write_text("@article{e1, title={Editorial}, author={Quarrel, Ann}, year={2019}, journal={J. Ex.}, volume={3}}\n"
+                                     "@article{e2, title={Editorial}, author={Quarrel, Ann}, year={2019}, journal={J. Ex.}, volume={4}}\n")
+        code, out, err = _cli(["sources", "import", "--ledger", L20, str(Path(d, "ed.bib"))])
+        check("import R3 C2: a same-titled work with another volume is refused (named), never skipped as a duplicate",
+              code == 1 and "REFUSED   e2" in out and "volume" in out and "e2" not in S.Ledger.load(L20).entries, out + err)
+        Path(d, "ab.bib").write_text("@article{e3, title={Editorial}, author={Quarrel, Ann}, year={2019}, "
+                                     "journal={Journal of Example Studies}, volume={3}}\n")
+        code, out, err = _cli(["sources", "import", "--ledger", L20, str(Path(d, "ab.bib"))])
+        check("import R3 M4: the same work with its journal written otherwise is refused (named), not added twice",
+              code == 1 and "container" in out and len(S.Ledger.load(L20).entries) == 1, out + err)
+        Path(d, "gain.bib").write_text("@article{e1, title={Editorial}, author={Quarrel, Ann}, year={2019}, journal={J. Ex.}, "
+                                       "volume={3}, doi={10.5555/ed.3}, pages={1--2}}\n")
+        code, out, err = _cli(["sources", "import", "--ledger", L20, str(Path(d, "gain.bib"))])
+        check("import R3 M4: the same key that gained a DOI is refused naming the DOI, not skipped",
+              code == 1 and "10.5555/ed.3" in out and "amend" in out, out + err)
+        Path(d, "E1.bib").write_text("@article{E1, title={Other}, year={2000}}\n")
+        code, out, err = _cli(["sources", "import", "--ledger", L20, str(Path(d, "E1.bib"))])
+        check("import R3 minor: a key that differs only in capitals is named as such", code == 1 and "capitals" in out,
+              out + err)
+        Path(d, "ma.ris").write_text("TY  - JOUR\nAU  - Quarrel, Al\nTI  - Keyless\nPY  - 2019\nER  - \n")
+        Path(d, "mb.bib").write_text("@article{quarrel2019, title={Second, different work}, author={Quarrel, Al}, year={2019}}\n"
+                                     "@article{c, title={Same}, year={2001}, author={Dee, Ed}}\n")
+        Path(d, "mc.bib").write_text("@article{c, title={Same}, year={2001}, author={Dee, Ed}}\n")
+        L21 = os.path.join(d, "l21.jsonl")
+        args = [str(Path(d, f)) for f in ("ma.ris", "mb.bib", "mc.bib")]
+        c1, o1, e1 = _cli(["sources", "import", "--ledger", L21] + args + ["--dry-run"])
+        c2, o2, e2 = _cli(["sources", "import", "--ledger", L21] + args)
+        strip = lambda o: [l.split("  --")[0] for l in o.splitlines() if l[:1].isupper() and "--" in l]
+        check("import R3 M3: several files are one run: the dry run matches, made keys avoid later files' keys",
+              strip(o1) == strip(o2) and c2 == 0 and "quarrel2019" in S.Ledger.load(L21).entries
+              and "DUPLICATE c" in o2, o1 + o2)
+        check("import R3 minor: make_key turns \u00d0 into D", I.make_key({"meta": {"authors": [{"family": "\u00d0orevic"}],
+                                                                                "year": "2011"}}, set()) == "dorevic2011")
 
         # registry lookups, stubbed: nothing goes to the network
         def fail(*a, **k):
@@ -2226,15 +2295,35 @@ def test_import():
             res = S.import_entries(S.Ledger.load(os.path.join(d, "l18.jsonl")), I.bibtex_to_entries(jr), "bibtex",
                                    resolve=True, fetch_arxiv=lambda a: atom)
             m18 = S.Ledger.load(os.path.join(d, "l18.jsonl")).entries["pj"]["meta"]
-            check("import --resolve R2 M4: a journal article checked against its arXiv preprint keeps its journal and year",
+            check("import --resolve R2 M4/R3 M5: a journal article checked by its arXiv preprint keeps its journal and "
+                  "year, and says the year was not checked (naming the preprint's)",
                   res[0][1] == "added" and m18["container"] == "Physical Review Invented" and m18["year"] == "2017"
-                  and m18.get("type") == "article-journal" and "preprint" in res[0][2], (res, m18))
+                  and m18.get("type") == "article-journal" and "not checked" in res[0][2] and "2016" in res[0][2],
+                  (res, m18))
             gn = ("@article{gq, title={Dryout margins}, author={Esterby, Anne and Vane, O. and Wick, Pia}, year={2015}, "
                   "doi={10.5555/esterby.2015}, journal={Heat Transfer Letters}}")
             res = S.import_entries(S.Ledger.load(os.path.join(d, "l19.jsonl")), I.bibtex_to_entries(gn), "bibtex",
                                    resolve=True, fetch_doi=lambda doi: reg)
             check("import --resolve R2 minor: a given name that differs ('Anne' and 'Lia') is named; initials are not",
                   res[0][1] == "added" and "given name of Esterby" in res[0][2] and "of Vane" not in res[0][2], res)
+            regp = {**reg, "title": "Dryout margins: Part II"}
+            pt = ("@article{pt, title={Dryout margins}, author={Esterby, Lia and Vane, Otto and Wick, Pia}, year={2015}, "
+                  "volume={7}, doi={10.5555/esterby.2015}}")
+            res = S.import_entries(S.Ledger.load(os.path.join(d, "l22.jsonl")), I.bibtex_to_entries(pt), "bibtex",
+                                   resolve=True, fetch_doi=lambda doi: regp)
+            check("import --resolve R3 C1: 'Dryout margins' against the registry's 'Dryout margins: Part II' is refused",
+                  res[0][1] == "refused" and "title" in res[0][2], res)
+            regs = {**reg, "title": "Dryout margins", "subtitle": ["A study"]}
+            res = S.import_entries(S.Ledger.load(os.path.join(d, "l23.jsonl")), I.bibtex_to_entries(pt), "bibtex",
+                                   resolve=True, fetch_doi=lambda doi: regs)
+            check("import --resolve R3: a title the registry holds with a separate subtitle field agrees, and is named",
+                  res[0][1] == "added" and "subtitle" in res[0][2], res)
+            gb = ("@article{gb, title={Dryout margins}, author={Esterby, Lia B. and Vane, Otto and Wick, Pia}, year={2015}, "
+                  "doi={10.5555/esterby.2015}}")
+            res = S.import_entries(S.Ledger.load(os.path.join(d, "l24.jsonl")), I.bibtex_to_entries(gb), "bibtex",
+                                   resolve=True, fetch_doi=lambda doi: reg)
+            check("import --resolve R3 minor: 'Lia B.' and 'Lia' are not named as different given names",
+                  res[0][1] == "added" and "given name" not in res[0][2], res)
             S._fetch_arxiv = lambda a, timeout=20: atom
             code, out, err = _cli(["sources", "add", "--ledger", os.path.join(d, "l8.jsonl"), "--key", "hart16",
                                    "--arxiv", "1602.00001", "--resolve"])

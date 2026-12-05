@@ -257,6 +257,8 @@ def bib_name(raw):
     """One BibTeX name as {'family','given'}: 'von Last, Jr, First', 'Last, First', 'First von Last' or
     '{Organisation}'."""
     raw = raw.strip()
+    if raw.startswith(","):
+        return {"family": "", "given": delatex(raw[1:])}
     if raw.startswith("{") and raw.endswith("}") and _balanced(raw[1:-1]):
         return {"family": delatex(raw[1:-1]), "given": ""}
     parts = _split_top(raw, ",")
@@ -315,9 +317,29 @@ _BIB_TYPES = {"article": "article-journal", "book": "book", "inbook": "chapter",
               "standard": "standard", "patent": "patent", "booklet": "pamphlet"}
 
 
+_MONTH_WORDS = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
+_ORG_RE = re.compile(r"\b(?:organi[sz]ation|commission|academ(?:y|ies)|agency|council|committee|board|department|"
+                     r"ministry|office|foundation|university|bureau|administration|authority|association|society|"
+                     r"institute|laboratory|laboratories|consortium|collaboration|corporation|company|inc|ltd|llc|"
+                     r"gmbh|group|federation|union|center|centre|service|network|project)\b\.?", re.I)
+
+
+def _is_org(name):
+    """A name that reads as an organisation: an organisation word in a name of three or more words, a
+    company form (Inc., Ltd, LLC), or ' and ' joining parts of a name of three or more words."""
+    words = name.replace(",", " ").split()
+    return bool(re.search(r"\b(?:inc|ltd|llc|gmbh)\b\.?", name, re.I)) or \
+        (len(words) >= 3 and (bool(_ORG_RE.search(name)) or " and " in f" {name} "))
+
+
 def _year(s):
-    m = re.search(r"(?<!\d)(1\d\d\d|20\d\d)(?!\d)", str(s or ""))
-    return m.group(1) if m else ""
+    """The year of a date field only when it plainly is one: '2015', '2015-06-01', '2015/06/01', '2015///',
+    'June 2015', '1 Jun. 2015'. A decade ('1890s'), a guess ('c. 1850', '1850?'), a range ('2019--2020') or
+    words around it ('in press, 2027') give no year, so nothing is read into a date."""
+    t = " ".join(str(s if s is not None else "").split())
+    m = re.fullmatch(r"(1\d\d\d|20\d\d)(?:[-/](?:\d{1,2}(?:[-/]\d{1,2})?)?/*(?:[ T][\d:.+\-Z]*)?)?|"
+                     r"(?:\d{1,2}\s+)?" + _MONTH_WORDS + r"\s+(1\d\d\d|20\d\d)", t, re.I)
+    return (m.group(1) or m.group(2)) if m else ""
 
 
 def _arxiv_of(fields):
@@ -341,8 +363,7 @@ _USED_BIB = {"title", "year", "date", "journal", "journaltitle", "booktitle", "v
              "primaryclass", "isbn", "file",
              # kept out on purpose: a library's own bookkeeping, not part of a reference
              "abstract", "keywords", "urldate", "timestamp", "owner", "langid", "language", "annote", "annotation",
-             "mendeley-tags", "mendeley-groups", "groups", "shorttitle", "issn", "copyright", "pmid", "pmcid",
-             "address", "month", "day"}
+             "mendeley-tags", "mendeley-groups", "groups", "shorttitle", "issn", "copyright", "pmid", "pmcid"}
 
 
 def bibtex_to_entries(text):
@@ -355,6 +376,7 @@ def bibtex_to_entries(text):
         names, partial = _split_names(f.get("author", "")) if f.get("author") else ([], False)
         authors = [bib_name(n) for n in names]
         notes = []
+        bad_names = [n for n, a in zip(names, authors) if not a["family"].strip()]
         if not authors and f.get("editor"):
             notes.append("editors are not imported as authors (the ledger records authors only)")
         container = d.get("journal") or d.get("journaltitle") or d.get("booktitle") or ""
@@ -379,7 +401,7 @@ def bibtex_to_entries(text):
         if partial and authors:
             meta["authors_partial"] = True                   # 'and others', 'et al.'
         if (d.get("year") or d.get("date")) and not meta["year"]:
-            notes.append(f"its year {d.get('year') or d.get('date')!r} cannot be read as a year and was left out")
+            notes.append(f"its date {d.get('year') or d.get('date')!r} is not plainly a year, so no year was imported")
         if kind == "article" and d.get("issue") and d.get("number") and d["issue"] != d["number"]:
             notes.append(f"it has both issue {d['issue']!r} and number {d['number']!r}; the issue was kept")
         dropped = sorted(k for k in d if k not in _USED_BIB and not k.startswith("\0"))
@@ -387,6 +409,9 @@ def bibtex_to_entries(text):
             notes.append("fields the ledger has no place for were not imported: " + ", ".join(dropped))
         rec = {"key": key, "ids": ids, "meta": {k: v for k, v in meta.items() if v not in ("", [], None)},
                "files": _bib_files(f.get("file", "")), "notes": notes}
+        if bad_names:
+            rec["problem"] = (f"an author has no family name ({bad_names[0]!r}), so the author list cannot be read "
+                              "as written")
         if undefined:
             rec["problem"] = ("uses a name BibTeX would not know (" + ", ".join(undefined) + "): a @string that is "
                               "not defined, or a value without braces or quotes")
@@ -412,12 +437,16 @@ def _bib_files(v):
 
 
 # ------------------------------------------------------------------ RIS
+_USED_RIS = {"TY", "ER", "ID", "AU", "A1", "A2", "ED", "TI", "T1", "CT", "T2", "T3", "JO", "JF", "JA", "BT", "PY", "Y1",
+             "DA", "VL", "IS", "M1", "SP", "EP", "PB", "DO", "M3", "SN", "UR", "L1", "L4",
+             # a library's own bookkeeping, not part of a reference
+             "AB", "N2", "KW", "DB", "DP", "LA", "AN", "Y2", "ST", "J2", "C1", "C2", "RN"}
 _RIS_TYPES = {"JOUR": "article-journal", "JFULL": "article-journal", "MGZN": "article-magazine",
               "NEWS": "article-newspaper", "BOOK": "book", "EBOOK": "book", "EDBOOK": "book", "CHAP": "chapter",
               "ECHAP": "chapter", "CONF": "paper-conference", "CPAPER": "paper-conference", "RPRT": "report",
               "GOVDOC": "report", "THES": "thesis", "DATA": "dataset", "COMP": "software", "ELEC": "webpage",
               "WEB": "webpage", "STAND": "standard", "PAT": "patent", "UNPB": "manuscript", "GEN": "document",
-              "MANSCPT": "manuscript", "BLOG": "post-weblog"}
+              "MANSCPT": "manuscript", "BLOG": "post-weblog", "PAMP": "pamphlet"}
 
 
 def parse_ris(text):
@@ -433,6 +462,8 @@ def parse_ris(text):
             continue
         tag, val = m.group(1), (m.group(2) or "").strip()
         if tag == "TY":
+            if cur is not None:
+                raise ImportError_(f"a RIS record ({len(recs) + 1}) has no ER line before the next TY")
             cur = [(tag, val)]
         elif tag == "ER":
             if cur is not None:
@@ -453,24 +484,27 @@ def ris_to_entries(text):
             g.setdefault(tag, []).append(val)
         first = lambda *tags: next((g[t][0] for t in tags if g.get(t) and g[t][0]), "")
         ty = first("TY")
-        authors, partial = [], False
+        authors, partial, problem = [], False, ""
         for a in (g.get("AU") or g.get("A1") or []):
             a = a.strip()
             if re.fullmatch(r"et\.?\s*al\.?|others", a, re.I):
                 partial = True
                 continue
-            if "," in a:                             # RIS: Lastname, Firstname, Suffix
+            org = _is_org(a)
+            if "," in a and not org:                 # RIS: Lastname, Firstname, Suffix
                 bits = [x.strip() for x in a.split(",")]
                 name = {"family": bits[0], "given": bits[1] if len(bits) > 1 else ""}
                 if len(bits) > 2 and bits[2]:
-                    name["suffix"] = bits[2]
+                    name["suffix"] = ", ".join(bits[2:])
             elif a:
-                m = re.fullmatch(r"(.+?)\s+([A-Z]{1,3})", a)     # 'Pemberton JA' (family, then initials)
+                m = None if org else re.fullmatch(r"([A-Z][^\s,]+)\s+((?![IVX]+$)[A-Z]{1,3})", a)
                 name = {"family": m.group(1), "given": m.group(2)} if m else {"family": a, "given": ""}
-                # with no comma the name is kept whole (an organisation, or a name the export did not split):
-                # where a person's given name ends is not guessed
+                # 'Pemberton JA' is a family name and initials; anything else without a comma is kept whole
+                # (an organisation, or a name the export did not split): where a given name ends is not guessed
             else:
                 continue
+            if not name["family"]:
+                problem = f"an author has no family name ({a!r}), so the author list cannot be read as written"
             authors.append(name)
         sp, ep = first("SP"), first("EP")
         ids = {}
@@ -487,6 +521,10 @@ def ris_to_entries(text):
                 if len(re.sub(r"[^0-9Xx]", "", x)) in (10, 13) and not re.fullmatch(r"\d{4}-\d{3}[\dXx]", x.strip()):
                     ids.setdefault("isbn", []).append(x)
         urls = [u for u in (g.get("UR") or []) if u.strip()]
+        notes = []
+        for u in urls:
+            if len(u.split()) > 1:
+                notes.append(f"the URL field {u!r} holds more than a URL; only the URL was kept")
         ax = ""
         for v in urls + (g.get("N1") or []) + [doi]:
             m = re.search(r"arxiv(?:\.org/(?:abs|pdf)/|:\s*|\.)(\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})", v or "",
@@ -500,21 +538,31 @@ def ris_to_entries(text):
             ids["url"] = [u.split()[0] for u in urls]
         if ty in ("RPRT", "GOVDOC", "STAND") and first("IS", "M1"):
             ids["report"] = [first("IS", "M1")]
+        series_first = ty in ("BOOK", "EBOOK", "EDBOOK", "RPRT", "GOVDOC", "STAND", "THES")
         meta = {"title": first("TI", "T1", "CT"), "authors": authors, "year": _year(first("PY", "Y1", "DA")),
-                "container": first("T2", "JO", "JF", "JA", "BT", "T3"), "volume": first("VL"),
+                "container": first("JO", "JF", "JA") if series_first else first("T2", "JO", "JF", "JA", "BT"),
+                "volume": first("VL"),
                 "issue": first("IS") if ty not in ("RPRT", "GOVDOC", "STAND") else "",
                 "pages": f"{sp}-{ep}" if sp and ep else sp, "publisher": first("PB"),
                 "type": _RIS_TYPES.get(ty, "document")}
         if partial and authors:
             meta["authors_partial"] = True
-        notes = []
-        if not authors and (g.get("A2") or g.get("ED")):
-            notes.append("editors are not imported as authors (the ledger records authors only)")
-        if g.get("PY") and not meta.get("year"):
-            notes.append(f"its year {first('PY')!r} cannot be read as a year and was left out")
+        if g.get("A2") or g.get("ED"):
+            notes.append("editors are not imported (the ledger records authors only)")
+        ystr = first("PY", "Y1", "DA")
+        if ystr and not meta.get("year"):
+            notes.append(f"its date {ystr!r} is not plainly a year, so no year was imported")
+        unplaced = sorted(t for t in g if t not in _USED_RIS)
+        if series_first and first("T2", "T3"):
+            unplaced.append("T2/T3 (series)")
+        if unplaced:
+            notes.append("fields the ledger has no place for were not imported: " + ", ".join(unplaced))
         files = [re.sub(r"^file://", "", v) for v in (g.get("L1") or []) + (g.get("L4") or []) if v.strip()]
-        out.append({"key": first("ID"), "ids": ids, "meta": {k: v for k, v in meta.items() if v not in ("", [], None)},
-                    "files": files, "notes": notes})
+        rec_ = {"key": first("ID"), "ids": ids, "meta": {k: v for k, v in meta.items() if v not in ("", [], None)},
+                "files": files, "notes": notes}
+        if problem:
+            rec_["problem"] = problem
+        out.append(rec_)
     return out
 
 
@@ -545,6 +593,14 @@ def csl_name(a):
     if _txt(a.get("suffix")):
         name["suffix"] = _txt(a["suffix"])
     return name
+
+
+_USED_CSL = {"id", "type", "title", "author", "editor", "issued", "container-title", "volume", "issue", "page",
+             "publisher", "DOI", "ISBN", "URL", "number",
+             # a library's own bookkeeping, not part of a reference
+             "abstract", "keyword", "accessed", "language", "source", "citation-key", "title-short",
+             "container-title-short", "journalAbbreviation", "shortTitle", "ISSN", "PMID", "PMCID", "call-number",
+             "archive", "archive_location", "dimensions", "medium", "license"}
 
 
 def _csl_year(d):
@@ -587,8 +643,22 @@ def csl_to_entries(text):
             ids["url"] = [_txt(it["URL"])]
         if it.get("type") in ("report", "standard") and _txt(it.get("number")):
             ids["report"] = [_txt(it["number"])]
-        authors = [n for n in (csl_name(a) for a in (it.get("author") or [] if isinstance(it.get("author"), list) else []))
-                   if n]
+        raw_authors = it.get("author") if isinstance(it.get("author"), list) else []
+        authors = [csl_name(a) for a in raw_authors]
+        problem = ""
+        if any(n is None for n in authors):
+            problem = "an author has no family name, so the author list cannot be read as written"
+        authors = [n for n in authors if n]
+        if isinstance(it.get("title"), list) and len(it["title"]) > 1:
+            notes.append("its title is a list; only the first item was imported")
+        for f in ("volume", "issue", "page"):
+            if it.get(f) is not None and not isinstance(it.get(f), (str, int)):
+                notes.append(f"its {f} is not text or a number and was left out")
+        if isinstance(it.get("URL"), list) and len(it["URL"]) > 1:
+            notes.append("it has several URLs; only the first was imported")
+        unplaced = sorted(k for k in it if k not in _USED_CSL)
+        if unplaced:
+            notes.append("fields the ledger has no place for were not imported: " + ", ".join(unplaced))
         if not authors and it.get("editor"):
             notes.append("editors are not imported as authors (the ledger records authors only)")
         if it.get("author") and not isinstance(it.get("author"), list):
@@ -603,8 +673,11 @@ def csl_to_entries(text):
         if key and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:\-]*", key):
             notes.append(f"its id {key!r} cannot be a citation key, so a key was made")
             key = ""
-        out.append({"key": key, "ids": ids, "meta": {k: v for k, v in meta.items() if v not in ("", [], None)},
-                    "files": [], "notes": notes})
+        rec = {"key": key, "ids": ids, "meta": {k: v for k, v in meta.items() if v not in ("", [], None)},
+               "files": [], "notes": notes}
+        if problem:
+            rec["problem"] = problem
+        out.append(rec)
     return out
 
 
@@ -643,6 +716,8 @@ def make_key(entry, taken):
     fam = (a0.get("family") or a0.get("literal") or "") if isinstance(a0, dict) else str(a0)
     fam = fam or (m.get("title") or "anon").split()[0]
     from .sources import fold                 # its letter table turns Ø, Ł, Æ into O, L, AE
+    fam = fam.translate(str.maketrans({"\u00d0": "D", "\u00f0": "d", "\u0110": "D", "\u0111": "d", "\u00de": "Th",
+                                       "\u00fe": "th"}))
     fam = unicodedata.normalize("NFKD", fold(fam)).encode("ascii", "ignore").decode().lower()
     base = (re.sub(r"[^a-z0-9]", "", fam) or "anon") + (m.get("year") or "nd")
     low = {k.lower() for k in taken}
