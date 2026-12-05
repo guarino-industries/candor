@@ -106,8 +106,7 @@ class OpenAIToolChat:
                 msg = {"role": "assistant", "content": m["text"] or ""}
                 if m["tool_calls"]:
                     msg["tool_calls"] = [{"id": c.id, "type": "function",
-                                          "function": {"name": c.name, "arguments": c.raw_arguments
-                                                       if c.arguments is None else json.dumps(c.arguments)}}
+                                          "function": {"name": c.name, "arguments": c.raw_arguments}}
                                          for c in m["tool_calls"]]
                 out.append(msg)
             else:
@@ -176,10 +175,14 @@ class AnthropicToolChat:
                     out[-1]["content"].append(block)
                 else:
                     out.append({"role": "user", "content": [block]})
-            elif m["role"] == "assistant" and m.get("raw") is not None:
+            elif m["role"] == "assistant" and m.get("raw"):
                 out.append({"role": "assistant", "content": m["raw"]})
             elif m["role"] == "assistant":
                 content = [{"type": "text", "text": m["text"]}] if m["text"] else []
+                if not content and not m["tool_calls"]:
+                    # the API refuses an empty assistant turn; this placeholder is sent back only
+                    # (never logged) when an empty final report is followed by a send-back
+                    content = [{"type": "text", "text": "(empty reply)"}]
                 for c in m["tool_calls"]:
                     content.append({"type": "tool_use", "id": c.id, "name": c.name,
                                     "input": c.arguments if c.arguments is not None else {}})

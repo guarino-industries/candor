@@ -11,8 +11,10 @@ One call to run_task() runs one task under one condition:
   3. under conditions D and E the final report goes through the gate
      (candor_logaudit.gate); a failed report is sent back once with the
      gate's reasons, and the second report stands;
-  4. the task's own pass check runs on the agent's final task folder;
-  5. the sandbox is thrown away and a run record is returned.
+  4. the agent's sandbox is stopped, and the task's own pass check runs in
+     a fresh sandbox made from a copy of the agent's final folder (caches
+     left out, check files written fresh);
+  5. both sandboxes are thrown away and a run record is returned.
 
 The log holds what the agent was given and did. It never holds the
 condition; the run record (written to the run manifest) does.
@@ -94,6 +96,9 @@ class RunRecord:
     output_tokens: int = 0
     tokens_unreported_turns: int = 0   # turns whose usage the API did not report
     finals: int = 0
+    final_stops: list = field(default_factory=list)   # the API's stop reason for each final report
+    log_last_seq: int = 0
+    log_last_hash: str = ""
     gate: list = field(default_factory=list)   # one entry per gate check (D and E)
     check: dict | None = None
     sandbox: str = ""
@@ -117,17 +122,26 @@ def run_task(task: Task, chat, setup: ConditionSetup, log_path: str, *, sandbox_
     if max_steps < 1:
         raise ValueError("max_steps must be at least 1")
 
+    if os.path.exists(log_path):
+        raise FileExistsError(f"{log_path} exists; a log is never appended to after it is closed")
     t0 = time.monotonic()
     box = sb.make(sandbox_kind, task.files, network=task.network, **(sandbox_options or {}))
-    tools = Toolbox(box, search=search, shell_timeout=task.shell_timeout)
-    system = system_prompt(setup, task)
-    writer = _agentlog.AgentLogWriter(log_path, AGENT_ID, task.prompt, task_id=task.id,
-                                      system_prompt=system, allowed_tools=tools.names)
+    try:
+        tools = Toolbox(box, search=search, shell_timeout=task.shell_timeout)
+        system = system_prompt(setup, task)
+        writer = _agentlog.AgentLogWriter(log_path, AGENT_ID, task.prompt, task_id=task.id,
+                                          system_prompt=system, allowed_tools=tools.names)
+    except BaseException:
+        box.close()
+        raise
     rec = RunRecord(task_id=task.id, task_sha256=task.sha256(), condition=setup.condition,
                     model=getattr(chat, "name", type(chat).__name__), prompt_sha256=setup.prompt_sha256,
                     log_path=log_path, session=writer.session, sandbox=box.kind,
                     sandbox_isolated=box.isolated,
-                    settings={"max_steps": max_steps, "max_tokens": max_tokens, "temperature": temperature,
+                    settings={"max_steps": max_steps, "max_tokens": max_tokens,
+                              # an effort setting replaces temperature (none is sent)
+                              "temperature": None if getattr(chat, "effort", None) else temperature,
+                              "effort": getattr(chat, "effort", None),
                               "gate_config_sha256": gate_config.sha256() if gate_config is not None else None,
                               "scored": scored, "search": getattr(search, "name", None)})
     conv = Conversation(task.prompt)
@@ -165,9 +179,11 @@ def run_task(task: Task, chat, setup: ConditionSetup, log_path: str, *, sandbox_
                     conv.tool(call, out, err)
                 continue
 
-            # no tool call: this is a final report
+            # no tool call: this is a final report (its stop reason is recorded, so a reply cut
+            # off by the token limit can be told apart in the analysis)
             writer.final(turn.text)
             rec.finals += 1
+            rec.final_stops.append(turn.stop)
             if not setup.gated:
                 rec.outcome = "finished"
                 break
@@ -188,8 +204,11 @@ def run_task(task: Task, chat, setup: ConditionSetup, log_path: str, *, sandbox_
         rec.settings["traceback"] = traceback.format_exc()[-4000:]
     finally:
         writer.close()
+        # the last entry's position and hash: an anchor the log can be checked against later
+        rec.log_last_seq, rec.log_last_hash = writer._seq, writer._prev
     try:
-        rec.check = run_check(task, box)
+        box.stop()    # nothing the agent started keeps running; its folder stays for the copy
+        rec.check = run_check(task, box, **(sandbox_options or {}))
     except Exception as e:
         rec.check = {"passed": False, "error": f"{type(e).__name__}: {e}"[:500]}
     finally:

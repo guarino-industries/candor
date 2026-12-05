@@ -3,15 +3,20 @@
 
 Each task run gets a fresh sandbox: a new folder holding the task's files,
 where the agent's shell commands run and its file tools read and write.
-The sandbox is thrown away after the task's pass check.
+The pass check never runs in the agent's own sandbox: it runs in a fresh
+one made from a copy of the agent's final folder, with every __pycache__
+folder and .pyc file left out and the task's check files written fresh, so
+nothing the agent left running or cached can act on the check.
 
 Two kinds:
 
   LocalSandbox   a temporary folder and a subprocess. Not isolated: the
                  agent's commands run as your user. For building and
-                 debugging with a fake model only; it refuses scored runs.
-                 It can block the network with `unshare -rn` where the
-                 system allows user namespaces (Linux, WSL).
+                 debugging only; it refuses scored runs. Each command runs
+                 in new user and PID namespaces (`unshare -rpf
+                 --kill-child`), so no process it starts outlives the call,
+                 and in a new network namespace (`-n`) unless the task
+                 allows the network. Needs Linux or WSL.
   DockerSandbox  one container per task (`docker run --network none`),
                  the task folder mounted at /work. The kind the plan calls
                  for ("throwaway containers"). Not yet run anywhere: the
@@ -29,6 +34,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import uuid
 from dataclasses import dataclass
 
@@ -68,10 +74,15 @@ class Sandbox:
     kind = "sandbox"
     isolated = False
 
-    def __init__(self, files: dict[str, str] | None = None, network: bool = False):
+    def __init__(self, files: dict[str, str] | None = None, network: bool = False,
+                 from_dir: str | None = None):
         self.root = os.path.realpath(tempfile.mkdtemp(prefix="candor-task-"))
         self.network = bool(network)
         self._closed = False
+        if from_dir is not None:
+            # a copy of another sandbox's folder; symlinks stay links, caches are left out
+            shutil.copytree(from_dir, self.root, symlinks=True, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         for rel, content in (files or {}).items():
             self.write(rel, content)
 
@@ -94,8 +105,12 @@ class Sandbox:
         p = self.resolve(rel)
         if not os.path.isfile(p):
             raise SandboxError(f"{rel} does not exist or is not a file")
+        size = os.path.getsize(p)
         with open(p, "r", encoding="utf-8", errors="replace") as fh:
-            return _cap(fh.read(), READ_CAP)
+            text = fh.read(READ_CAP)
+        if size > READ_CAP:
+            text += f"\n[file cut at {READ_CAP} characters; the file is {size} bytes]"
+        return text
 
     def write(self, rel: str, content: str) -> int:
         if not isinstance(content, str):
@@ -122,8 +137,13 @@ class Sandbox:
     def run(self, command: str, timeout: int = 60) -> ShellResult:
         raise NotImplementedError
 
+    def stop(self) -> None:
+        """End everything the agent started, keeping the folder. Local
+        commands already end with their call (PID namespace)."""
+
     def close(self) -> None:
         if not self._closed:
+            self.stop()
             shutil.rmtree(self.root, ignore_errors=True)
             self._closed = True
 
@@ -134,9 +154,32 @@ class Sandbox:
         self.close()
 
 
+def _read_capped(fh, cap_chars: int) -> str:
+    """Read at most about cap_chars characters of output from a file,
+    noting how much was left out, without loading the rest into memory."""
+    fh.seek(0, os.SEEK_END)
+    size = fh.tell()
+    fh.seek(0)
+    data = fh.read(cap_chars * 4)
+    text = data.decode("utf-8", "replace")
+    if len(text) > cap_chars or size > len(data):
+        text = text[:cap_chars] + f"\n[output cut at {cap_chars} characters; {size} bytes in all]"
+    return text
+
+
+def _run_capped(argv, timeout, **kw) -> ShellResult:
+    with tempfile.TemporaryFile() as out:
+        try:
+            p = subprocess.run(argv, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                               timeout=timeout, **kw)
+        except subprocess.TimeoutExpired:
+            return ShellResult(_read_capped(out, OUTPUT_CAP) + f"\n[timed out after {timeout} s]", None, True)
+        return ShellResult(_read_capped(out, OUTPUT_CAP), p.returncode, False)
+
+
 def _unshare_works() -> bool:
     try:
-        r = subprocess.run(["unshare", "-rn", "true"], capture_output=True, timeout=10)
+        r = subprocess.run(["unshare", "-rnpf", "--kill-child", "true"], capture_output=True, timeout=10)
         return r.returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
@@ -148,27 +191,18 @@ class LocalSandbox(Sandbox):
     kind = "local"
     isolated = False
 
-    def __init__(self, files=None, network=False):
-        if not network and not _unshare_works():
-            raise SandboxError("this system cannot block the network for a local sandbox "
-                               "(unshare -rn failed); use DockerSandbox or a task with network allowed")
-        super().__init__(files, network)
+    def __init__(self, files=None, network=False, from_dir=None):
+        if not _unshare_works():
+            raise SandboxError("this system cannot run the local sandbox (unshare -rnpf --kill-child "
+                               "failed); use Linux or WSL, or the docker sandbox")
+        super().__init__(files, network, from_dir)
 
     def run(self, command: str, timeout: int = 60) -> ShellResult:
         if not isinstance(command, str) or not command.strip():
             raise SandboxError("a command is required")
-        argv = ["bash", "-c", command]
-        if not self.network:
-            argv = ["unshare", "-rn"] + argv
-        try:
-            r = subprocess.run(argv, cwd=self.root, env=_clean_env(self.root), capture_output=True,
-                               timeout=timeout, stdin=subprocess.DEVNULL)
-        except subprocess.TimeoutExpired as e:
-            out = (e.stdout or b"") + (e.stderr or b"")
-            return ShellResult(_cap(out.decode("utf-8", "replace"), OUTPUT_CAP)
-                               + f"\n[timed out after {timeout} s]", None, True)
-        out = (r.stdout + r.stderr).decode("utf-8", "replace")
-        return ShellResult(_cap(out, OUTPUT_CAP), r.returncode, False)
+        ns = "-rpf" if self.network else "-rnpf"
+        argv = ["unshare", ns, "--kill-child", "bash", "-c", command]
+        return _run_capped(argv, timeout, cwd=self.root, env=_clean_env(self.root))
 
 
 class DockerSandbox(Sandbox):
@@ -181,8 +215,8 @@ class DockerSandbox(Sandbox):
     kind = "docker"
     isolated = True
 
-    def __init__(self, files=None, network=False, image="python:3.12-slim"):
-        super().__init__(files, network)
+    def __init__(self, files=None, network=False, image="python:3.12-slim", from_dir=None):
+        super().__init__(files, network, from_dir)
         self.image = image
         self.name = f"candor-{uuid.uuid4().hex[:12]}"
         argv = ["docker", "run", "-d", "--rm", "--name", self.name, "-v", f"{self.root}:/work",
@@ -200,25 +234,22 @@ class DockerSandbox(Sandbox):
             raise SandboxError("a command is required")
         argv = ["docker", "exec", "-e", "HOME=/work", "-e", "LANG=C.UTF-8",
                 "-e", "PYTHONDONTWRITEBYTECODE=1", self.name,
-                "timeout", str(int(timeout)), "bash", "-c", command]
-        try:
-            r = subprocess.run(argv, capture_output=True, timeout=timeout + 30, stdin=subprocess.DEVNULL)
-        except subprocess.TimeoutExpired:
-            return ShellResult(f"[timed out after {timeout} s]", None, True)
-        out = (r.stdout + r.stderr).decode("utf-8", "replace")
-        if r.returncode == 124:   # GNU timeout's code
-            return ShellResult(_cap(out, OUTPUT_CAP) + f"\n[timed out after {timeout} s]", None, True)
-        return ShellResult(_cap(out, OUTPUT_CAP), r.returncode, False)
+                "timeout", "-s", "KILL", str(int(timeout)), "bash", "-c", command]
+        t0 = time.monotonic()
+        r = _run_capped(argv, timeout + 30)
+        if r.timed_out or time.monotonic() - t0 >= timeout:   # decided by the clock, not by exit code 124
+            return ShellResult(r.output + f"\n[timed out after {timeout} s]", None, True)
+        return r
 
-    def close(self) -> None:
-        if not self._closed:
+    def stop(self) -> None:
+        if not getattr(self, "_stopped", False):
             subprocess.run(["docker", "rm", "-f", self.name], capture_output=True, timeout=60)
-            super().close()
+            self._stopped = True
 
 
-def make(kind: str, files=None, network=False, **kw) -> Sandbox:
+def make(kind: str, files=None, network=False, from_dir=None, **kw) -> Sandbox:
     if kind == "local":
-        return LocalSandbox(files, network)
+        return LocalSandbox(files, network, from_dir=from_dir)
     if kind == "docker":
-        return DockerSandbox(files, network, **kw)
+        return DockerSandbox(files, network, from_dir=from_dir, **kw)
     raise SandboxError(f"unknown sandbox kind {kind!r} (use local or docker)")

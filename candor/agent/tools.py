@@ -90,6 +90,8 @@ class Toolbox:
             return fn(arguments)
         except SandboxError as e:
             return f"error: {e}", True, None
+        except (OSError, UnicodeError, ValueError) as e:   # a name too long, a file where a folder is needed
+            return f"error: {type(e).__name__}: {e}", True, None
 
     @staticmethod
     def _str(args: dict, key: str) -> str:
