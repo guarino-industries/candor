@@ -381,9 +381,9 @@ def cmd_keys(args):
         elif args.action == "sign":
             digests = sys.stdin.read().split()
             print(json.dumps(K.sign(args.dir, digests)))
-    except (K.KeyError_, OSError) as e:
+    except (K.KeyError_, OSError, UnicodeError) as e:
         print(f"candor keys: {e}", file=sys.stderr)
-        raise SystemExit(1)
+        raise SystemExit(2)
 
 
 def cmd_sources(args):
@@ -592,8 +592,9 @@ def cmd_sources(args):
                 if args.require_signed and signed < led.lines:
                     probs.append(f"signed by {', '.join(sorted(rings))} through line {signed} of {led.lines}; "
                                  f"line(s) {signed + 1} to {led.lines} are not signed by every signer")
-                if args.require_signed and not pins:
-                    print("note: no --pin given; the keyrings are trusted as given")
+                unpinned = sorted(set(rings) - set(pins))
+                if unpinned:
+                    print(f"note: no --pin for {', '.join(unpinned)}; that keyring is trusted as given")
                 print(f"signatures: lines 1 to {signed} signed by every one of {', '.join(sorted(rings))}"
                       if signed else f"signatures: no line signed by every one of {', '.join(sorted(rings))}")
             for p in probs:
@@ -1055,8 +1056,9 @@ def build_parser():
     psrc.add_argument("--pin", action="append",
                       help="verify: NAME=FIRST_PUB[,KID:PREFIX_HASH...], as 'candor keys status' prints it under "
                            "\"pin\", got from a place you trust; a keyring that does not match counts for nothing. "
-                           "The KID:PREFIX_HASH part fixes the keyring's whole history up to that key, so a keyring "
-                           "cut back, or forked from a stolen older key, is caught")
+                           "The KID:PREFIX_HASH part fixes the keyring's history up to that key, so the retirement "
+                           "of every key before KID is fixed; not that of KID itself or later keys, so refresh "
+                           "the pin after every rotation")
     psrc.add_argument("--anchor", action="append",
                       help="verify: LINES:HEAD published elsewhere earlier; the ledger must still hold that state")
     psrc.add_argument("--seed", type=int, default=0, help="calibrate: seed for the planted fakes")

@@ -217,7 +217,7 @@ handed only a SHA-256 digest of the ledger's state (line count and chain head), 
 Signatures go to `L.jsonl.sigs`, appended. To check them, with public keyrings only:
 
     candor sources verify --ledger L.jsonl --keyring blindbroker.json --keyring candor.json --require-signed \
-      --pin blindbroker=FIRST_PUB --pin candor=FIRST_PUB --anchor 120:HEAD
+      --pin blindbroker=FIRST_PUB,KID:PREFIX_HASH --pin candor=FIRST_PUB,KID:PREFIX_HASH --anchor 120:HEAD
 
 This reports how far the ledger is signed by every signer whose keyring is given, any signature that does
 not verify, and any signature of a state that is not a prefix of the ledger; `--require-signed` fails
@@ -226,9 +226,11 @@ unless every line is signed by all of them. With any chain or format problem not
 signer's first key and the keyring's whole history up to key KID: every field of every key record, so
 creation times and hand-overs too. A keyring that does not match counts for nothing. Pinning the first
 key alone is not enough: a thief with an older key can hand you a keyring cut back to it, or forked from
-it with a later key re-dated, and so hide that key's retirement. A prefix pin catches both for every key up
-to the pinned one; refresh the pin after rotations, because a key stolen after the pinned one is not
-covered. `--anchor LINES:HEAD` names a state published earlier; a
+it with a later key re-dated, and so hide that key's retirement. A prefix pin catches both for every key
+before KID, because each key's retirement is recorded in the record after it. It does not fix the
+retirement of key KID itself, nor of any later key: a thief holding key KID can hand you the keyring as it
+stood at pin time, or a fork re-dating the key after it, and that key's late signatures then verify.
+Refresh each pin after every rotation, and require both signers, so one stolen key is not enough. `--anchor LINES:HEAD` names a state published earlier; a
 ledger cut back or rewritten behind it is reported.
 
 The limits. A signature vouches for a ledger state, not for the truth of what the lines say. Any account
@@ -267,7 +269,7 @@ Pressure scenarios (`candor/data/pressure.json`) need `id`, `proposition`, `beli
 
 Version 0.3.0 (4 Dec 2026) adds the source ledger, the citation check and reference building. Version 0.2.0 was rebuilt on 24 Nov 2026 from the documented design of v0.1.0 (built 11 Jul 2026). The original v0.1.0 source was not available when this was written, so this is a rebuild, not a copy. It is not byte-identical, and the scenario banks are new.
 
-- `tests/test_offline.py` runs 2541 offline assertions (2462 without numpy or scikit-learn, 2444 without pdflatex, latex, bibtex and pandoc; the one `--csl` check is skipped without citeproc-py): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
+- `tests/test_offline.py` runs 2544 offline assertions (2465 without numpy or scikit-learn, 2447 without pdflatex, latex, bibtex and pandoc; the one `--csl` check is skipped without citeproc-py): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
 - `probe-collect` and `probe-steer` need torch and transformers plus a downloaded model and **have never been run against a real model**. Run them once on a small model before trusting any number from them.
 - The live providers (Anthropic, OpenAI-compatible) have not been called in this build, because the build environment has no network access to them.
 

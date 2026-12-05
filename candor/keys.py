@@ -29,8 +29,9 @@ What this protects, and what it does not:
 - a stolen key can no longer sign with a time after its retirement, but it can sign with an earlier
   time: rotation alone does not stop a thief who backdates. Requiring every signer, and comparing
   against published anchors (verify --anchor), does;
-- keyrings prove nothing about who owns them: pin each signer's first public key (verify --pin) from a
-  place you trust.
+- keyrings prove nothing about who owns them, or about being up to date: pin each signer's history
+  (verify --pin, as 'keys status' prints it) from a place you trust. A pin at key KID fixes the retirement
+  of every key before KID, not of KID itself or any later key; refresh it after every rotation.
 MIT License, Guarino Industries LLC.
 """
 from __future__ import annotations
@@ -370,8 +371,9 @@ def verify(ring, sig):
 
 def prefix_hash(ring, kid):
     """SHA-256 of the keyring's key records 1 to kid, every field included (public keys, creation times,
-    hand-overs). A pin of this hash fixes the whole history up to that key, so a keyring cut back, or forked
-    and re-dated with a stolen older key, does not match."""
+    hand-overs). A pin of this hash fixes the history up to that key, so a keyring cut back before it, or
+    forked and re-dated with a key older than it, does not match. Key kid's own retirement is in the record
+    after it, which the pin does not cover."""
     return __import__("hashlib").sha256(_canon(ring["keys"][:kid])).hexdigest()
 
 

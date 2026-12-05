@@ -109,14 +109,15 @@ def check_signatures(led, rings, require=None, pins=None, anchors=None):
     (64 hex), each later item a key id with keys.prefix_hash of the keyring up to that key. A keyring that
     does not match every pin is a problem and its signatures count for nothing. A first-key pin alone does
     not catch a keyring cut back to an old key, or forked from a stolen older key and re-dated; a prefix pin
-    does, for every key up to the pinned one (a key stolen after the pinned one is not covered).
+    at KID does, for every key before KID. The retirement of key KID itself, and of later keys, is not
+    fixed by the pin (it is recorded in the record after it).
     anchors: [(lines, head)] published elsewhere; this ledger must hold each (so a ledger cut back, or
     rewritten, behind an anchor is found)."""
     require = list(require or rings)
     problems = []
     rings = dict(rings)
     for s, pin in (pins or {}).items():
-        pin = [pin] if isinstance(pin, str) else list(pin)
+        pin = [pin] if isinstance(pin, str) else list(pin) if isinstance(pin, (list, tuple)) else []
         if not pin or not isinstance(pin[0], str):
             problems.append(f"{s}: an empty pin")
             rings.pop(s, None)

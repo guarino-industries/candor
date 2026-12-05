@@ -2870,6 +2870,9 @@ def test_keys():
         code, o, e = _cli(["sources", "verify", "--ledger", L3, "--keyring", bk, "--keyring", ck, "--require-signed",
                            "--pin", K.status(bb)["pin"], "--pin", K.status(cd)["pin"]])
         check("sources verify: both signers, pinned, verify a signed ledger", code == 0 and "lines 1 to 1" in o, o + e)
+        code, o, e = _cli(["sources", "verify", "--ledger", L3, "--keyring", bk, "--keyring", ck,
+                           "--pin", K.status(bb)["pin"]])
+        check("sources verify: a signer left unpinned is named in a note", code == 0 and "no --pin for candor" in o, o + e)
         code, o, e = _cli(["sources", "verify", "--ledger", L3, "--keyring", bk, "--keyring", ck, "--require-signed",
                            "--pin", f"blindbroker={fc}", "--pin", f"candor={fc}"])
         check("sources verify: a keyring that does not start with the pinned key counts for nothing", code != 0
@@ -2939,6 +2942,13 @@ def test_keys():
                                      pins={"forky": [fst["first_pub"], (fst["current_kid"], fst["prefix_hash"])]})
         check("signing: a keyring forked and re-dated with a stolen older key fails the prefix pin",
               sg == 0 and any("pinned history" in p for p in pr3), (sg, pr3))
+        sg, pr5 = G.check_signatures(S.Ledger.load(L4), {"forky": fring}, pins={"forky": None})
+        check("signing: a pin that is not a list is a problem, not a crash", sg == 0 and pr5, pr5)
+        # the documented limit: a pin at key 2 does not fix key 2's own retirement
+        p2 = [fst["first_pub"], (2, K.prefix_hash(real, 2))]
+        sg, pr6 = G.check_signatures(S.Ledger.load(L4), {"forky": fring}, pins={"forky": p2})
+        check("signing: a pin at the stolen key itself does not catch the re-dated next key (documented limit)",
+              sg == 1 and not pr6, (sg, pr6))
         sg, pr4 = G.check_signatures(S.Ledger.load(L4), {"forky": fring}, pins={"forky": []})
         check("signing: an empty pin is a problem, not a crash", sg == 0 and any("empty pin" in p for p in pr4), pr4)
         code, o, e = _cli(["sources", "sign", "--ledger", L3, "--signer-cmd", "'abc"])
