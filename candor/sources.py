@@ -2121,7 +2121,7 @@ def _rerun_bibtex(led, root, tree):
         return out.read_text(encoding="utf-8", errors="replace"), ""
 
 
-def _check_latex_job(led, root, log, findings, keys, notes, bibs, bibfiles, exclude=()):
+def _check_latex_job(led, root, log, findings, keys, notes, bibs, bibfiles, exclude=(), src_dir=None):
     """One BibTeX job: its .aux tree, its .bbl, and the .bbl compared with BibTeX's own run on the ledger.
     exclude: .aux files that are BibTeX jobs of their own (chapterbib), checked separately."""
     ex = {Path(x).resolve() for x in exclude}
@@ -2149,6 +2149,8 @@ def _check_latex_job(led, root, log, findings, keys, notes, bibs, bibfiles, excl
     for a, arg in datas:                    # the .bib files BibTeX was told to read, where they can be found
         for b in (x.strip() for x in arg.split(",") if x.strip()):
             bp = _find_bib(b, root.parent, bibs)
+            if bp is None and src_dir is not None and Path(src_dir).resolve() != root.parent.resolve():
+                bp = _find_bib(b, Path(src_dir), bibs)     # an -output-directory build: BibTeX found it beside the source
             if bp is not None:
                 bibfiles.append(bp)
             else:
@@ -2538,6 +2540,7 @@ def check_record(led, records, bibs=(), source=None, sources=(), outputs=()):
     - Every bibliography file the paper names that can be found must also be Candor's own build.
     - Raw LaTeX or HTML in a Pandoc document that cites or lists sources is contradicted.
     Raises LedgerError on an input that cannot be read."""
+    sdir = Path(source).parent if source else None
     keys, notes, findings, bibfiles = [], [], [], []
     for r in records:
         r = Path(r)
@@ -2616,15 +2619,15 @@ def check_record(led, records, bibs=(), source=None, sources=(), outputs=()):
             subjobs = [a for a in tree[1:] if a.with_suffix(".bbl").exists()
                        and any(c == "bibdata" for c, _, _ in _aux_items(a))]          # chapterbib: one .bbl per part
             sub_trees = [x for a in subjobs for x in aux_tree(a)]
-            _check_latex_job(led, r, log, findings, keys, notes, bibs, bibfiles, exclude=sub_trees)
+            _check_latex_job(led, r, log, findings, keys, notes, bibs, bibfiles, exclude=sub_trees, src_dir=sdir)
             for a in subjobs:
                 notes.append(f"{a.name} is a BibTeX job of its own ({a.with_suffix('.bbl').name})")
-                _check_latex_job(led, a, log, findings, keys, notes, bibs, bibfiles)
+                _check_latex_job(led, a, log, findings, keys, notes, bibs, bibfiles, src_dir=sdir)
             for extra in aux_family(r):
                 if extra.resolve() in [a.resolve() for a in tree]:
                     continue
                 notes.append(f"also read {extra.name}: it holds citations of its own (multibib, bibunits and the like)")
-                _check_latex_job(led, extra, log, findings, keys, notes, bibs, bibfiles)
+                _check_latex_job(led, extra, log, findings, keys, notes, bibs, bibfiles, src_dir=sdir)
         elif suf == ".bcf":
             keys += keys_from_bcf(r)
             findings.append(Citation(r.name, "bibliography data", 0, NOT_CHECKED,

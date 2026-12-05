@@ -1512,6 +1512,15 @@ def test_record_real_tools():
         finally:
             os.utime(S.STAMP, (st0.st_atime, st0.st_mtime))
         check("real R23 m3: Candor's own candorstamp.sty being newer than the build is not an age failure", code == 0, out + err)
+        bibp = Path(d, "odtoc", "refs.bib")
+        keep = bibp.read_text()
+        bibp.write_text(keep + "\n@article{fake1999, author={Nobody, A.}, title={Made up}, journal={X}, year={1999}}\n")
+        os.utime(bibp, (Path(d, "odtoc", "out", "p.aux").stat().st_mtime - 5,) * 2)
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, "odtoc", "out", "p.aux")), "--file",
+                               str(Path(d, "odtoc", "p.tex"))])
+        bibp.write_text(keep)
+        check("real R24 m2: on an -output-directory build the .bib beside the source is checked entry by entry",
+              code == 1 and "fake1999" in out, out + err)
         Path(d, "outside", "shared").mkdir(parents=True)
         Path(d, "outside", "shared", "defs.tex").write_text("\\AtEndDocument{x}\n")
         Path(d, "outside", "paper").mkdir()
