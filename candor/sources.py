@@ -2069,7 +2069,7 @@ def recompile_latex(source, record_aux):
                 f = f.resolve()
             except OSError:
                 continue
-            if t.resolve() in f.parents or any(r in f.parents for r in roots):
+            if t.resolve() in f.parents or any(r in f.parents for r in roots) or f == STAMP.resolve():
                 continue                                  # the temporary folder, or the TeX distribution
             if f.suffix.lower() not in _BUILD_OUTPUTS and f.suffix.lower() not in _FONT_FILES and f.is_file() \
                     and f not in inputs:

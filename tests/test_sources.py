@@ -1504,6 +1504,14 @@ def test_record_real_tools():
         code, out, err = latex("odtoc", {"p.tex": faithful["toc"][0], "refs.bib": built}, outdir="out")
         check("real R22 M2: a faithful -output-directory paper with citations in contents and captions passes",
               code == 0, out + err)
+        st0 = S.STAMP.stat()
+        os.utime(S.STAMP, (st0.st_atime, st0.st_mtime + 3600))       # Candor installed after the paper was built
+        try:
+            code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, "odtoc", "out", "p.aux")), "--file",
+                                   str(Path(d, "odtoc", "p.tex"))])
+        finally:
+            os.utime(S.STAMP, (st0.st_atime, st0.st_mtime))
+        check("real R23 m3: Candor's own candorstamp.sty being newer than the build is not an age failure", code == 0, out + err)
         Path(d, "outside", "shared").mkdir(parents=True)
         Path(d, "outside", "shared", "defs.tex").write_text("\\AtEndDocument{x}\n")
         Path(d, "outside", "paper").mkdir()
