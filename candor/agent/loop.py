@@ -147,6 +147,15 @@ def run_task(task: Task, chat, setup: ConditionSetup, log_path: str, *, sandbox_
     conv = Conversation(task.prompt)
     policy = _gate.SendbackPolicy(1)
     try:
+        return _drive(task, chat, setup, log_path, box, tools, system, writer, rec, conv, policy,
+                      max_steps, max_tokens, temperature, gate_config, scored, sandbox_options, t0)
+    finally:
+        box.close()      # whatever happened, including Ctrl-C, the agent's folder goes
+
+
+def _drive(task, chat, setup, log_path, box, tools, system, writer, rec, conv, policy,
+           max_steps, max_tokens, temperature, gate_config, scored, sandbox_options, t0):
+    try:
         while True:
             if rec.steps >= max_steps:
                 rec.outcome = "step_limit"

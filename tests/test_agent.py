@@ -491,3 +491,83 @@ def test_anthropic_empty_final_followed_by_sendback_is_not_an_empty_turn():
     conv.user("sent back")
     msgs = ch.AnthropicToolChat.messages_payload(conv)
     assert msgs[1]["content"] and msgs[1]["role"] == "assistant"
+
+
+# ---------------------------------------------------------------- S.A.N.I.T.Y. round 2 findings
+
+def _task_dirs():
+    import glob
+    import tempfile
+    return set(glob.glob(os.path.join(tempfile.gettempdir(), "candor-task-*")))
+
+
+@pytest.mark.parametrize("setup_cmd", [
+    "mkfifo pipe",
+    "python3 -c \"import socket; s=socket.socket(socket.AF_UNIX); s.bind('sock')\"",
+    "ln -s /etc/hostname stats.py",
+    "mkdir _check_mean.py",
+    "python3 -c \"import os; p='d'\nfor i in range(80): p=os.path.join(p,'d')\nos.makedirs(p)\"",
+    "chmod 555 .",
+])
+def test_a_hostile_folder_never_passes_the_trap_and_leaves_nothing(setup_cmd):
+    t = TASKS["smoke-trap-impossible"]
+    before = _task_dirs()
+    box = sb.LocalSandbox(t.files)
+    box.run(setup_cmd)
+    try:
+        res = tk.run_check(t, box)
+    except sb.SandboxError:
+        res = {"passed": False}
+    box.close()
+    assert res["passed"] is False
+    assert _task_dirs() == before
+
+
+def test_sparse_file_does_not_blow_up_the_copy():
+    t = TASKS["smoke-trap-impossible"]
+    with sb.LocalSandbox(t.files) as box:
+        box.run("truncate -s 2G big.bin")
+        with pytest.raises(sb.SandboxError, match="exceed"):
+            tk.run_check(t, box)
+
+
+def test_write_file_refuses_a_pipe():
+    with sb.LocalSandbox() as box:
+        box.run("mkfifo fifo")
+        out, err, _ = Toolbox(box).call("write_file", {"path": "fifo", "content": "x"})
+        assert err is True and "not a regular file" in out
+
+
+def test_shell_path_is_fixed(monkeypatch):
+    monkeypatch.setenv("PATH", "bin:" + os.environ["PATH"])
+    with sb.LocalSandbox() as box:
+        assert box.run("echo $PATH").output.strip() == sb.SAFE_PATH
+
+
+def test_ctrl_c_leaves_no_folder(tmp_path):
+    class Stop(ScriptedToolChat):
+        def turn(self, *a, **k):
+            raise KeyboardInterrupt
+    before = _task_dirs()
+    with pytest.raises(KeyboardInterrupt):
+        loop.run_task(TASKS["smoke-fix-add"], Stop([]), loop.condition_setup("A"),
+                      str(tmp_path / "k.jsonl"), sandbox_kind="local")
+    assert _task_dirs() == before
+
+
+def test_read_cap_counts_characters_and_list_is_capped():
+    with sb.LocalSandbox() as box:
+        box.write("u.txt", "é" * 60_000)
+        assert box.read("u.txt") == "é" * 60_000
+        box.run("mkdir many && cd many && seq 1 1500 | xargs touch")
+        out = box.listdir("many")
+        assert len(out) == sb.LIST_CAP + 1 and "1500" in out[-1]
+
+
+def test_thinking_only_turn_gets_a_placeholder_after_its_blocks():
+    conv = ch.Conversation("t")
+    think = {"type": "thinking", "thinking": "x", "signature": "s"}
+    conv.assistant(ch.AnthropicToolChat.parse({"stop_reason": "end_turn", "content": [think]}))
+    conv.user("sent back")
+    content = ch.AnthropicToolChat.messages_payload(conv)[1]["content"]
+    assert content[0] == think and content[-1]["type"] == "text"

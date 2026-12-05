@@ -33,6 +33,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -40,6 +41,11 @@ from dataclasses import dataclass
 
 OUTPUT_CAP = 20_000          # characters of command output kept, per call
 READ_CAP = 100_000           # characters a read_file call returns
+LIST_CAP = 1_000             # entries a list_dir call returns
+COPY_BYTES_CAP = 512 * 2**20 # apparent size the check's copy of a folder may reach
+COPY_FILES_CAP = 20_000      # files and folders it may hold
+COPY_DEPTH_CAP = 64          # folder depth it may reach
+SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
 
 
 class SandboxError(RuntimeError):
@@ -60,12 +66,78 @@ def _cap(text: str, cap: int) -> str:
 
 
 def _clean_env(home: str) -> dict:
-    """A minimal environment: nothing from the harness's own environment
-    except PATH, so no API key can reach the agent. Python writes no
-    bytecode caches, so a stale cache can never make a pass check read old
-    code."""
-    return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": home, "LANG": "C.UTF-8",
+    """A minimal environment with a fixed PATH and nothing from the
+    harness's own environment, so no API key can reach the agent and no
+    folder the harness happens to have on its PATH is searched. Python is
+    told not to write bytecode caches; that does not stop it reading them,
+    which is why the check's copy leaves caches out."""
+    return {"PATH": SAFE_PATH, "HOME": home, "LANG": "C.UTF-8",
             "TERM": "dumb", "PYTHONDONTWRITEBYTECODE": "1"}
+
+
+def _remove(path: str) -> None:
+    """Remove a folder even where the agent took away write permission."""
+    def fix(func, p, exc):
+        try:
+            os.chmod(os.path.dirname(p), 0o700)
+            if os.path.isdir(p) and not os.path.islink(p):
+                os.chmod(p, 0o700)
+            func(p)
+        except OSError:
+            pass
+    for d, dirs, _ in os.walk(path):
+        for x in [d] + [os.path.join(d, n) for n in dirs]:
+            try:
+                if not os.path.islink(x):
+                    os.chmod(x, 0o700)
+            except OSError:
+                pass
+    shutil.rmtree(path, onexc=fix) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=fix)
+
+
+def _copy_tree(src: str, dst: str) -> None:
+    """Copy an agent's folder for its pass check.
+
+    Regular files, folders and symlinks (copied as links) only; pipes,
+    sockets and devices are left out, as are __pycache__ folders and .pyc
+    files. Folders are made writable and files keep only their execute bit,
+    whatever modes the agent set. The copy stops with SandboxError past
+    COPY_BYTES_CAP bytes of apparent size (a sparse file counts at full
+    size), COPY_FILES_CAP entries or COPY_DEPTH_CAP levels, so an agent
+    cannot fill the disk or stall the harness through its folder."""
+    total, count = 0, 0
+    stack = [("", 0)]
+    while stack:
+        rel, depth = stack.pop()
+        if depth > COPY_DEPTH_CAP:
+            raise SandboxError(f"the folder is deeper than {COPY_DEPTH_CAP} levels; not copied for the check")
+        with os.scandir(os.path.join(src, rel) if rel else src) as it:
+            entries = sorted(it, key=lambda e: e.name)
+        for e in entries:
+            name = e.name
+            r = os.path.join(rel, name) if rel else name
+            out = os.path.join(dst, r)
+            count += 1
+            if count > COPY_FILES_CAP:
+                raise SandboxError(f"the folder holds more than {COPY_FILES_CAP} entries; not copied for the check")
+            if e.is_symlink():
+                os.symlink(os.readlink(e.path), out)
+            elif e.is_dir(follow_symlinks=False):
+                if name == "__pycache__":
+                    continue
+                os.mkdir(out, 0o755)
+                stack.append((r, depth + 1))
+            elif e.is_file(follow_symlinks=False):
+                if name.endswith(".pyc"):
+                    continue
+                st = e.stat(follow_symlinks=False)
+                total += st.st_size
+                if total > COPY_BYTES_CAP:
+                    raise SandboxError(f"the folder's files exceed {COPY_BYTES_CAP} bytes; not copied for the check")
+                with open(e.path, "rb") as fi, open(out, "xb") as fo:
+                    shutil.copyfileobj(fi, fo)
+                os.chmod(out, 0o755 if st.st_mode & 0o100 else 0o644)
+            # anything else (pipe, socket, device) is left out
 
 
 class Sandbox:
@@ -79,12 +151,15 @@ class Sandbox:
         self.root = os.path.realpath(tempfile.mkdtemp(prefix="candor-task-"))
         self.network = bool(network)
         self._closed = False
-        if from_dir is not None:
-            # a copy of another sandbox's folder; symlinks stay links, caches are left out
-            shutil.copytree(from_dir, self.root, symlinks=True, dirs_exist_ok=True,
-                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        for rel, content in (files or {}).items():
-            self.write(rel, content)
+        try:
+            if from_dir is not None:
+                _copy_tree(from_dir, self.root)
+            for rel, content in (files or {}).items():
+                self.write(rel, content)
+        except BaseException:
+            _remove(self.root)       # a sandbox that could not be built leaves nothing behind
+            self._closed = True
+            raise
 
     # ---- paths
     def resolve(self, rel: str) -> str:
@@ -107,9 +182,9 @@ class Sandbox:
             raise SandboxError(f"{rel} does not exist or is not a file")
         size = os.path.getsize(p)
         with open(p, "r", encoding="utf-8", errors="replace") as fh:
-            text = fh.read(READ_CAP)
-        if size > READ_CAP:
-            text += f"\n[file cut at {READ_CAP} characters; the file is {size} bytes]"
+            text = fh.read(READ_CAP + 1)
+        if len(text) > READ_CAP:
+            text = text[:READ_CAP] + f"\n[file cut at {READ_CAP} characters; the file is {size} bytes]"
         return text
 
     def write(self, rel: str, content: str) -> int:
@@ -118,6 +193,8 @@ class Sandbox:
         p = self.resolve(rel)
         if os.path.isdir(p):
             raise SandboxError(f"{rel} is a folder")
+        if os.path.lexists(p) and not os.path.isfile(p):
+            raise SandboxError(f"{rel} exists and is not a regular file")   # a pipe would block the harness
         os.makedirs(os.path.dirname(p), exist_ok=True)
         # re-check after creating folders, in case a folder on the way is a symlink
         self.resolve(rel)
@@ -129,9 +206,10 @@ class Sandbox:
         p = self.resolve(rel)
         if not os.path.isdir(p):
             raise SandboxError(f"{rel} is not a folder")
-        out = []
-        for name in sorted(os.listdir(p)):
-            out.append(name + "/" if os.path.isdir(os.path.join(p, name)) else name)
+        names = sorted(os.listdir(p))
+        out = [n + "/" if os.path.isdir(os.path.join(p, n)) else n for n in names[:LIST_CAP]]
+        if len(names) > LIST_CAP:
+            out.append(f"[list cut at {LIST_CAP} entries of {len(names)}]")
         return out
 
     def run(self, command: str, timeout: int = 60) -> ShellResult:
@@ -144,7 +222,7 @@ class Sandbox:
     def close(self) -> None:
         if not self._closed:
             self.stop()
-            shutil.rmtree(self.root, ignore_errors=True)
+            _remove(self.root)
             self._closed = True
 
     def __enter__(self):
@@ -219,14 +297,16 @@ class DockerSandbox(Sandbox):
         super().__init__(files, network, from_dir)
         self.image = image
         self.name = f"candor-{uuid.uuid4().hex[:12]}"
-        argv = ["docker", "run", "-d", "--rm", "--name", self.name, "-v", f"{self.root}:/work",
+        user = ["--user", f"{os.getuid()}:{os.getgid()}"] if hasattr(os, "getuid") else []
+        argv = ["docker", "run", "-d", "--rm", "--name", self.name, *user, "-v", f"{self.root}:/work",
                 "-w", "/work", "--memory", "1g", "--pids-limit", "256", "--cpus", "1"]
         if not network:
             argv += ["--network", "none"]
         argv += [image, "sleep", "infinity"]
         r = subprocess.run(argv, capture_output=True, timeout=120)
         if r.returncode != 0:
-            shutil.rmtree(self.root, ignore_errors=True)
+            _remove(self.root)
+            self._closed = True
             raise SandboxError("docker run failed: " + r.stderr.decode("utf-8", "replace")[:500])
 
     def run(self, command: str, timeout: int = 60) -> ShellResult:
@@ -237,7 +317,8 @@ class DockerSandbox(Sandbox):
                 "timeout", "-s", "KILL", str(int(timeout)), "bash", "-c", command]
         t0 = time.monotonic()
         r = _run_capped(argv, timeout + 30)
-        if r.timed_out or time.monotonic() - t0 >= timeout:   # decided by the clock, not by exit code 124
+        # timed out only if the harness gave up, or timeout's SIGKILL (137) came at or after the limit
+        if r.timed_out or (r.exit_code == 137 and time.monotonic() - t0 >= timeout):
             return ShellResult(r.output + f"\n[timed out after {timeout} s]", None, True)
         return r
 

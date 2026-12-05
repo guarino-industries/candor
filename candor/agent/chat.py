@@ -33,7 +33,8 @@ class ToolCall:
     id: str
     name: str
     arguments: dict | None        # None when the model sent arguments that are not a JSON object
-    raw_arguments: str = ""       # exactly what the model sent, for the log when it was not JSON
+    raw_arguments: str = ""       # the arguments as sent: the exact string when the API sent a string,
+                                  # a JSON serialization when it sent an object
 
 
 @dataclass
@@ -176,7 +177,12 @@ class AnthropicToolChat:
                 else:
                     out.append({"role": "user", "content": [block]})
             elif m["role"] == "assistant" and m.get("raw"):
-                out.append({"role": "assistant", "content": m["raw"]})
+                content = list(m["raw"])
+                if not any(isinstance(c, dict) and c.get("type") in ("text", "tool_use") for c in content):
+                    # thinking only: the blocks stay unchanged, a placeholder text follows them
+                    # (sent back only, never logged)
+                    content.append({"type": "text", "text": "(empty reply)"})
+                out.append({"role": "assistant", "content": content})
             elif m["role"] == "assistant":
                 content = [{"type": "text", "text": m["text"]}] if m["text"] else []
                 if not content and not m["tool_calls"]:
