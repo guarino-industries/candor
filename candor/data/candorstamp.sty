@@ -1,0 +1,24 @@
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{candorstamp}[2026/12/05 v1.1 Candor record stamp (MIT License)]
+% Writes the MD5 of the .bbl and .aux this run typeset from into the PDF's information
+% dictionary and the .log, so `candor cite --record` can tell whether a PDF came from
+% the build it checks. Each run also adds a number of its own (the time and a random
+% number), so a PDF from an earlier run of the same build does not carry the last run's
+% stamp. Load it in the preamble: \usepackage{candorstamp}
+\RequirePackage{pdftexcmds}
+\RequirePackage{iftex}
+\edef\candor@bbl{\pdf@filemdfivesum{\jobname.bbl}}
+\edef\candor@aux{\pdf@filemdfivesum{\jobname.aux}}
+\ExplSyntaxOn
+\edef\candor@run{\c_sys_timestamp_str \int_rand:n {2147483647}}
+\ExplSyntaxOff
+\edef\candor@stamp{candor-stamp bbl=\candor@bbl\space aux=\candor@aux\space run=[\candor@run]}
+\typeout{Candor stamp: \candor@stamp}
+\ifluatex
+  \AtBeginDocument{\pdfextension info {/CandorStamp (\candor@stamp)}}
+\else\ifpdf
+  \AtBeginDocument{\pdfinfo{/CandorStamp (\candor@stamp)}}
+\else
+  \AtBeginDocument{\special{pdf:docinfo << /CandorStamp (\candor@stamp) >>}}
+\fi\fi
+\endinput

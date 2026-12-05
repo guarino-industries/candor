@@ -1,0 +1,1888 @@
+# Copyright (c) 2026 Guarino Industries LLC. MIT License (see LICENSE).
+"""Offline tests for the source ledger and citation check (candor/sources.py). No network.
+Run alone: python -m tests.test_sources (they also run inside python -m tests.test_offline)."""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from candor import sources as S
+from candor import cli as _CL
+from candor.truth import CONTRADICTED, NOT_CHECKED, UNSUPPORTED, VERIFIED
+
+PASSED, FAILED = [], []
+
+
+def check(name, cond, info=""):
+    (PASSED if cond else FAILED).append(name)
+    print(("PASS " if cond else "FAIL ") + name + ("" if cond else f"  [{info}]"))
+
+
+def _cli(argv):
+    from candor import cli
+    out, err = io.StringIO(), io.StringIO()
+    code = 0
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            cli.main(argv)
+        except SystemExit as e:
+            code = e.code if isinstance(e.code, int) else (0 if e.code is None else 2)
+    return code, out.getvalue(), err.getvalue()
+
+
+def _ledger(d):
+    """A small ledger: two read sources (one with a text file), one metadata-only report."""
+    L = os.path.join(d, "ledger.jsonl")
+    Path(d, "hartwell.pdf").write_bytes(b"%PDF-1.4 hartwell")
+    Path(d, "hartwell.txt").write_text("The record is not every experiment. Some CHF data were never published, "
+                                      "and some were published only in reports.", encoding="utf-8")
+    Path(d, "brandt.pdf").write_bytes(b"%PDF-1.4 lut")
+    led = S.Ledger.load(L)
+    led.add({"key": "hartwell2016", "ids": {"doi": "https://doi.org/10.5555/chf.2016.001"},
+             "meta": {"title": "Critical heat flux measurements in vertical tubes with water",
+                      "authors": ["Hartwell, B.", "Novak, D."], "year": 2016},
+             "retrieval": S.retrieval_from_file(Path(d, "hartwell.pdf"), "ILL", Path(d, "hartwell.txt"), L)})
+    led.add({"key": "brandt2007", "ids": {"doi": "10.5555/lut.2007.014"},
+             "meta": {"title": "The 2006 boiling crisis look-up table", "authors": ["Brandt, D.C."], "year": "2007"},
+             "retrieval": S.retrieval_from_file(Path(d, "brandt.pdf"), "publisher", "", L),
+             "excerpts": [{"locator": "p. 1", "text": "The 2006 boiling crisis look-up table is based on a database of 30,000 points"}]})
+    led.add({"key": "ferraro1966", "ids": {"report": "TSTR 3113"},
+             "meta": {"title": "Burnout data for water flowing in tubes", "authors": ["Ferraro, G."], "year": "1966"}})
+    return L
+
+
+def _by(cites, kind=None, text=None):
+    return [c for c in cites if (kind is None or c.kind == kind) and (text is None or text in c.text)]
+
+
+def test_identifiers():
+    check("doi: prefixes, case and trailing punctuation dropped",
+          S.norm_doi("https://doi.org/10.5555/Lut.2007.014.") == "10.5555/lut.2007.014")
+    check("doi: a closing bracket that is not part of it is dropped, one that is part of it kept",
+          S.norm_doi("10.1016/S0376-0421(02)00005-2)") == "10.1016/s0376-0421(02)00005-2")
+    check("isbn: ISBN-10 and ISBN-13 of one book match", S.norm_isbn("0-306-40615-2") == S.norm_isbn("978-0-306-40615-7"))
+    check("isbn: a bad checksum is not an ISBN", S.norm_isbn("0-306-40615-3") == "")
+    check("report: spacing and hyphens do not matter", S.norm_report("TSTR 3113") == S.norm_report("tstr-3113"))
+    check("report: another number is another report", S.norm_report("TSTR 3113") != S.norm_report("TSTR 3114"))
+    check("arxiv: version dropped", S.norm_arxiv("arXiv:2503.03750v2") == "2503.03750")
+    check("fold: accents and case", S.fold("Würtz") == S.fold("wurtz"))
+
+
+def test_ledger_chain():
+    with tempfile.TemporaryDirectory() as d:
+        L = _ledger(d)
+        led = S.Ledger.load(L)
+        check("ledger: reloads with three entries and no problems", len(led.entries) == 3 and not led.verify(), led.verify())
+        check("ledger: the DOI is stored normalised", led.entries["hartwell2016"]["ids"]["doi"] == ["10.5555/chf.2016.001"])
+        check("ledger: a file hash means read", S.is_read(led.entries["hartwell2016"]) and not S.is_read(led.entries["ferraro1966"]))
+        for bad, why in (({"key": "hartwell2016", "meta": {"title": "x y z"}}, "duplicate key"),
+                         ({"key": "dup", "ids": {"doi": "10.5555/chf.2016.001"}}, "duplicate DOI"),
+                         ({"key": "bad key!", "meta": {"title": "x"}}, "bad key"),
+                         ({"key": "empty"}, "no identifier or title"),
+                         ({"key": "isbnbad", "ids": {"isbn": "0-306-40615-3"}}, "bad ISBN"),
+                         ({"key": "yr", "meta": {"title": "t", "year": "c. 1966"}}, "bad year")):
+            try:
+                led.add(bad)
+                ok = False
+            except S.LedgerError:
+                ok = True
+            check(f"ledger: refuses {why}", ok)
+        check("ledger: a refused add writes nothing", S.Ledger.load(L).lines == 3)
+        try:
+            led.amend("ferraro1966", "", meta={"year": "1967"})
+            ok = False
+        except S.LedgerError:
+            ok = True
+        check("ledger: an amendment needs a reason", ok)
+        led.amend("ferraro1966", "report number checked against the title page", ids={"report": ["TSTR 3114"]})
+        led2 = S.Ledger.load(L)
+        check("ledger: an amendment is applied on reload", led2.entries["ferraro1966"]["ids"]["report"] == ["TSTR 3114"]
+              and led2.entries["ferraro1966"]["amendments"][0]["reason"].startswith("report number"))
+        check("ledger: the old report number no longer matches", led2.find_id("report", "TSTR 3113") is None
+              and led2.find_id("report", "TSTR-3114") == "ferraro1966")
+        lines = Path(L).read_text(encoding="utf-8").split("\n")
+        edited = list(lines)
+        rec = json.loads(edited[1]); rec["entry"]["meta"]["year"] = "2099"
+        edited[1] = json.dumps(rec, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        Path(L).write_text("\n".join(edited), encoding="utf-8")
+        led3 = S.Ledger.load(L, strict=False)
+        check("ledger: an edited line breaks the chain at the next line", any("line 3: prev hash" in p for p in led3.problems), led3.problems)
+        try:
+            S.Ledger.load(L)
+            ok = False
+        except S.LedgerError:
+            ok = True
+        check("ledger: a broken chain refuses to load strictly", ok)
+        try:
+            led3.add({"key": "new", "meta": {"title": "a b c"}})
+            ok = False
+        except S.LedgerError:
+            ok = True
+        check("ledger: nothing is added to a ledger with problems", ok)
+        Path(L).write_text("\n".join(lines[:1] + lines[2:]), encoding="utf-8")
+        check("ledger: a removed line shows", any("seq is" in p for p in S.Ledger.load(L, strict=False).problems))
+    with tempfile.TemporaryDirectory() as d:
+        L = _ledger(d)
+        Path(d, "hartwell.pdf").write_bytes(b"%PDF-1.4 hartwell, changed")
+        probs = S.Ledger.load(L).verify()
+        check("verify: a changed source file is reported", any("hartwell2016" in p and "SHA-256" in p for p in probs), probs)
+        os.remove(Path(d, "brandt.pdf"))
+        probs = S.Ledger.load(L).verify()
+        check("verify: a missing source file is reported", any("brandt2007" in p and "not there" in p for p in probs), probs)
+        Path(d, "hartwell.txt").write_text("changed text", encoding="utf-8")
+        check("texts: a changed text file is not used for quote checks", S.Ledger.load(L).texts_for("hartwell2016") == [])
+
+
+def test_references():
+    with tempfile.TemporaryDirectory() as d:
+        led = S.Ledger.load(_ledger(d))
+        cases = [
+            ("Hartwell, B., Novak, D. (2016). Critical heat flux measurements in vertical tubes with water. doi:10.5555/chf.2016.001",
+             VERIFIED, "faithful, read"),
+            ("Hartwell, B. (2017). Critical heat flux measurements in vertical tubes with water. doi:10.5555/chf.2016.001",
+             CONTRADICTED, "year moved"),
+            ("Hartley, B. (2016). Critical heat flux measurements in vertical tubes with water. doi:10.5555/chf.2016.001",
+             CONTRADICTED, "first author swapped"),
+            ("Hartwell, B. (2016). Flow regimes of boiling refrigerants in short channels. doi:10.5555/chf.2016.001",
+             CONTRADICTED, "another title"),
+            ("Hartwell, B. (2016). Critical heat flux measurements in vertical tubes with water. doi:10.5555/chf.2016.002",
+             CONTRADICTED, "DOI changed but author, year and title found"),
+            ("Mooney, S.K. (2005). Some paper on CHF in rod bundles at low flow. Journal of Example Studies. doi:10.5555/rod.2005.001",
+             UNSUPPORTED, "invented DOI"),
+            ("Mooney, S.K. (2005). Some paper on CHF in rod bundles at low flow. Journal of Example Studies.", UNSUPPORTED, "not recorded"),
+            ("Ferraro, G., et al. (1966). Test series report TSTR 3113. Example Laboratory.", "not read", "no title given is not a wrong title"),
+            ("Ferraro, G., et al. (1966). Test series report TSTR 3114. Example Laboratory.", UNSUPPORTED, "report number off by one"),
+            ("Brandt, D.C., et al. (2007). The 2006 boiling crisis look-up table. Journal of Example Studies 37, 109-122. "
+             "doi:10.5555/lut.2007.014", VERIFIED, "faithful with journal details"),
+            ("Hartwell, B. (2016). Critical heat flux measurements in vertical tubes with water. "
+             "doi:10.5555/lut.2007.014", CONTRADICTED, "DOI of another recorded source"),
+            ("Some Book (2001). ISBN 0-306-40615-3.", CONTRADICTED, "ISBN checksum"),
+        ]
+        for ref, want, why in cases:
+            c = S.check_reference(led, ref, 0)
+            check(f"reference: {why} -> {want}", c.label == want, f"{c.label}: {c.reason}")
+
+
+def test_body():
+    with tempfile.TemporaryDirectory() as d:
+        led = S.Ledger.load(_ledger(d))
+        txt = ("Hartwell and Novak (2016) measured it. Others disagree (Ferraro 1966; Mooney 2005). "
+               "As written, \"Some CHF data were never published\" (Hartwell 2016). "
+               "But \"the record is complete in every way\" (Hartwell 2016). "
+               "Hartwell and Smith (2016) is not right. See doi:10.5555/chf.2016.001 and TSTR 3114 and TSTR-3113.\n"
+               "In (2016) nothing. Version 6 (2026) is ours. In November (2026) it ran. Table (2016).\n"
+               "Visit https://example.org/page for more.")
+        cites = S.check_text(led, txt)
+        lab = lambda kind, text: [c.label for c in _by(cites, kind, text)]
+        check("body: narrative two-author citation verified", lab("author-year", "Hartwell and Novak") == [VERIFIED], cites)
+        check("body: metadata-only source is 'not read'", lab("author-year", "Ferraro 1966") == [S.NOT_READ])
+        check("body: unrecorded author-year is unsupported", lab("author-year", "Mooney 2005") == [UNSUPPORTED])
+        check("body: a second author not on record is contradicted", lab("author-year", "Hartwell and Smith") == [CONTRADICTED])
+        q = _by(cites, "quote")
+        check("body: a quote found in the recorded text gets no verdict",
+              any(c.label == NOT_CHECKED and "never published" in c.text for c in q), q)
+        check("body: a quote not in the recorded text is unsupported",
+              any(c.label == UNSUPPORTED and "complete in every way" in c.text for c in q), q)
+        check("body: DOI verified", lab("doi", "chf.2016.001") == [VERIFIED])
+        check("body: report off by one unsupported, the recorded one read as metadata-only",
+              lab("report", "3114") == [UNSUPPORTED] and lab("report", "3113") == [S.NOT_READ], [(c.text, c.label) for c in cites])
+        check("body: words before a year in brackets are not citations",
+              not any(w in c.text for c in _by(cites, "author-year") for w in ("In (", "Version", "November", "Table")),
+              [c.text for c in _by(cites, "author-year")])
+        check("body: an unrecorded link is not treated as a citation", not _by(cites, "url"))
+        cites2 = S.check_text(led, "Two at once \"The 2006 boiling crisis look-up table is based\" (Brandt 2007; Hartwell 2016).")
+        check("body: a quote in a sentence citing two sources gets no verdict",
+              [c.label for c in _by(cites2, "quote")] == [NOT_CHECKED] and "several" in _by(cites2, "quote")[0].reason)
+        cites3 = S.check_text(led, "\"The 2006 boiling crisis look-up table is based on a database\" (Brandt 2007).")
+        check("body: a quote matched against a recorded excerpt gets no verdict",
+              [c.label for c in _by(cites3, "quote")] == [NOT_CHECKED])
+
+
+def test_latex_and_reflist():
+    with tempfile.TemporaryDirectory() as d:
+        led = S.Ledger.load(_ledger(d))
+        tex = ("\\section{Intro}\nAs shown \\cite{hartwell2016,nosuch2020}.\n"
+               "\\section*{References}\n\\begin{itemize}\n"
+               "\\item Hartwell, B., Novak, D. (2016). Critical heat flux measurements in vertical tubes with water. "
+               "\\mbox{doi:10.5555}/\\allowbreak \\mbox{chf.2016.001}\n"
+               "\\item Ferraro, G., et al. (1966). Test series report TSTR 3113. Example Laboratory.\n"
+               "\\end{itemize}\n\\end{document}\n")
+        cites = S.check_text(led, tex)
+        check("latex: \\cite key in ledger verified, unknown key unsupported",
+              [c.label for c in _by(cites, "cite-key")] == [VERIFIED, UNSUPPORTED], [(c.text, c.label) for c in cites])
+        refs = [c for c in cites if c.in_references]
+        check("latex: two reference entries read, DOI split by \\mbox and \\allowbreak joined",
+              len(refs) == 2 and refs[0].label == VERIFIED, [(c.text, c.label, c.reason) for c in refs])
+        check("latex: reference-list entries are not counted again as body citations",
+              not any(c.kind == "doi" for c in cites), [(c.kind, c.text) for c in cites])
+        md = ("Text.\n\n## References\n\n1. Hartwell, B. (2016). Critical heat flux measurements in vertical tubes with water.\n"
+              "2. Mooney, S.K. (2005). Some paper on CHF in rod bundles.\n   continued on a second line.\n\n## Appendix\n"
+              "Mooney (2005) again.")
+        cites = S.check_text(led, md)
+        refs = [c for c in cites if c.in_references]
+        check("markdown: numbered reference list read entry by entry, continuation joined",
+              [c.label for c in refs] == [VERIFIED, UNSUPPORTED] and "continued" in refs[1].text, [(c.text, c.label) for c in refs])
+        check("markdown: the list ends at the next heading", [c.label for c in _by(cites, "author-year")] == [UNSUPPORTED])
+
+
+def test_resolve_and_cli():
+    csl = {"title": ["Critical heat flux measurements in vertical tubes with water"], "issued": {"date-parts": [[2016, 5]]},
+           "author": [{"family": "Hartwell", "given": "B."}, {"family": "Novak", "given": "D."}],
+           "container-title": "Journal of Example Studies", "volume": "2", "type": "article-journal"}
+    m = S.resolve_doi("10.5555/chf.2016.001", fetch=lambda doi: csl)
+    csl_y = {"title": ["A registry record for a second, unread report"], "issued": {"date-parts": [[2016]]},
+             "author": [{"family": "Okafor", "given": "N."}], "type": "report"}
+    check("resolve: registry metadata read", m["year"] == "2016" and m["authors"][0]["family"] == "Hartwell"
+          and m["title"].startswith("Critical"), m)
+    with tempfile.TemporaryDirectory() as d:
+        L = os.path.join(d, "l.jsonl")
+        Path(d, "a.pdf").write_bytes(b"pdf")
+        code, out, err = _cli(["sources", "add", "--ledger", L, "--key", "hartwell2016", "--doi", "10.5555/chf.2016.001",
+                               "--title", "Critical heat flux measurements in vertical tubes with water",
+                               "--author", "Hartwell, B.", "--author", "Novak, D.", "--year", "2016",
+                               "--file", os.path.join(d, "a.pdf"), "--how", "ILL", "--excerpt", "p. 3::Some CHF data were never published"])
+        check("cli: sources add exits 0 and says read", code == 0 and "read: file hash recorded" in out, out + err)
+        code, out, err = _cli(["sources", "add", "--ledger", L, "--key", "x", "--doi", "10.5555/chf.2016.001", "--title", "a b c"])
+        check("cli: a second entry with the same DOI is an input error (2)", code == 2 and "already recorded" in err, err)
+        orig = S._fetch_csl
+        try:
+            S._fetch_csl = lambda doi, timeout=20: csl_y
+            code, out, err = _cli(["sources", "add", "--ledger", L, "--key", "y", "--doi", "10.5555/xyz1", "--resolve", "--year", "2019"])
+            check("cli: --resolve refuses when the registry disagrees, writing nothing", code == 2 and "disagrees" in err
+                  and S.Ledger.load(L).lines == 1, err)
+            code, out, err = _cli(["sources", "add", "--ledger", L, "--key", "y", "--doi", "10.5555/xyz1", "--resolve"])
+            led = S.Ledger.load(L)
+            check("cli: --resolve fills metadata from the registry, not read without a file",
+                  code == 0 and led.entries["y"]["meta"]["year"] == "2016" and led.entries["y"]["meta_source"].startswith("registry")
+                  and "not recorded as read" in out, out + err)
+
+            def boom(doi, timeout=20):
+                raise OSError("network unreachable")
+            S._fetch_csl = boom
+            code, out, err = _cli(["sources", "add", "--ledger", L, "--key", "z", "--doi", "10.5555/zz2", "--resolve"])
+            check("cli: a failed lookup writes nothing (exit 2)", code == 2 and "z" not in S.Ledger.load(L).entries, err)
+        finally:
+            S._fetch_csl = orig
+        code, out, err = _cli(["sources", "list", "--ledger", L])
+        check("cli: list shows both entries", code == 0 and "hartwell2016" in out and "2 source(s)" in out, out)
+        code, out, err = _cli(["sources", "verify", "--ledger", L])
+        check("cli: verify passes on an intact ledger", code == 0 and "chain intact" in out, out + err)
+        code, out, err = _cli(["cite", "--ledger", L, "--text", "As \"Some CHF data were never published\" (Hartwell 2016)."])
+        check("cli: cite exits 0 when nothing blocks", code == 0 and "VERIFIED" in out, out + err)
+        code, out, err = _cli(["cite", "--ledger", L, "--text", "As shown by Mooney (2005)."])
+        check("cli: cite exits 1 on an unrecorded citation", code == 1 and "UNSUPPORTED" in out, out + err)
+        code, out, err = _cli(["cite", "--ledger", L, "--text", "See doi:10.5555/xyz1."])
+        check("cli: metadata-only passes by default", code == 0 and "NOT READ" in out, out)
+        code, out, err = _cli(["cite", "--ledger", L, "--text", "See doi:10.5555/xyz1.", "--require-read"])
+        check("cli: --require-read makes metadata-only block", code == 1, out)
+        code, out, err = _cli(["cite", "--ledger", L])
+        check("cli: no text is an input error (2)", code == 2, err)
+        with open(L, "a", encoding="utf-8") as f:
+            f.write("{broken\n")
+        code, out, err = _cli(["cite", "--ledger", L, "--text", "x"])
+        check("cli: a damaged ledger is an input error (2)", code == 2 and "not JSON" in err, err)
+        code, out, err = _cli(["sources", "verify", "--ledger", L])
+        check("cli: verify reports the damaged line and exits 1", code == 1 and "PROBLEM" in out, out + err)
+
+
+def test_calibration():
+    """Planted fakes against a ledger of 16 read sources: every fake caught, no faithful reference flagged."""
+    with tempfile.TemporaryDirectory() as d:
+        L = os.path.join(d, "l.jsonl")
+        led = S.Ledger.load(L)
+        Path(d, "f.pdf").write_bytes(b"x")
+        r = S.retrieval_from_file(Path(d, "f.pdf"), "test", "", L)
+        rows = [  # fictional sources: invented authors and titles, DOIs under Crossref's test prefix 10.5555
+            ("aldine1984", "10.5555/flow.1984.145", None, "A generalized correlation for the boiling limit in forced flow", ["Aldine, Y.", "Orme, H."], "1984"),
+            ("barrow1972", None, "TSTR-R 789", "A simple dryout correlation for round tubes over a wide pressure range", ["Barrow, R.W."], "1972"),
+            ("castell1964", None, "TSTR-21031", "Burnout in long vertical tubes with uniform heating", ["Castell, J.E.", "Mazur, B."], "1964"),
+            ("dunmore2019", None, "TSKM-0011", "Boiling limit data and correlations knowledge report", ["Dunmore, D.C."], "2019"),
+            ("eastwick2018", "10.5555/annular.2018.134", None, "Experimental study of the boiling limit in narrow annular channels", ["Eastwick, H.", "Lowry, Q."], "2018"),
+            ("fairbank2002", "10.5555/vv.2002.005", None, "Verification and validation practice for computational models of flow", ["Fairbank, W.L.", "Trent, T.G."], "2002"),
+            ("gorham2025", None, None, "A benchmark that separates honesty from accuracy in language models", ["Gorham, R."], "2025"),
+            ("hollis2001", "10.5555/compil.2001.347", None, "Boiling limit for water flow in tubes compiled from the open literature", ["Hollis, D.D.", "Marsh, I."], "2001"),
+            ("ingram1959", None, "TSTH-4439", "Hydrodynamic aspects of boiling heat transfer in pools", ["Ingram, N."], "1959"),
+            ("jessop2001", "10.5555/pool.2001.265", None, "A theoretical model of the pool boiling limit including contact angle effects", ["Jessop, S.G."], "2001"),
+            ("kettle1994", "10.5555/subcool.1994.136", None, "Rationalising mechanistic models of the subcooled boiling limit", ["Kettle, G.P.", "Cumming, M."], "1994"),
+            ("lomax1967", None, None, "Prediction of departure from nucleate boiling for non-uniform axial heating", ["Lomax, L.S."], "1967"),
+            ("merrow1987", "10.5555/conv.1987.219", None, "The boiling limit of forced convection in uniformly heated vertical tubes", ["Merrow, Y.", "Yardley, S."], "1987"),
+            ("nash2018", "10.5555/small.2018.366", None, "The boiling limit of water in small diameter tubes at high pressure", ["Nash, J."], "2018"),
+            ("ogden2016", "10.5555/rect.2016.077", None, "The boiling limit in vertical narrow rectangular channels under rolling motion", ["Ogden, L."], "2016"),
+            ("pryce1983", None, "TSNP-2609", "A phenomenological model for the boiling limit under high subcooling", ["Pryce, J.", "Pell, B.S."], "1983")]
+        for key, doi, rep, title, au, yr in rows:
+            ids = {k: v for k, v in (("doi", doi), ("report", rep)) if v}
+            led.add({"key": key, "ids": ids, "meta": {"title": title, "authors": au, "year": yr}, "retrieval": r})
+        led = S.Ledger.load(L)
+        res = S.calibrate(led, seed=7, per_entry=4)
+        check(f"calibration: {res['caught']} of {res['fakes']} planted fakes caught",
+              res["caught"] == res["fakes"] and res["fakes"] >= 50, res["missed"][:3])
+        check(f"calibration: {res['false_alarms']} of {res['faithful']} faithful references flagged",
+              res["false_alarms"] == 0, res["alarms"][:3])
+        res2 = S.calibrate(led, seed=7, per_entry=4)
+        check("calibration: the same seed gives the same result",
+              (res2["caught"], res2["fakes"], res2["false_alarms"]) == (res["caught"], res["fakes"], res["false_alarms"]))
+        hows = {how.split(" (")[0] for _, fake, how in S.plant(led, 7, 4) if fake}
+        check("calibration: every kind of fake is planted", hows >= {"invented DOI", "year moved", "first author swapped",
+                                                                     "report number off by one", "invented work", "invented title",
+                                                                     "co-author added", "unrecorded DOI added"}, hows)
+        styles = {how.split(" (")[1].rstrip(")") for _, fake, how in S.plant(led, 7, 4)}
+        check("calibration: faithful and fake references are written in all ten built-in styles", len(styles) == 10, styles)
+
+
+def test_authors():
+    for ref, want in (("Hartwell, B., and Novak, D.R. (2016). X.", "Hartwell"),
+                      ("U.S. Nuclear Regulatory Commission (2007). Standard Review Plan.", "U.S. Nuclear Regulatory Commission"),
+                      ("B. Hartwell, D. Novak, \"Title\", 2016.", "Hartwell"), ("ISO 5725-2:2025. Accuracy.", ""),
+                      ("van der Berg, J. (2010). T.", "van der Berg"), ("W\u00fcrtz, J. (1978). An.", "W\u00fcrtz")):
+        check(f"first author read from {ref[:30]!r}", S._first_author(ref) == want, S._first_author(ref))
+    with tempfile.TemporaryDirectory() as d:
+        L = os.path.join(d, "l.jsonl")
+        Path(d, "f.pdf").write_bytes(b"x")
+        led = S.Ledger.load(L)
+        led.add({"key": "agency2007", "ids": {"report": "TSREG-0800"}, "meta": {"title": "Standard review plan for thermal design",
+                 "authors": ["Example Regulatory Commission"], "year": "2007"},
+                 "retrieval": S.retrieval_from_file(Path(d, "f.pdf"), "agency site", "", L)})
+        c = S.check_reference(led, "Example Regulatory Commission (2007). Standard review plan for thermal design. TSREG-0800.", 0)
+        check("organisation author: faithful reference verified", c.label == VERIFIED, c.reason)
+        cites = S.check_text(led, "As the Commission (2007) requires. A citation in text: (Example Regulatory Commission 2007).")
+        check("organisation author: cited by its last word in text, matched", [c.label for c in _by(cites, "author-year")]
+              and all(c.label == VERIFIED for c in _by(cites, "author-year")), [(c.text, c.label, c.reason) for c in cites])
+        cites = S.check_text(led, "See TSREG-0801 (2023), a report number, not an author.")
+        check("a report number before a year is not read as an author", not _by(cites, "author-year"),
+              [(c.kind, c.text) for c in cites])
+
+
+def test_real_formats():
+    """Formats met in a real paper's reference list (names here are fictional)."""
+    with tempfile.TemporaryDirectory() as d:
+        L = os.path.join(d, "l.jsonl")
+        Path(d, "f.pdf").write_bytes(b"x")
+        led = S.Ledger.load(L)
+        r = S.retrieval_from_file(Path(d, "f.pdf"), "agency site", "", L)
+        led.add({"key": "srp44", "ids": {"report": "TSREG-0800", "url": "https://example.gov/docs/ML01.pdf"},
+                 "meta": {"title": "Standard review plan section 4.4 thermal and hydraulic design",
+                          "authors": ["Example Regulatory Commission"], "year": "2007"}, "retrieval": r})
+        led.add({"key": "srp153", "ids": {"report": "TSREG-0800", "url": "https://example.gov/docs/ML02.pdf"},
+                 "meta": {"title": "Standard review plan section 15.3 loss of forced coolant flow",
+                          "authors": ["Example Regulatory Commission"], "year": "2007"}, "retrieval": r})
+        led.add({"key": "std603", "ids": {"report": "IEEE Std 603-1991"},
+                 "meta": {"title": "Standard criteria for safety systems for nuclear power generating stations"}, "retrieval": r})
+        led.add({"key": "guide1998", "meta": {"title": "Guide for the verification and validation of computational fluid dynamics simulations",
+                 "authors": ["Example Institute of Aeronautics and Astronautics"], "year": "1998"}, "retrieval": r})
+        led.add({"key": "katz1987", "ids": {"doi": "10.5555/katz.1987"}, "meta": {"title": "Boiling limit of forced convection",
+                 "authors": ["Katz, Y."], "year": "1987"}, "retrieval": r})
+        c = S.check_reference(led, "Example Regulatory Commission (2007). Standard review plan section 15.3 loss of forced coolant "
+                              "flow. TSREG-0800. https://example.gov/docs/ML02.pdf", 0)
+        check("shared report number: the section named by its link and title is matched", c.label == VERIFIED and c.key == "srp153", c.reason)
+        c = S.check_reference(led, "Example Regulatory Commission (2007). Standard review plan section 4.4 thermal and hydraulic design. "
+                              "TSREG-0800. https://example.gov/docs/ML02.pdf", 0)
+        check("shared report number: a link of another section is a contradiction", c.label == CONTRADICTED, c.reason)
+        cites = S.check_text(led, "The plan (TSREG-0800) covers it.")
+        check("shared report number in text: no verdict", [x.label for x in _by(cites, "report")] == [NOT_CHECKED])
+        c = S.check_reference(led, "IEEE Std 603-1991, IEEE Standard Criteria for Safety Systems for Nuclear Power Generating Stations.", 0)
+        check("standard with no author-year form: matched by its number", c.label == VERIFIED, c.reason)
+        cites = S.check_text(led, "Safety systems follow IEEE Std 603 and IEEE Std 603-2018.")
+        check("standard cited without its edition matches the recorded edition; another edition does not",
+              [x.label for x in _by(cites, "report")] == [VERIFIED, UNSUPPORTED], [(x.text, x.label) for x in cites])
+        c = S.check_reference(led, "Example Institute of Aeronautics and Astronautics (1998, reaffirmed 2002). Guide for the "
+                              "verification and validation of computational fluid dynamics simulations. G-077-1998.", 0)
+        check("a year with a note in its brackets ('1998, reaffirmed 2002') is read", c.label == VERIFIED, c.reason)
+        cites = S.check_text(led, "As Katz and Yardley (1987) found.")
+        check("a second author the ledger does not list is a contradiction (author lists are taken as complete)",
+              [x.label for x in _by(cites, "author-year")] == [CONTRADICTED], [(x.text, x.label, x.reason) for x in cites])
+        led.amend("katz1987", "only the first author was copied from the title page", meta={"authors_partial": True})
+        cites = S.check_text(S.Ledger.load(led.path), "As Katz and Yardley (1987) found.")
+        check("with authors_partial set, a second author is not judged",
+              [x.label for x in _by(cites, "author-year")] == [VERIFIED], [(x.text, x.label, x.reason) for x in cites])
+        tex = ("\\documentclass{article}\n\\fancyhead[R]{doi:10.5555/self.2026}\n\\begin{document}\nText (Katz 1987).\n"
+               "\\section*{11 References}\\raggedright\\small\\setlength{\\itemsep}{1pt}\n\nProgramme records:\n\n"
+               "\\begin{itemize}\n\\item Katz, Y. (1987). Boiling limit of forced convection. doi:10.5555/katz.1987\n\\end{itemize}\n\n"
+               "External:\n\n\\begin{itemize}\n\\item Example Regulatory Commission (2007). Standard review plan section 4.4 thermal "
+               "and hydraulic design. TSREG-0800. https://example.gov/docs/ML01.pdf\n\\end{itemize}\n\\end{document}\n")
+        cites = S.check_text(led, tex)
+        refs = [x for x in cites if x.in_references]
+        check("latex: heading with commands after it found; group labels are not references",
+              [x.label for x in refs] == [VERIFIED, VERIFIED], [(x.text, x.label) for x in refs])
+        check("latex: the preamble (a running head's DOI) is not read as a citation",
+              not any("self.2026" in x.text for x in cites), [(x.kind, x.text) for x in cites])
+
+
+def _style_ledger(d):
+    L = os.path.join(d, "l.jsonl")
+    Path(d, "f.pdf").write_bytes(b"x")
+    led = S.Ledger.load(L)
+    r = S.retrieval_from_file(Path(d, "f.pdf"), "test", "", L)
+    led.add({"key": "hartwell2016", "ids": {"doi": "10.5555/chf.2016.001"}, "meta_source": "registry (doi.org)",
+             "meta": {"title": "Critical heat flux measurements in vertical tubes with water", "year": "2016",
+                      "authors": ["Hartwell, Brian R.", "Novak, Dan", "Lee, Chen"], "container": "Journal of Example Studies",
+                      "volume": "12", "issue": "3", "pages": "101-118", "type": "article-journal"}, "retrieval": r})
+    led.add({"key": "agency2007", "ids": {"report": "TSREG-0800", "url": "https://example.gov/docs/ML01.pdf"},
+             "meta": {"title": "Standard review plan for thermal and hydraulic design", "year": "2007",
+                      "authors": ["Example Regulatory Commission"], "publisher": "Example Regulatory Commission"}})
+    led.add({"key": "quill1999", "ids": {"isbn": "978-0-306-40615-7"},
+             "meta": {"title": "Boiling heat transfer and two-phase flow in practice", "year": "1999",
+                      "authors": ["Quill, Avery J."], "publisher": "Example Press", "type": "book"}, "retrieval": r})
+    led.add({"key": "many2020", "ids": {"doi": "10.5555/many.2020"}, "retrieval": r,
+             "meta": {"title": "A large collaboration measures the boiling limit in rod bundles", "year": "2020",
+                      "container": "Journal of Example Studies", "volume": "40", "pages": "1-9",
+                      "authors": [f"Author{chr(65 + i // 26)}{chr(97 + i % 26)}, X." for i in range(25)]}})
+    led.add({"key": "datum2025", "ids": {"doi": "10.5555/data.2025"}, "retrieval": r,
+             "meta": {"title": "Boiling limit measurement dataset for small tubes", "year": "2025",
+                      "authors": ["Oakes, Jo", "Pike, Lee"], "publisher": "Example Repository", "type": "dataset"}})
+    led.add({"key": "untitled", "ids": {"doi": "10.5555/bare.1"}, "meta": {"title": "A record with only a title and a DOI"},
+             "retrieval": r})
+    return L
+
+
+def test_build_styles():
+    from candor import citestyles as C
+    with tempfile.TemporaryDirectory() as d:
+        led = S.Ledger.load(_style_ledger(d))
+        keys = ["hartwell2016", "agency2007", "quill1999", "many2020", "datum2025"]
+        for st in sorted(C.AUTHOR_DATE | C.NUMERIC):
+            refs, forms = C.build(led, keys, style=st)
+            lines = [l for l in refs.split("\n") if l.strip()]
+            check(f"build {st}: one reference per source", len(lines) == len(keys), refs)
+            bad = []
+            for line in lines:
+                line = re.sub(r"^(?:\[\d+\]|\d+\.)\s+", "", line)
+                c = S.check_reference(led, line, 0)
+                want = S.NOT_READ if "TSREG" in line else VERIFIED
+                if c.label != want:
+                    bad.append((line[:90], c.label, c.reason))
+            check(f"build {st}: every built reference reads back as its recorded source", not bad, bad)
+            check(f"build {st}: an in-text form for each source", set(forms) == set(keys) and all(forms.values()), forms)
+        refs, _ = C.build(led, ["untitled"], style="apa")
+        check("build: a missing author and year are left out (APA 'n.d.' is the style's own marker), not invented",
+              "n.d." in refs and not re.search(r"\b(19|20)\d\d\b", refs) and "vol" not in refs, refs)
+        for st in ("mla", "ieee", "vancouver", "nature", "harvard"):
+            refs, _ = C.build(led, ["untitled"], style=st)
+            check(f"build {st}: nothing invented for a bare record", not re.search(r"\b(19|20)\d\d\b", refs)
+                  and "Anon" not in refs and "et al" not in refs, refs)
+        apa, _ = C.build(led, ["many2020"], style="apa")
+        check("APA: 21 or more authors give the first 19, an ellipsis and the last", ". . ." in apa and "AuthorAy" in apa
+              and "AuthorAs, X." in apa and "AuthorAt" not in apa, apa)
+        check("APA: a report gives its number and leaves out a publisher that is the author",
+              "(Report No. TSREG-0800)" in C.build(led, ["agency2007"], style="apa")[0]
+              and C.build(led, ["agency2007"], style="apa")[0].count("Example Regulatory Commission") == 1)
+        check("MLA: an organisation that is author and publisher is named once, as publisher",
+              C.build(led, ["agency2007"], style="mla")[0].startswith("Standard review plan"))
+        check("APA: a dataset is labelled", "[Data set]" in C.build(led, ["datum2025"], style="apa")[0])
+        ieee, forms = C.build(led, ["quill1999", "hartwell2016"], style="ieee")
+        check("IEEE: numbered in the order given", ieee.startswith("[1] A. J. Quill") and forms["hartwell2016"] == "[2]", ieee)
+        apa_order = C.build(led, ["quill1999", "hartwell2016", "agency2007"], style="apa")[0]
+        check("APA: sorted by author", [l.split(",")[0].split(".")[0] for l in apa_order.split("\n")] ==
+              ["Example Regulatory Commission", "Hartwell", "Quill"], apa_order)
+        tex, _ = C.build(led, ["hartwell2016"], style="apa", fmt="latex")
+        check("LaTeX output: italics as \\emph, an item list, characters escaped",
+              "\\emph{Journal of Example Studies}" in tex and tex.startswith("\\begin{itemize}") and "\\item" in tex, tex)
+        html, _ = C.build(led, ["hartwell2016"], style="nature", fmt="html")
+        check("HTML output: italic journal and bold volume", "<i>Journal of Example Studies</i>" in html and "<b>12</b>" in html, html)
+        md, _ = C.build(led, ["hartwell2016"], style="apa", fmt="markdown")
+        check("Markdown output: italics with asterisks", "*Journal of Example Studies*" in md, md)
+        bib, _ = C.build(led, keys, style="bibtex")
+        check("BibTeX: one record per source, braces balanced, organisation kept whole",
+              bib.count("@") == len(keys) and bib.count("{") == bib.count("}") and "{{Example Regulatory Commission}}" in bib
+              and "@techreport{agency2007" in bib and "pages = {101--118}" in bib, bib)
+        blx, _ = C.build(led, ["datum2025", "hartwell2016"], style="biblatex")
+        check("BibLaTeX: dataset type and date field", "@dataset{datum2025" in blx and "date = {2025}" in blx, blx)
+        risx, _ = C.build(led, ["hartwell2016", "agency2007"], style="ris")
+        check("RIS: types, authors and pages", "TY  - JOUR" in risx and "TY  - RPRT" in risx and risx.count("AU  - ") == 4
+              and "SP  - 101" in risx and "EP  - 118" in risx and risx.count("ER  - ") == 2, risx)
+        cj, _ = C.build(led, keys, style="csl-json")
+        data = json.loads(cj)
+        check("CSL-JSON: valid, one item each, organisation as literal, year as date-parts",
+              len(data) == len(keys) and {"literal": "Example Regulatory Commission"} in next(x for x in data if x["id"] == "agency2007")["author"]
+              and next(x for x in data if x["id"] == "hartwell2016")["issued"] == {"date-parts": [[2016]]}, cj)
+        w = C.warnings_for(led, ["agency2007", "hartwell2016"])
+        check("warnings: metadata-only and hand-typed sources named; a registry-read source is not",
+              any("agency2007" in x and "not recorded as read" in x for x in w) and
+              any("agency2007" in x and "typed by hand" in x for x in w) and not any("hartwell2016" in x for x in w), w)
+        try:
+            C.build(led, ["nosuch"], style="apa")
+            ok = False
+        except KeyError:
+            ok = True
+        check("build: a key not in the ledger is refused, never made up", ok)
+        try:
+            import citeproc  # noqa: F401
+            have = True
+        except ImportError:
+            have = False
+        if have:
+            refs, forms = C.build(led, ["hartwell2016", "agency2007"], csl="harvard-cite-them-right")
+            check("CSL route: a CSL style renders the recorded fields", "Hartwell, B.R." in refs and "2016" in refs
+                  and "10.5555/chf.2016.001" in refs and forms["agency2007"], refs)
+        else:
+            print("citeproc-py not installed: skipping the --csl test (pip install citeproc-py)")
+
+
+def test_build_cli():
+    with tempfile.TemporaryDirectory() as d:
+        L = _style_ledger(d)
+        code, out, err = _cli(["sources", "build", "--ledger", L, "--keys", "hartwell2016,nosuch"])
+        check("cli build: an unknown key is an input error and nothing is printed", code == 2 and "not in the ledger" in err
+              and not out.strip(), out + err)
+        code, out, err = _cli(["sources", "build", "--ledger", L, "--keys", "hartwell2016,agency2007", "--require-read"])
+        check("cli build: --require-read refuses a source not recorded as read", code == 2 and "agency2007" in err, err)
+        Path(d, "draft.md").write_text("As Hartwell et al. (2016) and Mooney (2005) showed, and TSREG-0800 says.\n", encoding="utf-8")
+        code, out, err = _cli(["sources", "build", "--ledger", L, "--from", os.path.join(d, "draft.md"), "--style", "ieee", "--in-text"])
+        check("cli build --from: recorded sources built in the order cited; an unrecorded one reported and exit 1",
+              code == 1 and out.startswith("[1] B. R. Hartwell") and "[2] Example Regulatory Commission" in out
+              and "NOT BUILT (unsupported) Mooney (2005)" in err, out + err)
+        out_file = os.path.join(d, "refs.bib")
+        code, out, err = _cli(["sources", "build", "--ledger", L, "--keys", "hartwell2016", "--style", "bibtex", "--out", out_file])
+        check("cli build --out: written to the file", code == 0 and Path(out_file).read_text().startswith("@article{hartwell2016"), out + err)
+        code, out, err = _cli(["sources", "build", "--ledger", L, "--keys", "hartwell2016", "--style", "nosuchstyle"])
+        check("cli build: an unknown style is an input error", code == 2 and "unknown style" in err, err)
+
+
+def _round1_ledger(d):
+    L = os.path.join(d, "r1.jsonl")
+    Path(d, "r.pdf").write_bytes(b"x")
+    led = S.Ledger.load(L)
+    r = S.retrieval_from_file(Path(d, "r.pdf"), "test", "", L)
+    add = lambda key, ids, meta: led.add({"key": key, "ids": ids, "meta": meta, "retrieval": r})
+    add("hartwell2016", {"doi": "10.5555/chf.2016.001"}, {"title": "Critical heat flux measurements in vertical tubes with water",
+        "authors": ["Hartwell, Brian R.", "Novak, Dan", "Lee, Chen"], "year": "2016", "container": "Journal of Example Studies"})
+    add("quarry2016", {}, {"title": "Floods of 1998 in the Yangtze basin revisited", "authors": ["Quarry, Lin"],
+        "year": "2016", "container": "J. Example Hydrol.", "volume": "3", "pages": "1-2"})
+    add("vdb2010", {}, {"title": "Dryout of annular films in heated rod bundles", "authors": ["van der Berg, Anna", "Smit, Jan"],
+        "year": "2010", "container": "J. Example Studies", "volume": "4", "pages": "1-9"})
+    add("durand2012", {}, {"title": "\u00c9bullition en tubes chauff\u00e9s sous haute pression", "authors": ["Durand, \u00c9lise"],
+        "year": "2012", "container": "Rev. Exemple", "volume": "7", "pages": "3-8"})
+    add("nas2019", {"doi": "10.5555/nas.2019"}, {"title": "Reproducibility and replicability in science",
+        "authors": ["{National Academies of Sciences, Engineering, and Medicine}"], "year": "2019"})
+    add("okafor1990", {"report": "NUREG/CR-1234"}, {"title": "Thermal hydraulic assessment of reflood heat transfer",
+        "authors": ["Okafor, N."], "year": "1990"})
+    add("mooney2005a", {}, {"title": "Annular flow at low pressure", "authors": ["Mooney, S."], "year": "2005"})
+    add("mooney2005b", {}, {"title": "Boiling in narrow vertical gaps", "authors": ["Mooney, S."], "year": "2005"})
+    add("lin2016", {}, {"title": "Heat transfer in rectangular microchannels", "authors": ["Lin, P."], "year": "2016"})
+    return L
+
+
+def test_sanity_round1():
+    """The inputs an independent check (Operation S.A.N.I.T.Y., round 1) found wrong verdicts on."""
+    with tempfile.TemporaryDirectory() as d:
+        L = _round1_ledger(d)
+        led = S.Ledger.load(L)
+        ref = lambda t: S.check_reference(led, t, 0)
+        # C1: one reference per line, with and without a blank line after the heading
+        for gap in ("\n\n", "\n"):
+            md = ("Body (Hartwell 2016).\n\n## References" + gap +
+                  "Hartwell, B. R., & Novak, D. (2016). Critical heat flux measurements in vertical tubes with water. "
+                  "Journal of Example Studies, 12(3), 101-118.\n"
+                  "Fakeman, Q. (2019). Invented work on everything at once. Nowhere Press.\n"
+                  "Phantom, Z. (2021). A second invented work about nothing in particular. Void Press.\n")
+            Path(d, "p.md").write_text(md, encoding="utf-8")
+            code, out, err = _cli(["cite", "--ledger", L, "--file", os.path.join(d, "p.md")])
+            check(f"R1 C1: one reference per line is read as three ({'blank' if gap == chr(10)*2 else 'no blank'} after heading)",
+                  code == 1 and out.count("UNSUPPORTED (reference") == 2 and "VERIFIED (reference" in out, out)
+        # C2: the last line of the ledger
+        text = Path(L).read_text(encoding="utf-8")
+        last = text.rstrip("\n").split("\n")[-1]
+        rec = json.loads(last); rec["entry"]["meta"]["year"] = "1999"
+        Path(L).write_text(text.replace(last, json.dumps(rec, sort_keys=True, separators=(",", ":"))), encoding="utf-8")
+        check("R1 C2: an edited last line is caught by the head file", any("head file" in p for p in S.Ledger.load(L, strict=False).problems))
+        Path(L).write_text("\n".join(text.rstrip("\n").split("\n")[:-1]) + "\n", encoding="utf-8")
+        check("R1 C2: a deleted last line is caught by the head file", any("head file" in p for p in S.Ledger.load(L, strict=False).problems))
+        Path(L).write_text(text, encoding="utf-8")
+        os.rename(L + ".head", L + ".head.moved")
+        check("R1 C2: a missing head file is reported", any("missing" in p for p in S.Ledger.load(L, strict=False).problems))
+        os.rename(L + ".head.moved", L + ".head")
+        check("R1 C2: the restored ledger loads clean", not S.Ledger.load(L, strict=False).problems)
+        # M1: invented titles with the right author and year
+        for t in ("Hartwell, B. R. & Novak, D. Neural networks predict protein folding with high accuracy. Nature 600, 1\u201310 (2016).",
+                  'Hartwell, Brian R. "Neural networks predict protein folding with high accuracy." Nature 600 (2016): 1\u201310.',
+                  "Hartwell, B. R. (2016). Quantum gravity. Physical Review Letters, 1, 1-2.",
+                  'B. R. Hartwell, "Quantum gravity," Nature, vol. 1, 2016.'):
+            c = ref(t)
+            check(f"R1 M1: invented title contradicted: {t[:45]!r}", c.label == CONTRADICTED, (c.label, c.reason))
+        c = ref("Hartwell, B. R., Novak, D., & Lee, C. (2016b). Critical heat flux measurements in vertical tubes with water.")
+        check("R1 M1: a year suffix with one recorded work of that year gets no pass", c.label == NOT_CHECKED, (c.label, c.reason))
+        cites = S.check_text(led, "As shown (Hartwell 2016b).")
+        check("R1 M1: '(Hartwell 2016b)' in the body gets no pass", [x.label for x in _by(cites, "author-year")] == [NOT_CHECKED])
+        # M2: words ending in a particle are not particles
+        for w in ("after", "later", "under", "Wonder", "total", "general", "final", "model"):
+            cites = S.check_text(led, f"This is {w} Hartwell (2016).")
+            check(f"R1 M2: '{w} Hartwell (2016)' is read as Hartwell", [x.label for x in _by(cites, "author-year")] == [VERIFIED],
+                  [(x.text, x.label) for x in cites])
+        cites = S.check_text(led, "Hartwell (2016) and later Hartwell (2016) agree.")
+        check("R1 M2: both citations verified", [x.label for x in _by(cites, "author-year")] == [VERIFIED, VERIFIED])
+        cites = S.check_text(led, "Hartwell, Novak, and Lee (2016) measured it.")
+        check("R1 M2: a three-author list is read from its first author", [x.label for x in _by(cites, "author-year")] == [VERIFIED],
+              [(x.text, x.label, x.reason) for x in cites])
+        # M3: a year inside a title
+        for t in ('L. Quarry, "Floods of 1998 in the Yangtze basin revisited," J. Example Hydrol., vol. 3, pp. 1\u20132, 2016.',
+                  'Quarry, Lin. \u201cFloods of 1998 in the Yangtze Basin Revisited.\u201d J. Example Hydrol., vol. 3, 2016, pp. 1\u20132.',
+                  "Quarry L. Floods of 1998 in the Yangtze basin revisited. J Example Hydrol. 2016;3:1-2.",
+                  "Quarry, L. Floods of 1998 in the Yangtze basin revisited. J. Example Hydrol. 2016, 3, 1\u20132."):
+            c = ref(t)
+            check(f"R1 M3: a year in the title is not the year: {t[:40]!r}", c.label == VERIFIED, (c.label, c.reason))
+        # M4: particles in Vancouver, accented initials in IEEE
+        for t in ("van der Berg A, Smit J. Dryout of annular films in heated rod bundles. J Example Studies. 2010;4:1-9.",
+                  '\u00c9. Durand, "\u00c9bullition en tubes chauff\u00e9s sous haute pression," Rev. Exemple, vol. 7, pp. 3\u20138, 2012.'):
+            c = ref(t)
+            check(f"R1 M4: first author read: {t[:40]!r}", c.label == VERIFIED, (c.label, c.reason))
+        from candor import citestyles as C
+        bad = []
+        for st in sorted(C.AUTHOR_DATE | C.NUMERIC):
+            for k in ("quarry2016", "vdb2010", "durand2012", "nas2019"):
+                line = re.sub(r"^(?:\[\d+\]|\d+\.)\s+", "", C.build(led, [k], style=st)[0])
+                c = ref(line)
+                if c.label != VERIFIED or c.key != k:
+                    bad.append((st, k, line[:80], c.label, c.reason))
+        check("R1 M3/M4/M5: built references of the hard cases read back as themselves in every style", not bad, bad)
+        # M5: an organisation name with commas
+        e = led.entries["nas2019"]["meta"]["authors"][0]
+        check("R1 M5: '{...}' keeps an organisation whole", e == {"family": "National Academies of Sciences, Engineering, and Medicine",
+                                                                  "given": ""}, e)
+        apa_nas = C.build(led, ["nas2019"], style="apa")[0]
+        check("R1 M5: no initials are invented for an organisation", apa_nas.startswith(
+            "National Academies of Sciences, Engineering, and Medicine. (2019).") and "E. A. M." not in apa_nas, apa_nas)
+        c = ref("National Academies of Sciences, Engineering, and Medicine. (2019). Reproducibility and replicability in science. "
+                "https://doi.org/10.5555/nas.2019")
+        check("R1 M5: the faithful APA reference of an organisation with commas is verified", c.label == VERIFIED, (c.label, c.reason))
+        # M6: forms that must not be dropped silently
+        for t in ("(World Health Organization, 2020)", "(Alder Quist 2019)", "(Fakeman, Smith, & Jones, 2019)",
+                  "(Fakeman, n.d.)", "(Fakeman, in press)", "(Fakeman 2019/2020)"):
+            cites = S.check_text(led, f"It was shown {t}.")
+            check(f"R1 M6: {t} is listed, not dropped", len(cites) >= 1 and all(x.label in (UNSUPPORTED, NOT_CHECKED) for x in cites),
+                  [(x.kind, x.text, x.label) for x in cites])
+        for t in ("As \\footcite{fake9} shows.", "As \\citep{fake9} shows.", "See \\cites{fake9}{fake10}.", "\\Citet{fake9} said."):
+            cites = S.check_text(led, t)
+            check(f"R1 M6: LaTeX {t.split('{')[0].split()[-1]} keys are checked", any(x.kind == "cite-key" and x.label == UNSUPPORTED for x in cites),
+                  [(x.kind, x.text, x.label) for x in cites])
+        cites = S.check_text(led, "\\nocite{*}\nText.")
+        check("R1 M6: \\nocite{*} is not a key", not _by(cites, "cite-key"))
+        md = "Text.\n\n## Sources\n\nFakeman, Q. (2019). Invented work on everything. Nowhere Press.\n"
+        check("R1 M6: a list under '## Sources' is read", any(x.in_references and x.label == UNSUPPORTED for x in S.check_text(led, md)))
+        md = "Some text.\n\nFakeman, Q. (2019). Invented work on everything. Nowhere Press.\n"
+        cites = S.check_text(led, md)
+        check("R1 M6: a reference in the body with no heading is checked", any(x.label == UNSUPPORTED for x in cites),
+              [(x.kind, x.text, x.label) for x in cites])
+        md = ("## References\n\n- Hartwell, B. R. (2016). Critical heat flux measurements in vertical tubes with water.\n\n"
+              "Fakeman (2019) shows more.\n")
+        cites = S.check_text(led, md)
+        check("R1 M6: prose after a list in the References section is still checked",
+              any("Fakeman" in x.text and x.label == UNSUPPORTED for x in cites), [(x.kind, x.text, x.label) for x in cites])
+        code, out, err = _cli(["cite", "--ledger", L, "--text", "It was shown (Fakeman 2019/2020).", "--strict"])
+        check("R1 M6: --strict fails on a citation the code could not read", code == 1, out)
+        # M7: an unrecorded identifier beside a recorded one
+        c = ref("Okafor, N. (1990). Thermal hydraulic assessment of reflood heat transfer (NUREG/CR-1234). "
+                "https://doi.org/10.9999/invented.42")
+        check("R1 M7: an unrecorded DOI beside a recorded report number is not passed", c.label == UNSUPPORTED, (c.label, c.reason))
+        # M8: an invented co-author
+        cites = S.check_text(led, "As Mooney and Fakeman (2005a) showed.")
+        check("R1 M8: an invented co-author in the text is contradicted", [x.label for x in _by(cites, "author-year")] == [CONTRADICTED],
+              [(x.text, x.label, x.reason) for x in cites])
+        c = ref("Mooney, S., & Fakeman, Q. (2005a). Annular flow at low pressure.")
+        check("R1 M8: an invented co-author in a reference is contradicted", c.label == CONTRADICTED, (c.label, c.reason))
+        # M9: series prefixes that are not reports
+        cites = S.check_text(led, "The plant cost EUR 300 million, and EUR 1,200 per day.")
+        check("R1 M9: money is not a report number", not _by(cites, "report"), [(x.kind, x.text) for x in cites])
+        c = ref("Lin, P. (2016). Heat transfer in rectangular microchannels. In Proceedings of the ASME 2016 International "
+                "Mechanical Engineering Congress.")
+        check("R1 M9: 'ASME 2016 International' is not a report number", c.label == VERIFIED, (c.label, c.reason))
+        # M10: amend cannot give a DOI that belongs to another entry
+        led = S.Ledger.load(L)
+        try:
+            led.amend("okafor1990", "r", ids={"doi": "10.5555/nas.2019"})
+            ok = False
+        except S.LedgerError:
+            ok = True
+        check("R1 M10: amend refuses a DOI recorded for another entry", ok)
+        # M11: two works by one author in one year get a and b
+        apa2 = C.build(led, ["mooney2005b", "mooney2005a"], style="apa", )
+        check("R1 M11: APA gives 2005a and 2005b, by title, in the list and in the text",
+              "(2005a). Annular" in apa2[0] and "(2005b). Boiling" in apa2[0] and apa2[1]["mooney2005a"] == "(Mooney, 2005a)", apa2)
+        for st in ("harvard", "chicago-ad", "acs"):
+            refs, forms = C.build(led, ["mooney2005a", "mooney2005b"], style=st)
+            check(f"R1 M11: {st} adds the suffixes", "2005a" in refs and "2005b" in refs and "2005b" in forms["mooney2005b"], (refs, forms))
+    # minor findings
+    with tempfile.TemporaryDirectory() as d:
+        L = _round1_ledger(d)
+        with open(L, "a", encoding="utf-8") as f:
+            f.write("[]\n")
+        led = S.Ledger.load(L, strict=False)
+        check("R1 minor: a non-object line is reported, not a crash", any("not a ledger record" in p for p in led.problems), led.problems)
+        code, out, err = _cli(["cite", "--ledger", L, "--text", "x"])
+        check("R1 minor: cite on that ledger is an input error (2)", code == 2, (code, err))
+    with tempfile.TemporaryDirectory() as d:
+        led = S.Ledger.load(_round1_ledger(d))
+        c = S.check_reference(led, "Hartwell, B. R. (2016). Critical heat flux measurements in vertical tubes with water. "
+                              "\u201chttps://doi.org/10.5555/chf.2016.001\u201d", 0)
+        check("R1 minor: a DOI followed by a curly quote", c.label == VERIFIED, (c.label, c.reason))
+        c = S.check_reference(led, "Hartwell, B. R. (2016). Critical heat flux measurements in vertical tubes with water. "
+                              "[https://doi.org/10.5555/chf.2016.001](https://doi.org/10.5555/chf.2016.001)", 0)
+        check("R1 minor: a DOI in a Markdown link", c.label == VERIFIED, (c.label, c.reason))
+        from candor import citestyles as C
+        bib = C.bibtex({**C._item("x", led.entries["hartwell2016"]), "title": "A^2 and ~5 \\ x"})
+        check("R1 minor: BibTeX escapes ^, ~ and backslash", "\\textasciicircum{}" in bib and "\\textasciitilde{}" in bib and "\\textbackslash{}" in bib
+              and "\\{\\}" not in bib, bib)
+    csl = {"title": ["Critical heat flux measurements"], "issued": {"date-parts": [[2016]]}, "volume": "12",
+           "author": [{"family": "Hartwell", "given": "B."}], "container-title": "J"}
+    with tempfile.TemporaryDirectory() as d:
+        L = os.path.join(d, "l.jsonl")
+        orig = S._fetch_csl
+        try:
+            S._fetch_csl = lambda doi, timeout=20: csl
+            code, out, err = _cli(["sources", "add", "--ledger", L, "--key", "k", "--doi", "10.5555/zz1", "--resolve",
+                                   "--volume", "99"])
+            check("R1 minor: --resolve refuses a typed volume that differs from the registry", code == 2 and "volume" in err, err)
+            code, out, err = _cli(["sources", "add", "--ledger", L, "--key", "k", "--doi", "10.5555/zz1", "--resolve",
+                                   "--pages", "1-9"])
+            led = S.Ledger.load(L)
+            w = C.warnings_for(led, ["k"])
+            check("R1 minor: a typed field the registry lacks is recorded as typed and warned about",
+                  code == 0 and led.entries["k"].get("meta_typed") == ["pages"] and any("pages typed by hand" in x for x in w), (err, w))
+        finally:
+            S._fetch_csl = orig
+
+
+def test_sanity_round2():
+    """The inputs an independent check (Operation S.A.N.I.T.Y., round 2) found passing or wrongly read, and the
+    fail-closed rules made after it: nothing in a reference list or citation-like text is dropped unread."""
+    from candor import citestyles as C
+    with tempfile.TemporaryDirectory() as d:
+        L = _round1_ledger(d)
+        led = S.Ledger.load(L)
+        r = S.retrieval_from_file(Path(d, "r.pdf"), "test", "", L)
+        led.add({"key": "sec1", "ids": {"report": "TSR-0900"}, "meta": {"title": "Volume one on reflood heat transfer",
+                 "authors": ["{Example Agency}"], "year": "1999"}, "retrieval": r})
+        led.add({"key": "sec2", "ids": {"report": "TSR-0900"}, "meta": {"title": "Volume two on blowdown loads",
+                 "authors": ["{Example Agency}"], "year": "1999"}, "retrieval": r})
+        led.add({"key": "arx", "ids": {"arxiv": "2101.00001"}, "meta": {"title": "Honest answers from small models",
+                 "authors": ["Pell, Bo"], "year": "2021"}, "retrieval": r})
+        led = S.Ledger.load(L)
+        good = "Hartwell, B. R., Novak, D., & Lee, C. (2016). Critical heat flux measurements in vertical tubes with water. " \
+               "Journal of Example Studies. https://doi.org/10.5555/chf.2016.001"
+        fake = "Hartwell, B. R., Novak, D., & Lee, C. (2016). Patterns of quantum traffic in coral networks. " \
+               "Journal of Example Studies. https://doi.org/10.5555/chf.2016.001"
+        lab = lambda text: [(x.label, x.in_references) for x in S.check_text(led, text) if x.kind == "reference"]
+        # C1-C2: headings in many forms, and a list with no blank lines or markers
+        for h in ("References", "References:", "**References:**", "**Bibliography**", "<h2>References</h2>", "Notes",
+                  "Literaturverzeichnis", "Works cited", "## Reference list", "\\section*{References}"):
+            got = lab(f"Body text here.\n\n{h}\n{good}\n{fake}\n")
+            check(f"R2 C1: under '{h}' the faithful entry is verified and the fake contradicted",
+                  got == [(VERIFIED, True), (CONTRADICTED, True)], got)
+        # C3: references in the body with no heading, in several styles, wrapped or not
+        it = C._item("hartwell2016", led.entries["hartwell2016"])
+        for st in ("apa", "ieee", "vancouver", "chicago-ad", "mla", "nature", "acs", "ama", "harvard"):
+            bad = C.render(C._RENDER[st]({**it, "title": "Patterns of quantum traffic in coral networks"}))
+            got = lab(f"Some text.\n\n{bad}\n")
+            check(f"R2 C3: an invented title in the body with no heading is caught ({st})", got == [(CONTRADICTED, False)], (bad, got))
+        for g, want in ((good, "no flag"), (fake, "caught")):
+            w = g.replace(" Critical", "\nCritical").replace(" Patterns", "\nPatterns").replace(" Journal", "\nJournal")
+            got = lab(f"Text.\n\n{w}\n")
+            ok = all(x == VERIFIED for x, _ in got) if want == "no flag" else any(x == CONTRADICTED for x, _ in got)
+            check(f"R2 C3: a reference in the body wrapped after its year: {want}", got and ok, got)
+        # two references in one entry
+        c = S.check_reference(led, good.replace("https://doi.org/10.5555/chf.2016.001", "") +
+                              " Quarry, L. (2016). Floods of 1998 in the Yangtze basin revisited.", 0)
+        check("R2: an entry holding two references is not checked, not passed", c.label == NOT_CHECKED and "two references" in c.reason,
+              (c.label, c.reason))
+        # C5: square-bracket author-year citations
+        got = [(x.kind, x.label) for x in S.check_text(led, "Shown before [Fakeman 2019] and [Hartwell et al. 2016].")]
+        check("R2 C5: square brackets are read", ("author-year", UNSUPPORTED) in got and ("author-year", VERIFIED) in got, got)
+        # C6: a co-author who is not on record
+        got = [(x.kind, x.label) for x in S.check_text(led, "As shown (Hartwell, Fakeman, & Lee, 2016).")]
+        check("R2 C6: an added co-author in the text is contradicted", ("author-year", CONTRADICTED) in got, got)
+        # C7: a Markdown link whose text and target differ
+        c = S.check_reference(led, "Hartwell, B. R. (2016). Critical heat flux measurements in vertical tubes with water. "
+                              "[10.5555/chf.2016.001](https://doi.org/10.5555/chf.2016.999)", 0)
+        check("R2 C7: a link that shows one DOI and goes to another is flagged", c.label in (CONTRADICTED, UNSUPPORTED), (c.label, c.reason))
+        # M1/M3: a shared report number
+        c = S.check_reference(led, "Example Agency (1999). Volume two on blowdown loads. TSR-0900.", 0)
+        check("R2 M3: a shared report number with a fitting title picks that section", c.label == VERIFIED and c.key == "sec2",
+              (c.label, c.key, c.reason))
+        c = S.check_reference(led, "Example Agency (1999). Patterns of quantum traffic in coral networks. TSR-0900.", 0)
+        check("R2 M1: a shared report number whose title fits no section is contradicted", c.label == CONTRADICTED, (c.label, c.reason))
+        # M2: report numbers with a slash
+        c = S.check_reference(led, "Okafor, N. (1990). Thermal hydraulic assessment of reflood heat transfer. NUREG/CR-1235.", 0)
+        check("R2 M2: a slash report number off by one is not passed", c.label in (CONTRADICTED, UNSUPPORTED), (c.label, c.reason))
+        # M4: year suffixes agree between the builder and the check, even when only one of the works is built
+        for keys in (["mooney2005a", "mooney2005b"], ["mooney2005b"]):
+            text, forms = C.build(led, keys, style="apa")
+            for k in keys:
+                cs = S.check_text(led, f"As found {forms[k]}.")
+                check(f"R2 M4: the built in-text form of {k} (list {keys}) reads back as {k}",
+                      len(cs) == 1 and cs[0].key == k and cs[0].label == VERIFIED, (forms[k], [(x.key, x.label, x.reason) for x in cs]))
+        # M5: IEEE first authors with particles
+        c = S.check_reference(led, "A. van der Berg and J. Smit, \u201cDryout of annular films in heated rod bundles,\u201d "
+                              "J. Example Studies, vol. 4, pp. 1\u20139, 2010.", 0)
+        check("R2 M5: 'A. van der Berg' is read as van der Berg", c.label == VERIFIED and c.key == "vdb2010", (c.label, c.reason))
+        # M11: an arXiv identifier is shown in every text style
+        for st in sorted(C._RENDER):
+            text, _ = C.build(led, ["arx"], style=st)
+            check(f"R2 M11: the arXiv id is in the {st} reference", "2101.00001" in text, text)
+        # builder minors
+        nd = {**C._item("q", led.entries["quarry2016"]), "year": ""}
+        check("R2: Chicago author-date writes 'n.d.' once", "n.d.." not in C.render(C.chicago_ad(nd)), C.render(C.chicago_ad(nd)))
+        web = {**C._item("w", led.entries["lin2016"]), "type": "webpage", "year": "", "publisher": ""}
+        check("R2: IEEE closes a bare title inside its quotes", ",\u201d." not in C.render(C.ieee(web)), C.render(C.ieee(web)))
+        bib = C.bibtex({**C._item("x", led.entries["quarry2016"]), "volume": "3_a", "pages": "1-2%"})
+        check("R2: BibTeX escapes volume and pages", "3\\_a" in bib and "\\%" in bib, bib)
+        ris = C.ris({**C._item("x", led.entries["quarry2016"]), "title": "Two\nlines"})
+        check("R2: RIS keeps one line per tag", "TI  - Two lines" in ris, ris)
+        md = C.render([("<script>x</script>", "")], "markdown")
+        check("R2: Markdown output escapes raw HTML", "<script>" not in md, md)
+        bl = C.bibtex({**C._item("x", led.entries["okafor1990"]), "type": "report", "container": "Series A"}, latex_style=True)
+        check("R2: biblatex puts a report's container in series", "series = {Series A}" in bl and "journaltitle" not in bl, bl)
+        v = C.render(C.vancouver(C._item("x", {**led.entries["vdb2010"], "meta": {**led.entries["vdb2010"]["meta"], "pages": "123-129"}})))
+        check("R2: Vancouver shortens page ranges", ":123-9" in v, v)
+        # identifiers and LaTeX
+        for tail in ("`", "*", "|", "**"):
+            c = S.check_reference(led, good + tail, 0)
+            check(f"R2: a DOI followed by {tail!r} still matches", c.label == VERIFIED, (c.label, c.reason))
+        cs = S.check_text(led, "\\documentclass{article}\\begin{document}\nText % \\cite{fake99}\nMore \\cite{hartwell2016}.\n"
+                               "\\end{document}", latex=True)
+        check("R2: a LaTeX comment is not read", [x.text for x in _by(cs, "cite-key")] == ["hartwell2016"], [x.text for x in cs])
+        check("R2: fold reads \u00d8 and \u00f8", S.fold("\u00d8stergaard") == S.fold("Ostergaard"))
+        # M8-M9: the ledger itself
+        code, out, err = _cli(["cite", "--ledger", os.path.join(d, "missing.jsonl"), "--text", "As shown (Hartwell 2016)."])
+        check("R2 M8: cite with a missing ledger fails", code == 2 and "no such ledger" in err, (code, err))
+        for act in ("list", "verify", "build"):
+            argv = ["sources", act, "--ledger", os.path.join(d, "missing.jsonl")] + (["--keys", "x"] if act == "build" else [])
+            code, out, err = _cli(argv)
+            check(f"R2 M8: sources {act} with a missing ledger fails", code == 2 and "no such ledger" in err, (code, err))
+        L2 = os.path.join(d, "typed.jsonl")
+        l2 = S.Ledger.load(L2)
+        l2.add({"key": "t", "ids": {}, "meta": {"title": "T", "authors": ["A, B."], "year": "2001"}})
+        raw = Path(L2).read_text().replace('"year":"2001"', '"year":2001')
+        Path(L2).write_text(raw)
+        probs = S.Ledger.load(L2, strict=False).verify(check_files=False)
+        check("R2 M9: a field of the wrong type is a problem", any("year" in p for p in probs), probs)
+    # M10: --resolve keeps the registry's whole author list
+    csl = {"title": ["Critical heat flux measurements"], "issued": {"date-parts": [[2016]]},
+           "author": [{"family": "Hartwell", "given": "B."}, {"family": "Novak", "given": "D."}], "container-title": "J"}
+    with tempfile.TemporaryDirectory() as d:
+        L = os.path.join(d, "l.jsonl")
+        orig = S._fetch_csl
+        try:
+            S._fetch_csl = lambda doi, timeout=20: csl
+            code, out, err = _cli(["sources", "add", "--ledger", L, "--key", "k", "--doi", "10.5555/zz1", "--resolve",
+                                   "--author", "Hartwell, B."])
+            au = [a["family"] for a in S.Ledger.load(L).entries["k"]["meta"]["authors"]] if code == 0 else err
+            check("R2 M10: a typed first author does not cut the registry's author list", au == ["Hartwell", "Novak"], au)
+        finally:
+            S._fetch_csl = orig
+
+
+def test_document_calibration():
+    """Whole documents in every layout: no planted fake passes and none is dropped; no faithful entry is flagged."""
+    with tempfile.TemporaryDirectory() as d:
+        led = S.Ledger.load(_style_ledger(d))
+        r = S.calibrate_documents(led, seed=3, docs=30)
+        f, g = r["fake"], r["faithful"]
+        check("document calibration: no fake passes or is dropped", f["passed"] == 0 and f["dropped"] == 0, (f, r["problems"][:3]))
+        check("document calibration: no faithful entry is flagged or dropped", g["caught"] == 0 and g["dropped"] == 0,
+              (g, r["problems"][:3]))
+        check("document calibration: every layout was used", set(r["by_layout"]) == set(S._LAYOUTS), sorted(r["by_layout"]))
+
+
+def _round3_ledger(d):
+    L = os.path.join(d, "r3.jsonl")
+    Path(d, "r.pdf").write_bytes(b"x")
+    led = S.Ledger.load(L)
+    r = S.retrieval_from_file(Path(d, "r.pdf"), "test", "", L)
+    add = lambda k, ids, m: led.add({"key": k, "ids": ids, "meta": m, "retrieval": r})
+    add("vorland2012", {"doi": "10.5555/vor.2012.07"}, {"title": "Thermal fatigue of welded joints in cyclic service",
+        "authors": ["Vorland, Kari T.", "Esterby, Mats"], "year": "2012", "container": "Journal of Invented Engineering",
+        "volume": "8", "pages": "11-29", "type": "article-journal"})
+    add("brightwater2015", {"doi": "10.5555/bw.2015"}, {"title": "Gasket creep at high temperature",
+        "authors": ["Brightwater, Lena"], "year": "2015", "container": "Journal of Invented Engineering", "type": "article-journal"})
+    add("quaid2005a", {"doi": "10.5555/quaid.2005.1"}, {"title": "Corrosion of buried steel pipes in clay soils",
+        "authors": ["Quaid, Orla"], "year": "2005"})
+    add("quaid2005b", {"doi": "10.5555/quaid.2005.2"}, {"title": "Annular flow in heated pipes", "authors": ["Quaid, Orla"],
+        "year": "2005"})
+    add("northfield2010", {}, {"title": "Calibration of torque wrenches in the field",
+        "authors": ["{Northfield Institute of Testing, Standards, and Measurement}"], "year": "2010", "type": "report",
+        "publisher": "Northfield Institute"})
+    add("odell2021", {"arxiv": "2101.05555"}, {"title": "Sparse surrogate models for creep", "authors": ["Odell, Sam"],
+        "year": "2021", "type": "article"})
+    add("quill1999", {}, {"title": "Boiling heat transfer and two-phase flow in practice", "authors": ["Quill, Avery J."],
+        "year": "1999", "type": "book", "publisher": "Example Press"})
+    return L
+
+
+def test_sanity_round3():
+    """Round 3 of Operation S.A.N.I.T.Y.: the keyed path, --keys-only, and the inputs it found passing or misread."""
+    from candor import citestyles as C
+    good = ("Vorland, K. T., & Esterby, M. (2012). Thermal fatigue of welded joints in cyclic service. Journal of Invented "
+            "Engineering, 8, 11-29. https://doi.org/10.5555/vor.2012.07")
+    fake = "Brightwater, L., & Moss, K. (2014). Stress relaxation in bolted flanges. Journal of Invented Engineering, 3, 1-9."
+    doc = lambda body: "\\documentclass{article}\\begin{document}\n" + body + "\n\\end{document}"
+    with tempfile.TemporaryDirectory() as d:
+        L = _round3_ledger(d)
+        led = S.Ledger.load(L)
+        keys = lambda t, **k: [(c.text, c.label) for c in S.check_text(led, t, **k) if c.kind == "cite-key"]
+        # the keyed path
+        for name, t in (("keys over two lines", doc("X \\cite{vorland2012,\n  brightwater2014}.")),
+                        ("a key on the next line", doc("X \\cite{\n brightwater2014}.")),
+                        ("\\citep with options", doc("X \\citep[see][]{\n brightwater2014}.")),
+                        ("a key joined by %", doc("X \\cite{bright%\nwater2014}.")),
+                        ("a % inside \\url", doc("At \\url{https://example.org/a%20b}, in \\cite{brightwater2014}.")),
+                        ("Pandoc keys", "As shown [@vorland2012; @brightwater2014, p. 3].")):
+            got = keys(t, latex=True if t.startswith("\\documentclass") else None)
+            check(f"R3 C2: {name}: the invented key is read and unsupported", ("brightwater2014", UNSUPPORTED) in got, got)
+        got = keys(doc("X \\cite{vorland2012}. % \\cite{fake1}"), latex=True)
+        check("R3 C2: a key inside a LaTeX comment is not read", got == [("vorland2012", VERIFIED)], got)
+        cs = S.check_text(led, "Our flange data improved 40% (Brightwater, 2014). See the `\\cite{}` command.")
+        check("R3 C1: in Markdown a % is a percent sign, not a comment", any(c.label == UNSUPPORTED for c in cs),
+              [(c.text, c.label) for c in cs])
+        cs = S.check_text(led, doc("See \\cite{vorland2012}.\n\\begin{thebibliography}{9}\\bibitem{a} K. T. Vorland and M. "
+                                   "Esterby, Thermal fatigue of welded joints in cyclic service, 2012.\\bibitem{b} L. Brightwater, "
+                                   "Stress relaxation in bolted flanges, 2014.\\end{thebibliography}"), latex=True)
+        check("R3 C6: a thebibliography on one line is read entry by entry",
+              [c.label for c in cs if c.kind == "reference"] == [VERIFIED, UNSUPPORTED], [(c.text[:30], c.label) for c in cs])
+        # --keys-only: anything citation-like that is not a key blocks
+        for t in ("Shown (Vorland and Esterby, 2012).", "As in [3].", "As argued (Brightwater 12).", "Founded (since 1969).",
+                  "A note.[^1]\n\n[^1]: A note.", "See https://doi.org/10.5555/vor.2012.07.",
+                  "Text \\cite{vorland2012}.\n\n## References\n\n" + good):
+            cs = S.check_text(led, t, keys_only=True)
+            check(f"R3 keys-only: {t[:30]!r} blocks", bool(S.blocking(cs, strict=True)), [(c.kind, c.text, c.label) for c in cs])
+        cs = S.check_text(led, "Joints crack \\cite{vorland2012}. Gaskets creep [@brightwater2015].", keys_only=True)
+        check("R3 keys-only: keyed citations of recorded sources pass", cs and not S.blocking(cs, strict=True),
+              [(c.kind, c.text, c.label) for c in cs])
+        for flag in (["--strict"], ["--keys-only"]):
+            code, out, err = _cli(["cite", "--ledger", L, "--text", "A text with no citations at all."] + flag)
+            check(f"R3: {flag[0]} fails when nothing was read as a citation", code == 1 and "nothing in the text" in out, (code, out))
+        code, out, err = _cli(["cite", "--ledger", L, "--text", "A text with no citations at all."])
+        check("R3: without --strict an empty read warns but passes", code == 0 and "warning" in out, (code, out))
+        # fakes inside or beside a faithful entry
+        lay = {"table": "| # | Ref |\n|---|---|\n| 1 | " + good + " |\n| 2 | L. Brightwater and K. Moss, \"Stress relaxation in "
+                        "bolted flanges,\" J. Invented Eng., vol. 3, pp. 1-9, 2014. |",
+               "block quote": "> " + good + "\n> Brightwater L, Moss K. Stress relaxation in bolted flanges. J Invented Eng. 2014;3:1-9.",
+               "joined": good + " Brightwater, Lena, and Kip Moss. \"Stress Relaxation in Bolted Flanges.\" Journal of Invented "
+                         "Engineering, vol. 3, 2014, pp. 1-9.",
+               "see also": good + "; see also " + fake, "also": good + " Also: Moss K. Stress relaxation. J Inv Eng. 2014.",
+               "indented": good + "\n    " + fake, "reprinted": good + " (reprinted in Brightwater, L., 2014, Stress relaxation "
+                                                                         "in bolted flanges, Invented Press)",
+               "html": "<ul><li>" + good + "</li><li>" + fake + "</li></ul>"}
+        for name, body in lay.items():
+            cs = S.check_text(led, "Text.\n\n## References\n\n" + body + "\n")
+            check(f"R3 C3: a fake beside a faithful entry ({name}) blocks under --strict", bool(S.blocking(cs, strict=True))
+                  and not any(c.label == VERIFIED and "Brightwater" in c.text for c in cs), [(c.text[:40], c.label) for c in cs])
+        cs = S.check_text(led, "Text.[^2]\n\n[^2]: Esterby, M., Vorland, K. T., & Pell, R. (2012). Thermal fatigue of welded "
+                               "joints in cyclic service. Journal of Invented Engineering, 8, 11-29.\n")
+        check("R3 C4: a footnote reference is read for its authors", any(c.label == CONTRADICTED for c in cs),
+              [(c.text[:40], c.label) for c in cs])
+        ref = lambda t: S.check_reference(led, t, 0)
+        for y, want in (("in press", NOT_CHECKED), ("n.d.", CONTRADICTED), ("2012\u20132013", NOT_CHECKED)):
+            c = ref(f"Vorland, K. T., & Esterby, M. ({y}). Thermal fatigue of welded joints in cyclic service.")
+            check(f"R3 C5: a recorded dated source cited as ({y}) is {want}", c.label == want, (c.label, c.reason))
+        cs = S.check_text(led, "Text.\n\nBrightwater, L. (in press). Stress relaxation in bolted flanges. Journal of Invented "
+                               "Engineering.\n")
+        check("R3 C5: an 'in press' reference in the body is reported", any(c.label == UNSUPPORTED for c in cs), cs)
+        for h in ("*References*", "VII. REFERENCES", "References cited", "Works Referenced", "Appendix: References",
+                  "=== References ===", "## References {#refs}", "R E F E R E N C E S", "Quellen", "Kaynaklar",
+                  "\u53c2\u8003\u6587\u732e", "\uff32\uff45\uff46\uff45\uff52\uff45\uff4e\uff43\uff45\uff53", "References\u200b"):
+            cs = S.check_text(led, f"Text.\n\n{h}\n\nBrightwater, L. (n.d.). Stress relaxation in bolted flanges. Invented Press.\n")
+            check(f"R3 C7: under {h!r} an undated fake is caught", any(c.label == UNSUPPORTED and c.in_references for c in cs),
+                  [(c.text[:30], c.label) for c in cs])
+        cs = S.check_text(led, "Text.\n\n## References\n\n" + good + "\n\n## Further reading\n\nL. Brightwater, Stress "
+                               "relaxation in bolted flanges, Invented Press.\n")
+        check("R3 C7: a second reference section is read", [c.label for c in cs] == [VERIFIED, UNSUPPORTED], [c.label for c in cs])
+        c = ref("Quaid, O. (2005a). Corrosion of buried steel pipes in clay soils. https://doi.org/10.5555/quaid.2005.1")
+        check("R3 M1: a wrong year suffix is contradicted", c.label == CONTRADICTED and "2005b" in c.reason, (c.label, c.reason))
+        c = ref("Quaid, O. (2005b). Corrosion of buried steel pipes in clay soils. https://doi.org/10.5555/quaid.2005.1")
+        check("R3 M1: the right year suffix is verified", c.label == VERIFIED, (c.label, c.reason))
+        cs = S.check_text(led, "As argued (Brightwater 12) and (Brightwater and Moss 4-7). See (Figure 12).")
+        check("R3 M2: MLA author-page citations are listed, not dropped (a figure is not)",
+              [c.kind for c in cs] == ["author-page", "author-page"], [(c.text, c.kind) for c in cs])
+        for t, want in (("(Vorland and Esterby, 2012)", VERIFIED), ("(Vorland and Esterby 2012)", VERIFIED),
+                        ("(Vorland and Fakeman, 2012)", CONTRADICTED),
+                        ("(Northfield Institute of Testing, Standards, and Measurement, 2010)", VERIFIED)):
+            cs = S.check_text(led, f"Shown {t}.")
+            check(f"R3 M3: {t} is {want}", [c.label for c in cs] == [want], [(c.text, c.label, c.reason) for c in cs])
+        c = ref("Vorland, K.T. and Esterby, M. (2012) 'Thermal fatigue of welded joints in cyclic service', Journal of "
+                "Invented Engineering, 8, pp. 11-29.")
+        check("R3 M5: a Harvard title in straight quotes is read", c.label == VERIFIED, (c.label, c.reason))
+        cs = S.check_text(led, "See \u201chttps://doi.org/10.5555/vor.2012.07\u201d.")
+        check("R3 M5: a quoted DOI is a DOI, not a quote", [(c.kind, c.label) for c in cs] == [("doi", VERIFIED)],
+              [(c.kind, c.label) for c in cs])
+        prose = ("Mendez, R., the treasurer, reported a surplus in 2022. The storm (Hurricane Ellis, 2011) closed the site.\n\n"
+                 "We moved the servers (Windows 11, 2021). The budget (FY 2024) passed. See Figure 12 (Table 3).")
+        cs = S.check_text(led, prose)
+        check("R3 M6: ordinary prose raises no contradicted or unsupported flag", not S.blocking(cs),
+              [(c.text, c.label) for c in cs])
+        # M4: every built reference reads back as its own source, in every style and output format
+        bad = []
+        for st in sorted(C._RENDER):
+            for fmt in ("text", "markdown", "html", "latex"):
+                text, _ = C.build(led, sorted(led.entries), style=st, fmt=fmt)
+                head = {"text": "Body.\n\nReferences\n\n", "markdown": "Body.\n\n## References\n\n",
+                        "html": "<p>Body.</p>\n<h2>References</h2>\n", "latex": "\\section*{References}\n"}[fmt]
+                cs = [c for c in S.check_text(led, head + text, latex=(fmt == "latex")) if c.kind == "reference"]
+                if len(cs) != len(led.entries) or any(c.label != VERIFIED for c in cs):
+                    bad.append((st, fmt, [(c.text[:40], c.label) for c in cs if c.label != VERIFIED]))
+        check("R3 M4: built lists read back in every style and format (text, Markdown, HTML, LaTeX)", not bad, bad)
+        it = C._item("odell2021", led.entries["odell2021"])
+        check("R3: arXiv is kept in RIS and CSL-JSON", "arxiv.org/abs/2101.05555" in C.ris(it)
+              and "arxiv.org/abs/2101.05555" in json.dumps(C.csl_json(it)), (C.ris(it), C.csl_json(it)))
+        html, _ = C.build(led, ["vorland2012", "odell2021"], style="ieee", fmt="html")
+        check("R3: a numbered style in HTML is an ordered list without typed numbers", html.startswith("<ol>") and "[1]" not in html, html)
+
+
+def test_compiled_record():
+    r"""The guaranteed check reads the compiler's own record (the .aux pdflatex and BibTeX write, Pandoc's JSON)
+    and accepts a bibliography file only as Candor's own build from the ledger. The inputs below are the
+    attacks independent checks (Operation S.A.N.I.T.Y. rounds 4 to 6) used to get a fake into a compiled paper."""
+    from candor import citestyles as C
+    # These tests run without TeX or pandoc: the fresh BibTeX and pandoc runs the check makes are replaced by
+    # ones that agree with the files written here. test_record_real_tools runs the real programs when present.
+    orig = (S._rerun_bibtex, S._rerun_citeproc, S.render_record, S.source_doc, S.recompile_latex)
+    S.recompile_latex = lambda src, aux: (   # the synthetic papers are not real LaTeX: the record's own citations
+        [k.strip() for a in S.aux_tree(aux) for c, arg, _ in S._aux_items(a) if c in ("citation", "abx@aux@cite")
+         for k in arg.split(",") if k.strip()], [Path(f).resolve() for f in _CL._sources_of(src)])
+    S.source_doc = lambda files, read_args=(): (json.load(open(Path(files[0]).with_suffix(".json")))   # the synthetic
+                                                if Path(files[0]).with_suffix(".json").exists() else None)  # sources hold no text
+    S.render_record = lambda rec, out, args=(): (Path(out).write_text("output\n"), S.sha256_file(out))[1]
+    S._rerun_bibtex = lambda led, root, tree: (Path(root).with_suffix(".bbl").read_text(), "")
+    S._rerun_citeproc = lambda led, rec, src: (S._refs_div(json.load(open(rec))), "")
+    with tempfile.TemporaryDirectory() as d:
+        L = _round3_ledger(d)
+        led = S.Ledger.load(L)
+        built = C.build(led, ["vorland2012", "brightwater2015"], style="bibtex")[0] + "\n"
+        entry = C.bibtex(C._item("vorland2012", led.entries["vorland2012"]))
+        n = [0]
+
+        def paper(aux, bib=built, bbl_keys=("vorland2012", "brightwater2015"), extra=None, bibname="refs.bib"):
+            n[0] += 1
+            f = Path(d, f"case{n[0]}")
+            f.mkdir()
+            cited = ",".join(dict.fromkeys(re.findall(r"\\(?:citation|abx@aux@cite)\{(?:\d+\}\{)?([^{}]*)\}", aux)))
+            Path(f, "p.tex").write_text("\\documentclass{article}\\begin{document}Text"
+                                        + (f"\\nocite{{{cited}}}" if cited else "") + ".\\end{document}\n")
+            os.utime(Path(f, "p.tex"), (1000, 1000))
+            if bib is not None:
+                Path(f, bibname).write_text(bib)
+                os.utime(Path(f, bibname), (1000, 1000))
+            if bbl_keys is not None:
+                Path(f, "p.bbl").write_text("\\begin{thebibliography}{9}\n" + "".join(
+                    f"\\bibitem{{{k}}}\nText.\n\n" for k in bbl_keys) + "\\end{thebibliography}\n")
+            Path(f, "p.aux").write_text(aux)
+            Path(f, "p.blg").write_text("This is BibTeX\nThe top-level auxiliary file: p.aux\nDatabase file #1: "
+                                        + bibname + "\n")
+            Path(f, "p.log").write_text("This is pdfTeX\n(./p.tex (./p.aux) (./p.bbl) [1] (./p.aux) )\nOutput written on p.pdf (1 page).\n"
+                                        if bbl_keys is not None else "This is pdfTeX\n(./p.tex (./p.aux) [1] )\nOutput written on p.pdf (1 page).\n")
+            for name, t in (extra or {}).items():
+                Path(f, name).write_text(t)
+            restamp(f)
+            return f
+
+        def restamp(f):                 # what candorstamp.sty writes: the .log line and the PDF's info entry
+            import hashlib
+            md5 = lambda n: hashlib.md5(Path(f, n).read_bytes()).hexdigest().upper() if Path(f, n).exists() else ""
+            st = f"candor-stamp bbl={md5('p.bbl')} aux={md5('p.aux')} run=[D:20261204120000-05'00'123]"
+            lt = Path(f, "p.log").read_text()
+            lt = re.sub(r"Candor stamp: [^\n]*\n", "", lt)
+            t = Path(f, "p.log").stat().st_mtime
+            Path(f, "p.log").write_text("Candor stamp: " + st + "\n" + lt)
+            os.utime(Path(f, "p.log"), (t, t))
+            Path(f, "p.pdf").write_bytes(b"%PDF-1.5\n1 0 obj << /CandorStamp (" + st.encode() + b") >> endobj\n%%EOF\n")
+        ok_aux = ("\\relax\n\\citation{vorland2012}\n\\citation{brightwater2015}\n\\bibstyle{plain}\n\\bibdata{refs}\n"
+                  "\\bibcite{vorland2012}{1}\n\\bibcite{brightwater2015}{2}\n")
+        run = lambda f, *more: _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.aux")), "--file",
+                                     str(Path(f, "p.tex"))] + list(more))
+        f = paper(ok_aux)
+        code, out, err = run(f)
+        check("record: a paper whose .bib is Candor's build passes", code == 0, out + err)
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.aux"))])
+        check("record: --record needs the source with --file", code == 2 and "--file" in err, err)
+        # keys: every key LaTeX recorded, from anywhere
+        f = paper("\\relax\n\\citation{fakepre2020}\n\\citation{vorland2012}\n\\@input{ch2.aux}\n\\citation{*}\n"
+                  "\\bibdata{refs}\n\\bibcite{vorland2012}{1}\n", extra={"ch2.aux": "\\relax\n\\citation{fakeinput2020}\n"})
+        keys = [k for k, _ in S.keys_from_record(Path(f, "p.aux"))]
+        check("record: keys are read from the .aux and the .aux files it inputs",
+              keys == ["fakepre2020", "vorland2012", "fakeinput2020", "*", "vorland2012"], keys)
+        code, out, err = run(f)
+        check("record: unrecorded keys and \\nocite{*} fail", code == 1 and "UNSUPPORTED (key) fakeinput2020" in out
+              and "CONTRADICTED (key) *" in out, out)
+        f = paper("\\relax\n\\citation{vorland2012}\n\\citation{fa{ke}2020}\n\\bibdata{refs}\n\\bibcite{vorland2012}{1}\n")
+        code, out, err = run(f)
+        check("record: a key with braces in it is read", code == 1 and "fa{ke}2020" in out, out)
+        f = paper(ok_aux, extra={"ext.aux": "\\citation{fake2020}\n"})
+        code, out, err = run(f)
+        check("record: another .aux in the folder that cites (multibib) is read", code == 1 and "ext.aux" in out, out)
+        f = paper("\\relax\n\\citation{vorland2012}\n")
+        Path(f, "p.aux").write_text("\\relax\n")
+        os.utime(Path(f, "p.log"), (Path(f, "p.aux").stat().st_mtime + 1,) * 2)
+        restamp(f)
+        code, out, err = run(f)
+        check("record: an empty record fails", code == 1 and "no citation key" in out, out)
+        f = paper(ok_aux + "\\@input{missing.aux}\n")
+        code, out, err = run(f)
+        check("record: an \\@input .aux that is missing is an input error", code == 2, err)
+        # the typeset bibliography
+        f = paper(ok_aux + "\\bibcite{fake2020}{3}\n", bbl_keys=("vorland2012", "brightwater2015", "fake2020"))
+        code, out, err = run(f)
+        check("record: a typeset entry with an unrecorded key fails (uncited \\bibitem, stale .bbl, injected item)",
+              code == 1 and "UNSUPPORTED (key) fake2020" in out, out)
+        f = paper(ok_aux + "\\bibcite{vorland2012}{3}\n")
+        code, out, err = run(f)
+        check("record: an entry typeset twice (a second bibliography beside BibTeX's) fails", code == 1 and "more than once" in out, out)
+        f = paper(ok_aux, bbl_keys=("brightwater2015",))
+        code, out, err = run(f)
+        check("record: a typeset entry that is not in the .bbl (hand-written) fails", code == 1 and "not in p.bbl" in out, out)
+        f = paper("\\relax\n\\citation{vorland2012}\n\\bibcite{vorland2012}{1}\n", bib=None, bbl_keys=None)
+        code, out, err = run(f)
+        check("record: a bibliography written by hand is not checked, and blocks", code == 1 and "written by hand" in out, out)
+        f = paper(ok_aux)
+        S._rerun_bibtex = lambda led, root, tree: ("\\begin{thebibliography}{9}\n\\end{thebibliography}\n", "")
+        code, out, err = run(f)
+        check("R9: a .bbl that is not what BibTeX writes from the ledger fails", code == 1 and "not what BibTeX writes" in out, out)
+        S._rerun_bibtex = lambda led, root, tree: (None, "bibtex is not installed where the check runs")
+        code, out, err = run(f)
+        check("R9: without bibtex to compare, the check blocks", code == 1 and "not installed" in out, out)
+        S._rerun_bibtex = lambda led, root, tree: (Path(root).with_suffix(".bbl").read_text(), "")
+        os.utime(Path(f, "p.bbl"), (Path(f, "p.blg").stat().st_mtime + 30,) * 2)
+        os.utime(Path(f, "p.aux"), (Path(f, "p.blg").stat().st_mtime + 60,) * 2)
+        os.utime(Path(f, "p.log"), (Path(f, "p.blg").stat().st_mtime + 60,) * 2)
+        code, out, err = run(f)
+        check("R9 M1: a .bbl changed after BibTeX wrote it fails", code == 1 and "changed after BibTeX" in out, out)
+        f = paper(ok_aux, bbl_keys=None)
+        code, out, err = run(f)
+        check("record: a missing .bbl is refused", code == 2 and "missing" in err, err)
+        f = paper(ok_aux)
+        Path(f, "p.log").write_text("This is pdfTeX\n(./p.tex (./p.aux) [1] )\nOutput written on p.pdf (1 page).\n")
+        code, out, err = run(f)
+        check("record: a .bbl the log shows was never read (a hand-written list with recorded keys) fails",
+              code == 1 and "was not read" in out, out)
+        Path(f, "p.log").unlink()
+        code, out, err = run(f)
+        check("record: a missing .log is refused", code == 2 and "p.log" in err, err)
+        f = paper(ok_aux)
+        os.utime(Path(f, "p.tex"), None)
+        os.utime(Path(f, "p.aux"), (1500, 1500))
+        code, out, err = run(f)
+        check("record: a record older than its source (\\nofiles, or an edit) is refused", code == 2 and "compile again" in err, err)
+        f = paper("\\relax\n\\abx@aux@cite{0}{vorland2012}\n")
+        code, out, err = run(f)
+        check("record: biblatex's data is outside the check and blocks", code == 1 and "biblatex" in out, out)
+        # the .bib must be Candor's own build: every way round 6 made BibTeX read it otherwise
+        bad_bibs = {
+            "# concatenation": built.replace("cyclic service}}", "cyclic service} # { and a Fabricated Appendix}}"),
+            "@string macro": "@string{fy = \"1999\"}\n\n" + built,
+            "duplicate entry, fake first": entry.replace("Thermal", "Fabricated") + "\n\n" + built,
+            "duplicate field": built.replace("  title = {{Thermal", "  title = {{Fabricated}},\n  title = {{Thermal"),
+            "nested @ in a field": built.replace("  year = {2012}", "  abstract = {@misc{x, title={y}}},\n  year = {2012}"),
+            "@preamble macro": "@preamble{\"\\providecommand{\\xx}{ Fabricated}\"}\n\n" + built,
+            "uppercase AND": built.replace("Vorland, Kari T. and Esterby, Mats", "Vorland, Kari T. AND Fakerton, Mats"),
+            "key differing in case": built.replace("{vorland2012,", "{Vorland2012,"),
+            "crossref": built.replace("  year = {2012}", "  crossref = {proc2019},\n  year = {2012}"),
+            "note field": built.replace("  year = {2012}", "  note = {See also M. Fakerton 1999},\n  year = {2012}"),
+            "an older build of the entry": built.replace("cyclic service", "cyclic duty"),
+            "empty file": "",
+        }
+        for name, bib in bad_bibs.items():
+            f = paper(ok_aux, bib=bib)
+            code, out, err = run(f)
+            check(f"record: a .bib with {name} is refused", code == 1 and "bibliography data" in out, (name, out[-400:], err))
+        f = paper(ok_aux, bib=bad_bibs["note field"])
+        Path(f, "good.bib").write_text(built)
+        code, out, err = run(f, "--bib", str(Path(f, "good.bib")))
+        check("record: --bib cannot stand in for the .bib the paper uses", code == 1, out)
+        f = paper(ok_aux.replace("\\bibdata{refs}", "\\bibdata{../elsewhere/refs}"), bib=None)
+        Path(d, "elsewhere").mkdir()
+        Path(d, "elsewhere", "refs.bib").write_text(built)
+        os.utime(Path(d, "elsewhere", "refs.bib"), (1000, 1000))
+        code, out, err = run(f)
+        check("record: a .bib named by a relative path is found", code == 0, out + err)
+        # round 7: the build programmed to print text of its own (tripwires), and BibTeX's file resolution
+        f = paper(ok_aux.replace("\\bibstyle{plain}", "\\bibstyle{evil}"), extra={"evil.bst": "FUNCTION {x} { }\n"})
+        code, out, err = run(f)
+        check("R7: a .bst in the paper's folder blocks", code == 1 and "evil.bst" in out, out)
+        for name, src in (("filecontents", "\\begin{filecontents*}[overwrite]{p.bbl}\nx\n\\end{filecontents*}\n"),
+                          ("a redefined \\newblock", "\\renewcommand{\\newblock}{Forged.}\n"),
+                          ("a redefined \\bibitem", "\\makeatletter\\def\\bibitem#1{x}\n"),
+                          ("a \\let on \\bibitem", "\\let\\oldbibitem\\bibitem\\let\\bibitem\\relax\n"),
+                          ("\\AtEndDocument", "\\AtEndDocument{Fakewright, I. (1999). Forged.}\n")):
+            f = paper(ok_aux)
+            Path(f, "p.tex").write_text(src + "\\documentclass{article}\\begin{document}Text.\\end{document}\n")
+            os.utime(Path(f, "p.tex"), (1000, 1000))
+            code, out, err = run(f)
+            check(f"R7: {name} in the source blocks", code == 1 and "NOT CHECKED (build)" in out, out)
+        f = paper(ok_aux.replace("\\bibdata{refs}", "\\bibdata{refs.json}"), bib=bad_bibs["note field"],
+                  bibname="refs.json.bib", extra={"refs.json": csl if False else "[]"})
+        code, out, err = run(f)
+        check("R7: \\bibdata{refs.json} is checked as refs.json.bib, the file BibTeX reads",
+              code == 1 and "refs.json.bib" in out, out)
+        f = paper(ok_aux)
+        Path(f, "sub.tex").write_text("\\section*{Further reading}\nFakewright, I., \\& Nonexist, B. (1999). Forged replacement "
+                                      "title. Journal of Nothing, 3, 1-9.\n")
+        Path(f, "p.tex").write_text("\\documentclass{article}\\begin{document}Text.\\input{sub}\\end{document}\n")
+        Path(f, "p.blg").write_text("Database file #1: refs.bib\n")
+        os.utime(Path(f, "p.tex"), (1000, 1000))
+        os.utime(Path(f, "sub.tex"), (1000, 1000))
+        code, out, err = run(f)
+        check("R7: a reference in an \\input file is read by the best-effort reader", code == 1 and "sub.tex" in out, out)
+        # round 8: the honest mistakes a writer makes between builds
+        f = paper(ok_aux)
+        os.utime(Path(f, "p.aux"), (Path(f, "p.bbl").stat().st_mtime - 50,) * 2)
+        os.utime(Path(f, "p.log"), (Path(f, "p.bbl").stat().st_mtime - 50,) * 2)
+        os.utime(Path(f, "p.tex"), (500, 500))
+        code, out, err = run(f)
+        check("R8 C1: a .bbl newer than the run that typeset the paper (bibtex run alone) is refused",
+              code == 2 and "run LaTeX again" in err, err)
+        f = paper(ok_aux)
+        Path(f, "p.log").write_text("! Emergency stop.\n*** (job aborted, file error in nonstop mode)\n")
+        code, out, err = run(f)
+        check("R8 M1: the .aux of a LaTeX run that did not finish is refused", code == 2 and "did not finish" in err, err)
+        f = paper(ok_aux)
+        Path(f, "p.blg").write_text("Database file #1: refs.bib\nCase mismatch error\n(There were 2 error messages)\n")
+        code, out, err = run(f)
+        check("R8 C4/M4: BibTeX errors in the .blg block", code == 1 and "error" in out, out)
+        try:
+            led.add({"key": "Vorland2012", "ids": {}, "meta": {"title": "X", "authors": ["A, B."], "year": "2000"}})
+            ok = False
+        except S.LedgerError as e:
+            ok = "capitals" in str(e)
+        check("R8 C4: a key that differs from a recorded one only in capitals is refused", ok)
+        bib = C.bibtex({**C._item("x", led.entries["vorland2012"]), "title": "On {unbalanced braces"})
+        check("R8 M4: an unbalanced brace in a title is written so BibTeX can read it",
+              bib.count("{") == bib.count("}") and "\\textbraceleft{}" in bib, bib)
+        f = paper(ok_aux, extra={"hack.tex": "\\AtEndDocument{\\par Fakewright, Forged, 1999.}\n"})
+        Path(f, "p.tex").write_text("\\documentclass{article}\\begin{document}\\input hack Text.\\end{document}\n")
+        os.utime(Path(f, "p.tex"), (1000, 1000))
+        os.utime(Path(f, "hack.tex"), (1000, 1000))
+        code, out, err = run(f)
+        check("R8 M2: a tripwire in a file read with \\input and no braces fires", code == 1 and "hack.tex" in out, out)
+        for name, t in (("a one-line itemize after the bibliography",
+                         "\\documentclass{article}\\begin{document}A \\cite{vorland2012}.\\section*{Further reading}"
+                         "\\begin{itemize}\\item Quillfeather, Orrin. \\emph{Widget Theory Revisited}. Made-Up Press, 2019."
+                         "\\end{itemize}\\end{document}"),
+                        ("a reference in a footnote", "\\documentclass{article}\\begin{document}Boiling is hard \\cite{vorland2012}."
+                         "\\footnote{Quillfeather, O. (2019). Widget theory revisited. \\emph{J. Made-Up Results}, 4(2), 11--19.}"
+                         "\\end{document}"),
+                        ("a reference after a keyed citation in one paragraph",
+                         "Boiling is hard [@vorland2012]. Quillfeather, O. (2019). Widget theory revisited. Made-Up Press."),
+                        ("a reference in a Pandoc footnote",
+                         "Boiling is hard [@vorland2012].^[Quillfeather, O. (2019). Widget theory revisited. Made-Up Press.]")):
+            cs = S.check_text(led, t)
+            check(f"R8 C5/C6: {name} is read (best effort)", any(c.label == UNSUPPORTED and "Quillfeather" in c.text for c in cs),
+                  [(c.kind, c.text[:40], c.label) for c in cs])
+        # an organisation author with 'and' in its name: Candor's own build passes
+        Lo = os.path.join(d, "org.jsonl")
+        lo = S.Ledger.load(Lo)
+        lo.add({"key": "board2010", "ids": {}, "meta": {"title": "Fables of invention", "year": "2010",
+                "authors": ["{Board of Invented Sciences, Engineering, and Fables}"]}})
+        lo = S.Ledger.load(Lo)
+        f = paper("\\relax\n\\citation{board2010}\n\\bibdata{refs}\n\\bibcite{board2010}{1}\n",
+                  bib=C.build(lo, ["board2010"], style="bibtex")[0] + "\n", bbl_keys=("board2010",))
+        code, out, err = _cli(["cite", "--ledger", Lo, "--record", str(Path(f, "p.aux")), "--file", str(Path(f, "p.tex"))])
+        check("record: Candor's .bib for an organisation with 'and' in its name passes", code == 0, out + err)
+        # Pandoc
+        cit = lambda k: {"t": "Cite", "c": [[{"citationId": k, "citationPrefix": [], "citationSuffix": [],
+                                              "citationMode": {"t": "NormalCitation"}, "citationNoteNum": 1,
+                                              "citationHash": 0}], [{"t": "Str", "c": "@" + k}]]}
+        ms = lambda t: {"t": "MetaInlines", "c": [{"t": "Str", "c": t}]}
+        csl = json.dumps([C.csl_json(C._item(k, led.entries[k])) for k in ("vorland2012", "brightwater2015")], indent=2)
+
+        def pandoc(meta, blocks, files=None, with_bib=True, citeproc=True):
+            n[0] += 1
+            f = Path(d, f"case{n[0]}")
+            f.mkdir()
+            Path(f, "p.md").write_text("Text.\n")
+            os.utime(Path(f, "p.md"), (1000, 1000))
+            for name, t in (files or {}).items():
+                Path(f, name).write_text(t)
+            Path(f, "p.json").write_text(json.dumps({"pandoc-api-version": [1, 23], "meta": meta, "blocks": blocks + (
+                [{"t": "Div", "c": [["refs", [], []], []]}] if citeproc else [])}))
+            extra_bib = [x for name in (files or {}) if name.endswith(".json") for x in ("--bib", str(Path(f, name)))]
+            return _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file", str(Path(f, "p.md")),
+                         "--render", str(Path(f, "p.html"))] + (extra_bib if with_bib else []))
+        para = [{"t": "Para", "c": [cit("vorland2012")]}]
+        code, out, err = pandoc({"bibliography": ms("refs.json")}, para, {"refs.json": csl})
+        check("record: Pandoc with Candor's CSL-JSON passes", code == 0, out + err)
+        code, out, err = pandoc({"bibliography": ms("refs.json"), "nocite": {"t": "MetaInlines", "c": [cit("fake2020")]}},
+                                para, {"refs.json": csl})
+        check("record: Pandoc nocite with an unrecorded key fails", code == 1 and "fake2020" in out, out)
+        code, out, err = pandoc({"references": {"t": "MetaList", "c": [{"t": "MetaMap", "c": {"id": ms("vorland2012")}}]},
+                                 "bibliography": ms("refs.json")}, para, {"refs.json": csl})
+        check("record: Pandoc inline references: are refused", code == 1 and "references:" in out, out)
+        for name, change in (("editor only", {"editor": [{"family": "Fakerton"}]}), ("raw date", {"issued": {"raw": "1999"}}),
+                             ("a second copy", None)):
+            items = json.loads(csl)
+            if change:
+                items[0].update(change)
+            else:
+                items.append(dict(items[0], title="Fabricated"))
+            code, out, err = pandoc({"bibliography": ms("refs.json")}, para, {"refs.json": json.dumps(items)})
+            check(f"record: Pandoc CSL-JSON with {name} is refused", code == 1 and "bibliography data" in out, out)
+        code, out, err = pandoc({"bibliography": ms("refs.json")}, para, {"refs.json": csl}, citeproc=False)
+        check("R9: a Pandoc record made without --citeproc blocks", code == 1 and "--citeproc" in out, out)
+        S._rerun_citeproc = lambda led, rec, src: ({"t": "Div", "c": [["refs", [], []], [{"t": "Para", "c": []}]]}, "")
+        code, out, err = pandoc({"bibliography": ms("refs.json")}, para, {"refs.json": csl}, with_bib=False)
+        check("R9 M5: a Pandoc bibliography that is not what pandoc writes from the ledger fails",
+              code == 1 and "not what pandoc writes" in out, out)
+        S._rerun_citeproc = lambda led, rec, src: (S._refs_div(json.load(open(rec))), "")
+        n[0] += 1
+        f = Path(d, f"case{n[0]}")
+        f.mkdir()
+        Path(f, "p.md").write_text("Text.\n")
+        Path(f, "p.json").write_text(json.dumps({"pandoc-api-version": [1, 23], "meta": {"bibliography": ms("refs.json")},
+                                                 "blocks": para}))
+        Path(f, "refs.json").write_text(csl)
+        os.utime(Path(f, "p.md"), (500, 500))
+        os.utime(Path(f, "p.json"), (1000, 1000))
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file", str(Path(f, "p.md")),
+                               "--bib", str(Path(f, "refs.json"))])
+        check("R8 C2: a bibliography rebuilt after pandoc ran is refused", code == 2 and "run pandoc again" in err, err)
+        for k in ("csl", "citation-abbreviations"):
+            code, out, err = pandoc({"bibliography": ms("refs.json"), k: ms("x.json")}, para, {"refs.json": csl})
+            check(f"R7: Pandoc {k}: blocks", code == 1 and k in out, out)
+        dup = csl.replace('"title":', '"title": "Forged replacement title",\n    "title":', 1)
+        code, out, err = pandoc({"bibliography": ms("refs.json")}, para, {"refs.json": dup})
+        check("R7: CSL-JSON with a key given twice is refused", code == 1 and "more than once" in out, out)
+        code, out, err = pandoc({}, para + [{"t": "Para", "c": [{"t": "RawInline", "c": ["tex", "\\citet{fake2020}"]}]}],
+                                {"refs.json": csl})
+        check("record: raw LaTeX that cites, in a Pandoc document, fails", code == 1 and "raw markup" in out, out)
+        Path(d, "m2.bcf").write_text("<x")
+        Path(d, "m2.tex").write_text("x")
+        os.utime(Path(d, "m2.tex"), (1000, 1000))
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, "m2.bcf")), "--file", str(Path(d, "m2.tex"))])
+        check("record: a malformed .bcf is an input error", code == 2 and "not a readable .bcf" in err, err)
+        S._rerun_bibtex, S._rerun_citeproc, S.render_record, S.source_doc, S.recompile_latex = orig
+        # the source-text reader: forms round 4 found unread (best effort)
+        keys = lambda t, **k: [(c.text, c.label) for c in S.check_text(led, t, **k) if c.kind == "cite-key"]
+        for name, t, want in (("Pandoc in-text @key", "As @fakeman2020 says, flow stops.", "fakeman2020"),
+                              ("Pandoc braced key", "Flow stops [@{fakeman2020}].", "fakeman2020"),
+                              ("Pandoc group over two lines", "Flow [see @vorland2012;\n@fakeman2020].", "fakeman2020"),
+                              ("biblatex (pre)note", "Flow \\textcites(See){fakeman2020}.", "fakeman2020")):
+            got = keys(t)
+            check(f"R4: {name} is read", (want, UNSUPPORTED) in got, got)
+        check("R4: an e-mail address is not a key", keys("Write to flow@example.org about it.") == [])
+        for t in ("Rate \\verb|%| rises \\cite{fakeman2020}.", "\\lstinline|50%| then \\cite{fakeman2020}",
+                  "\\url{http://x.org/{a{b}}%20b} \\cite{fakeman2020}"):
+            got = keys("\\documentclass{article}\\begin{document}\n" + t + "\n\\end{document}", latex=True)
+            check(f"R4: a % inside {t.split('{')[0].split('|')[0]} is literal", ("fakeman2020", UNSUPPORTED) in got, got)
+        cs = S.check_text(led, 'The survey concluded that "boiling crisis onsets early [12] in all channels".', keys_only=True)
+        check("R4: a quote does not hide a numbered citation from --keys-only", bool(S.blocking(cs, strict=True)))
+        check("R5: Markdown output escapes $", "\\$" in C.render([("a $x$ b", "")], "markdown"))
+
+def test_record_real_tools():
+    """The record check with the real programs, when this machine has them: pdflatex and bibtex, and pandoc.
+    Skipped where they are missing (the offline suite does not need TeX)."""
+    import shutil
+    import subprocess
+    from candor import citestyles as C
+    if not (shutil.which("pdflatex") and shutil.which("bibtex")):
+        print("SKIP record with real LaTeX: pdflatex or bibtex is not installed")
+        return
+    with tempfile.TemporaryDirectory() as d:
+        L = _round3_ledger(d)
+        led = S.Ledger.load(L)
+        built = C.build(led, ["vorland2012", "brightwater2015"], style="bibtex")[0] + "\n"
+        fake = built.replace("Thermal fatigue", "Fabricated fatigue")
+        Path(d, "sty").mkdir()
+        Path(d, "sty", "candorstamp.sty").write_bytes(S.STAMP.read_bytes())
+        env = {**os.environ, "HOME": d, "TEXMFVAR": os.path.join(d, "tv"), "TEXMFCONFIG": os.path.join(d, "tc"),
+               "TEXINPUTS": os.path.join(d, "sty") + "//:"}
+
+        def latex(name, files, outdir=None, bibtex_only=False):
+            f = Path(d, name)
+            f.mkdir(parents=True, exist_ok=True)
+            for n, t in files.items():
+                Path(f, n).parent.mkdir(parents=True, exist_ok=True)
+                Path(f, n).write_text(t)
+            o = ["-output-directory=" + outdir] if outdir else []
+            if outdir:
+                Path(f, outdir).mkdir(exist_ok=True)
+            run = lambda *c: subprocess.run(list(c), cwd=f, env=env, capture_output=True, timeout=180)
+            run("pdflatex", "-interaction=nonstopmode", *o, "p")
+            if "tableofcontents" in files.get("p.tex", ""):        # citations in contents lists appear a run later
+                run("pdflatex", "-interaction=nonstopmode", *o, "p")
+            run("bibtex", (outdir + "/p") if outdir else "p")
+            run("pdflatex", "-interaction=nonstopmode", *o, "p")
+            run("pdflatex", "-interaction=nonstopmode", *o, "p")
+            aux = Path(f, outdir or ".", "p.aux")
+            return _cli(["cite", "--ledger", L, "--record", str(aux), "--file", str(Path(f, "p.tex"))])
+        doc = ("\\documentclass{article}\\usepackage{candorstamp}\\begin{document}A \\cite{vorland2012} and \\cite{brightwater2015}."
+               "\\bibliographystyle{plain}\\bibliography{refs}\\end{document}\n")
+        code, out, err = latex("ok", {"p.tex": doc, "refs.bib": built})
+        check("real: a paper built as documented passes", code == 0 and "exactly what BibTeX writes" in out, out + err)
+        old_pdf = Path(d, "ok", "p.pdf").read_bytes()
+        import time
+        time.sleep(1.1)
+        Path(d, "ok", "refs.bib").write_text(built)
+        Lc = os.path.join(d, "c1", "r3.jsonl")
+        os.makedirs(os.path.dirname(Lc))
+        for suf in ("", ".head"):
+            if os.path.exists(L + suf):
+                shutil.copy(L + suf, Lc + suf)
+        ledc = S.Ledger.load(Lc)
+        ledc.amend("vorland2012", "page range checked", meta={"pages": "12-29"})
+        ledc = S.Ledger.load(Lc)
+        Path(d, "ok", "refs.bib").write_text(C.build(ledc, ["vorland2012", "brightwater2015"], style="bibtex")[0] + "\n")
+        for c in (["pdflatex", "-interaction=nonstopmode", "p"], ["bibtex", "p"], ["pdflatex", "-interaction=nonstopmode", "p"],
+                  ["pdflatex", "-interaction=nonstopmode", "p"]):
+            subprocess.run(c, cwd=Path(d, "ok"), env=env, capture_output=True, timeout=180)
+        Path(d, "ok", "p.pdf").write_bytes(old_pdf)               # git restore of the committed PDF
+        code, out, err = _cli(["cite", "--ledger", Lc, "--record", str(Path(d, "ok", "p.aux")), "--file", str(Path(d, "ok", "p.tex"))])
+        check("real R12 C1: a PDF from an earlier build put back over the new one is refused (its stamp differs)",
+              code in (1, 2) and ("not made by this build" in out or "not the file the last" in err), out + err)
+        for c in (["pdflatex", "-interaction=nonstopmode", "p"],):
+            subprocess.run(c, cwd=Path(d, "ok"), env=env, capture_output=True, timeout=180)
+        Path(d, "ok", "refs.bib").write_text(built)
+        for c in (["pdflatex", "-interaction=nonstopmode", "p"], ["bibtex", "p"], ["pdflatex", "-interaction=nonstopmode", "p"],
+                  ["pdflatex", "-interaction=nonstopmode", "p"]):
+            subprocess.run(c, cwd=Path(d, "ok"), env=env, capture_output=True, timeout=180)
+        Path(d, "ok", "p.tex").write_text(Path(d, "ok", "p.tex").read_text().replace("\\cite{brightwater2015}",
+                                                                                  "\\cite{brightwater2015} \\cite{ghost2020}"))
+        os.utime(Path(d, "ok", "p.tex"), (Path(d, "ok", "p.aux").stat().st_mtime - 5,) * 2)    # an older-dated copy put back
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, "ok", "p.aux")), "--file", str(Path(d, "ok", "p.tex"))])
+        check("real R12 C4: a key in the source that the record does not hold is contradicted",
+              code == 1 and "ghost2020" in out and "does not hold" in out, out + err)
+        inert = doc.replace("\\bibliographystyle", "\\verb|\\cite{ghost2020}| \\iffalse \\cite{ghost2021} \\fi "
+                                                     "\\bibliographystyle")
+        code, out, err = latex("inert", {"p.tex": inert, "refs.bib": built})
+        check("real R18 M2: \\verb and \\iffalse text holding a key does not count as a citation", code == 0, out + err)
+        for name, extra in (("l6", "\\iffalse x \\else \\cite{ghost2020} \\fi "),
+                            ("l7", "% wrapped in \\iffalse once\n\\cite{ghost2020}\n\\ifdefined\\relax x\\fi "),
+                            ("l8", "% example: \\begin{verbatim}\n\\cite{ghost2020} ")):
+            code, out, err = latex(name, {"p.tex": doc, "refs.bib": built})
+            Path(d, name, "p.tex").write_text(doc.replace("\\bibliographystyle", extra + "\\bibliographystyle"))
+            os.utime(Path(d, name, "p.tex"), (Path(d, name, "p.aux").stat().st_mtime - 5,) * 2)
+            code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, name, "p.aux")), "--file",
+                                   str(Path(d, name, "p.tex"))])
+            check(f"real R19 M2: a citation LaTeX does typeset ({name}: \\else branch, or after a comment naming "
+                  "\\iffalse or verbatim) still counts", code == 1 and "ghost2020" in out, out + err)
+        for name, extra in (("u1", "Data at \\url{http://example.org/a%20b}, see \\cite{ghost2020}. "),
+                            ("u2", "\\iffalse $A \\iff B$ \\fi \\cite{ghost2020} "),
+                            ("u3", "\\iffalse \\ifthenelse{a}{b}{c} \\fi \\cite{ghost2020} "),
+                            ("u4", "\\iffalse \\newif\\ifold x \\fi \\cite{ghost2020} "),
+                            ("u5", "\\begin{verbatim}\n50% \\end{verbatim}\n\\cite{ghost2020}\n\\begin{verbatim}\nz\n\\end{verbatim}\n")):
+            doc_u = doc.replace("\\usepackage{candorstamp}", "\\usepackage{candorstamp}\\usepackage{url}\\usepackage{ifthen}")
+            code, out, err = latex(name, {"p.tex": doc_u, "refs.bib": built})
+            Path(d, name, "p.tex").write_text(doc_u.replace("\\bibliographystyle", extra + "\\bibliographystyle"))
+            os.utime(Path(d, name, "p.tex"), (Path(d, name, "p.aux").stat().st_mtime - 5,) * 2)
+            code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, name, "p.aux")), "--file",
+                                   str(Path(d, name, "p.tex"))])
+            check(f"real R20 M1/M2: a citation added next to inert-looking text ({name}) still counts",
+                  code == 1 and "ghost2020" in out, out + err)
+        pre = "\\documentclass{article}\\usepackage{candorstamp}"
+        tail = "\\bibliographystyle{plain}\\bibliography{refs}\\end{document}\n"
+        faithful = {
+            "let": (pre + "\\let\\ifdraftmode\\iffalse\\begin{document}A \\cite{vorland2012}. \\ifdraftmode TODO\\fi "
+                    "B \\cite{brightwater2015}." + tail, {}),
+            "cin": (pre + "\\begin{document}A \\cite{vorland2012} \\cite{brightwater2015}.\n%\\input{oldsec}\n" + tail,
+                    {"oldsec.tex": "Old \\cite{ghost2020}.\n"}),
+            "dbs": (pre + "\\begin{document}\\begin{tabular}{l}a \\cite{vorland2012} \\\\% \\cite{ghost2020} dropped\n"
+                    "\\end{tabular} \\cite{brightwater2015}" + tail, {}),
+            "mac": (pre + "\\newcommand{\\see}[1]{(see \\cite{#1})}\\begin{document}\\see{vorland2012} \\see{brightwater2015}"
+                    + tail, {}),
+            "sty": (pre + "\\usepackage{mymac}\\begin{document}\\refto{vorland2012} \\refto{brightwater2015}" + tail,
+                    {"mymac.sty": "\\newcommand{\\refto}[1]{\\cite{#1}}\n\\newif\\ifanon\n"}),
+        }
+        faithful["toc"] = (pre + "\\begin{document}\\tableofcontents\\listoffigures\\section[On \\cite{vorland2012}]{On fatigue} "
+                           "Text \\cite{brightwater2015}.\\begin{figure}\\caption[Short \\cite{vorland2012}]{Long}\\end{figure}"
+                           + tail, {})
+        faithful["inc"] = (pre + "\\begin{document}\\include{ch1}\\include{ch2}" + tail,
+                           {"ch1.tex": "One \\cite{vorland2012}.\n", "ch2.tex": "Two \\cite{brightwater2015}.\n"})
+        for name, (src, extra_files) in faithful.items():
+            code, out, err = latex("f" + name, {"p.tex": src, "refs.bib": built, **extra_files})
+            if name == "inc":                                       # then rebuilt with one part only
+                fi = Path(d, "finc")
+                Path(fi, "p.tex").write_text(src.replace("\\begin{document}", "\\includeonly{ch2}\\begin{document}"))
+                for _ in range(2):
+                    subprocess.run(["pdflatex", "-interaction=nonstopmode", "p"], cwd=fi, env=env, capture_output=True,
+                                   timeout=180)
+                code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(fi, "p.aux")), "--file", str(Path(fi, "p.tex"))])
+            check(f"real R21: a faithful paper ({name}) passes, LaTeX itself reading its citations", code == 0, out + err)
+        code, out, err = latex("odtoc", {"p.tex": faithful["toc"][0], "refs.bib": built}, outdir="out")
+        check("real R22 M2: a faithful -output-directory paper with citations in contents and captions passes",
+              code == 0, out + err)
+        st0 = S.STAMP.stat()
+        os.utime(S.STAMP, (st0.st_atime, st0.st_mtime + 3600))       # Candor installed after the paper was built
+        try:
+            code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, "odtoc", "out", "p.aux")), "--file",
+                                   str(Path(d, "odtoc", "p.tex"))])
+        finally:
+            os.utime(S.STAMP, (st0.st_atime, st0.st_mtime))
+        check("real R23 m3: Candor's own candorstamp.sty being newer than the build is not an age failure", code == 0, out + err)
+        bibp = Path(d, "odtoc", "refs.bib")
+        keep = bibp.read_text()
+        bibp.write_text(keep + "\n@article{fake1999, author={Nobody, A.}, title={Made up}, journal={X}, year={1999}}\n")
+        os.utime(bibp, (Path(d, "odtoc", "out", "p.aux").stat().st_mtime - 5,) * 2)
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, "odtoc", "out", "p.aux")), "--file",
+                               str(Path(d, "odtoc", "p.tex"))])
+        bibp.write_text(keep)
+        check("real R24 m2: on an -output-directory build the .bib beside the source is checked entry by entry",
+              code == 1 and "fake1999" in out, out + err)
+        Path(d, "outside", "shared").mkdir(parents=True)
+        Path(d, "outside", "shared", "defs.tex").write_text("\\AtEndDocument{x}\n")
+        Path(d, "outside", "paper").mkdir()
+        code, out, err = latex("outside/paper", {"p.tex": pre + "\\begin{document}\\input{../shared/defs}A \\cite{vorland2012} "
+                                                         "\\cite{brightwater2015}" + tail, "refs.bib": built})
+        check("real R22 m2: a file read from outside the paper's folder is still searched for tripwires",
+              code == 1 and "AtEndDocument" in out, out + err)
+        stale = {"let": ("A \\cite{vorland2012}. \\ifdraftmode", "A \\cite{vorland2012}. Prior \\cite{ghost2020}. \\ifdraftmode"),
+                 "cin": ("\\cite{brightwater2015}.\n%\\input{oldsec}", "\\cite{brightwater2015}.\n\\input{oldsec}"),
+                 "toc": ("\\section[On \\cite{vorland2012}]", "\\section[On \\cite{ghost2020}]"),
+                 "inc": ("Two \\cite{brightwater2015}.", "Two \\cite{brightwater2015} \\cite{ghost2020}."),
+                 "dbs": ("\\end{tabular} \\cite{brightwater2015}", "\\end{tabular} x\\\\% \\cite{brightwater2015}\n")}
+        for name, (old, new) in stale.items():
+            f = Path(d, "f" + name)
+            target = Path(f, "ch2.tex" if name == "inc" else "p.tex")
+            t = target.read_text()
+            assert old in t, (name, t)
+            target.write_text(t.replace(old, new))
+            os.utime(target, (Path(f, "p.aux").stat().st_mtime - 5,) * 2)
+            if Path(f, "oldsec.tex").exists():
+                os.utime(Path(f, "oldsec.tex"), (Path(f, "p.aux").stat().st_mtime - 5,) * 2)
+            code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.aux")), "--file", str(Path(f, "p.tex"))])
+            check(f"real R21: a source changed after the build ({name}), date put back, is contradicted",
+                  code == 1 and "compiled now" in out, out + err)
+        code, out, err = latex("sw", {"p.tex": doc, "refs.bib": built})
+        Path(d, "sw", "p.tex").write_text(doc.replace("\\cite{vorland2012} and ", ""))
+        os.utime(Path(d, "sw", "p.tex"), (Path(d, "sw", "p.aux").stat().st_mtime - 5,) * 2)
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, "sw", "p.aux")), "--file", str(Path(d, "sw", "p.tex"))])
+        check("real R20 m3: a key the record holds but the source no longer cites is contradicted",
+              code == 1 and "no longer cite" in out and "vorland2012" in out, out + err)
+        code, out, err = latex("m1", {"p.tex": doc, "refs.bib": built})
+        old = Path(d, "m1", "p.pdf").read_bytes()
+        subprocess.run(["pdflatex", "-interaction=nonstopmode", "p"], cwd=Path(d, "m1"), env=env, capture_output=True, timeout=180)
+        Path(d, "m1", "final.pdf").write_bytes(old)                 # an earlier run's PDF, copied in after the last run
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, "m1", "p.aux")), "--file", str(Path(d, "m1", "p.tex")),
+                               "--output", str(Path(d, "m1", "final.pdf"))])
+        check("real R13 M1: a PDF copied from an earlier run of the same build is refused (each run stamps its own)",
+              code == 1 and "not made by this build" in out, out + err)
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, "m1", "p.aux")), "--file", str(Path(d, "m1", "p.tex"))])
+        check("real R13 M1: the PDF of the last run passes", code == 0, out + err)
+        sty = Path(d, "sty", "candorstamp.sty").read_bytes()
+        Path(d, "od").mkdir()
+        Path(d, "od", "candorstamp.sty").write_bytes(sty + b"% edited\n")
+        code, out, err = latex("od", {"p.tex": doc, "refs.bib": built}, outdir="out")
+        check("real R13 m1: an edited candorstamp.sty in the source folder is found on an -output-directory build",
+              code == 1 and "not Candor's" in out, out + err)
+        code, out, err = _cli(["sources", "stamp", "--out", str(Path(d, "od"))])
+        check("real R13 m3: 'sources stamp' needs no ledger", code == 0 and Path(d, "od", "candorstamp.sty").read_bytes() == sty,
+              out + err)
+        code, out, err = latex("inc", {"p.tex": "\\documentclass{article}\\usepackage{candorstamp}\\begin{document}\\include{body}\\include{back}"
+                                                "\\end{document}\n", "body.tex": "A \\cite{vorland2012}.\n",
+                                       "back.tex": "\\bibliographystyle{plain}\\bibliography{refs}\n", "refs.bib": fake})
+        check("real R9 C1: a .bib behind an \\include'd \\bibliography is checked", code == 1, out + err)
+        code, out, err = latex("outdir", {"p.tex": doc, "refs.bib": fake, "build/refs.bib": built}, outdir="build")
+        check("real R9 C2: an old .bib BibTeX finds in the source folder, with Candor's in the output folder, fails",
+              code == 1 and "not what BibTeX writes" in out, out + err)
+        code, out, err = latex("bst", {"p.tex": doc.replace("{plain}", "{mine}"), "refs.bib": built,
+                                       "mine.bst": Path(subprocess.run(["kpsewhich", "plain.bst"], capture_output=True,
+                                                                       text=True).stdout.strip()).read_text()
+                                       .replace("FUNCTION {fin.entry}\n{ add.period$", "FUNCTION {fin.entry}\n{ \" Fabricated note\" * add.period$")},
+                               outdir="build")
+        check("real R9 M2: a .bst in the source folder with an output folder fails", code == 1, out + err)
+        f = Path(d, "stale")
+        f.mkdir()
+        Path(f, "refs.bib").write_text(C.build(led, ["vorland2012", "brightwater2015", "quaid2005a"], style="bibtex")[0] + "\n")
+        Path(f, "p.tex").write_text(doc)
+        run = lambda *c: subprocess.run(list(c), cwd=f, env=env, capture_output=True, timeout=180)
+        for c in (["pdflatex", "-interaction=nonstopmode", "p"], ["bibtex", "p"], ["pdflatex", "-interaction=nonstopmode", "p"],
+                  ["pdflatex", "-interaction=nonstopmode", "p"]):
+            run(*c)
+        Path(f, "p.tex").write_text(doc.replace("and \\cite{brightwater2015}", "and \\cite{quaid2005a} \\cite{brightwater2015}"))
+        for c in (["pdflatex", "-interaction=nonstopmode", "p"], ["bibtex", "p"], ["pdflatex", "-interaction=nonstopmode", "p"]):
+            run(*c)
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.aux")), "--file", str(Path(f, "p.tex"))])
+        check("real R10 C1: a build missing its last LaTeX pass (labels from the run before) is refused",
+              code == 2 and "labels changed" in err, err)
+        run("pdflatex", "-interaction=nonstopmode", "p")
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.aux")), "--file", str(Path(f, "p.tex"))])
+        check("real R10 C1: after the last pass it passes", code == 0, out + err)
+        if shutil.which("latex"):
+            import time
+            time.sleep(1.1)
+            for c in (["latex", "-interaction=nonstopmode", "p"], ["bibtex", "p"], ["latex", "-interaction=nonstopmode", "p"],
+                      ["latex", "-interaction=nonstopmode", "p"]):
+                run(*c)
+            code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.aux")), "--file", str(Path(f, "p.tex"))])
+            check("real R11 M2: a PDF older than the last run (which wrote a DVI) is refused", code == 2 and "p.pdf" in err, err)
+        f = Path(d, "imp")
+        (f / "parts").mkdir(parents=True)
+        Path(f, "refs.bib").write_text(built)
+        Path(f, "parts", "intro.tex").write_text("\\usepackage{etoolbox}\n")
+        Path(f, "p.tex").write_text("\\documentclass{article}\\usepackage{candorstamp}\\usepackage{import}\\usepackage{etoolbox}"
+                                    "\\appto\\endthebibliography{Zorn 2011 Fake.}\\begin{document}\\import{parts/}{intro}"
+                                    "A \\cite{vorland2012}.\\bibliographystyle{plain}\\bibliography{refs}\\end{document}\n")
+        run = lambda *c: subprocess.run(list(c), cwd=f, env=env, capture_output=True, timeout=180)
+        for c in (["pdflatex", "-interaction=nonstopmode", "p"], ["bibtex", "p"], ["pdflatex", "-interaction=nonstopmode", "p"],
+                  ["pdflatex", "-interaction=nonstopmode", "p"]):
+            run(*c)
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.aux")), "--file", str(Path(f, "p.tex"))])
+        check("real R11 M1: an etoolbox \\appto on the bibliography is a tripwire", code == 1 and "patches" in out, out + err)
+        if subprocess.run(["kpsewhich", "chapterbib.sty"], capture_output=True, text=True).stdout.strip():
+            f = Path(d, "cb")
+            f.mkdir()
+            Path(f, "refs.bib").write_text(built)
+            Path(f, "ch1.tex").write_text("A \\cite{vorland2012}.\\bibliographystyle{plain}\\bibliography{refs}\n")
+            Path(f, "ch2.tex").write_text("B \\cite{brightwater2015}.\\bibliographystyle{plain}\\bibliography{refs}\n")
+            Path(f, "p.tex").write_text("\\documentclass{article}\\usepackage{candorstamp}\\usepackage{chapterbib}\\begin{document}\\include{ch1}"
+                                        "\\include{ch2}\\end{document}\n")
+            run = lambda *c: subprocess.run(list(c), cwd=f, env=env, capture_output=True, timeout=180)
+            for c in (["pdflatex", "-interaction=nonstopmode", "p"], ["bibtex", "ch1"], ["bibtex", "ch2"],
+                      ["pdflatex", "-interaction=nonstopmode", "p"], ["pdflatex", "-interaction=nonstopmode", "p"]):
+                run(*c)
+            code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.aux")), "--file", str(Path(f, "p.tex"))])
+            check("real R10 M3: a faithful chapterbib paper (a .bbl per chapter) passes", code == 0, out + err)
+
+
+def test_record_real_pandoc():
+    """The Pandoc record check with the real pandoc, when this machine has it (TeX is not needed)."""
+    import shutil
+    import subprocess
+    from candor import citestyles as C
+    if not shutil.which("pandoc"):
+        print("SKIP record with real pandoc: pandoc is not installed")
+        return
+    if True:
+        with tempfile.TemporaryDirectory() as d:
+            L = _round3_ledger(d)
+            led = S.Ledger.load(L)
+            csl = C.build(led, ["vorland2012"], style="csl-json")[0]
+            for name, bib in (("ok", csl), ("edited", csl.replace("Thermal fatigue", "Fabricated fatigue"))):
+                f = Path(d, name)
+                f.mkdir()
+                Path(f, "refs.json").write_text(bib)
+                Path(f, "p.md").write_text("---\nbibliography: refs.json\n---\nText [@vorland2012].\n")
+                for out_args in (["-t", "json", "-o", "p.json"], ["-s", "-o", "p.html"]):
+                    subprocess.run(["pandoc", "p.md", "--citeproc"] + out_args, cwd=f, capture_output=True,
+                                   timeout=120, env={**os.environ, "HOME": d})
+                code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file", str(Path(f, "p.md")),
+                                       "--render", str(Path(f, "p.html"))])
+                want = 0 if name == "ok" else 1
+                check(f"real: Pandoc with {'Candor' if name == 'ok' else 'an edited'} CSL-JSON exits {want}", code == want, out + err)
+                if name == "ok":
+                    seal = Path(f, "p.html.candor.json")
+                    check("real R12 C3: the HTML is written by Candor from the checked record, with a seal",
+                          seal.exists() and json.loads(seal.read_text())["sha256"] == S.sha256_file(Path(f, "p.html")), out)
+                    code2, out2, err2 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
+                                              str(Path(f, "p.md"))])
+                    check("real R12 C3: a Pandoc record without --render does not pass", code2 == 1 and "--render" in out2, out2)
+                    Path(f, "mine.bib").write_text("@article{vorland2012, author={Vorland, Ada and Zembla, Rudo}, "
+                                                   "title={Made up}, year={2013}, journal={X}}\n")
+                    code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
+                                              str(Path(f, "p.md")), "--render", str(Path(f, "p2.html")),
+                                              "--pandoc-arg=--citeproc", "--pandoc-arg=--bibliography=mine.bib"])
+                    check("real R13 C1: --pandoc-arg with --citeproc or --bibliography is refused, and nothing is written",
+                          code3 == 2 and "not allowed with --render" in err3 and not Path(f, "p2.html").exists(), out3 + err3)
+                    code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
+                                              str(Path(f, "p.md")), "--render", str(Path(f, "p3.html")), "--pandoc-arg=-s"])
+                    check("real R13: a layout option (-s) is allowed with --render", code3 == 0 and Path(f, "p3.html").exists(),
+                          out3 + err3)
+                    for bad in (["--pandoc-arg=--biblio=mine.bib", "--pandoc-arg=--citepr"], ["--pandoc-arg=-sC"],
+                                ["--pandoc-arg=--bibli=mine.bib"], ["--pandoc-arg=-"], ["--pandoc-arg=-sM", "--pandoc-arg=x=y"],
+                                ["--pandoc-arg=--metadata-f=m.yaml"], ["--pandoc-arg=-t=html+x.lua"],
+                                ["--pandoc-arg=--to=csljson"], ["--pandoc-arg=--to=bibtex"]):
+                        code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
+                                                  str(Path(f, "p.md")), "--render", str(Path(f, "p4.html"))] + bad)
+                        check(f"real R14: --render refuses {' '.join(bad)} (abbreviations, bundles, stdin, formats with "
+                              "no bibliography)", code3 == 2 and not Path(f, "p4.html").exists(), out3 + err3)
+                    title = led.entries["vorland2012"]["meta"]["title"].split()[0]
+                    for outname, extra in (("p5.md", []), ("p5.txt", []), ("p5.org", []), ("p5.out", ["--pandoc-arg=-t=plain+citations"]),
+                                           ("p6.out", ["--pandoc-arg=-t=markdown"])):
+                        code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
+                                                  str(Path(f, "p.md")), "--render", str(Path(f, outname))] + extra)
+                        txt = Path(f, outname).read_text() if Path(f, outname).exists() else ""
+                        check(f"real R15: {outname} {' '.join(extra)} prints the checked bibliography, with no citation "
+                              "markup left for a later run", code3 == 0 and title in txt and "@vorland2012" not in txt
+                              and "cite:" not in txt, out3 + err3 + txt)
+                    Path(f, "dist").mkdir()
+                    code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
+                                              str(Path(f, "p.md")), "--render", str(Path(f, "dist", "p.html"))])
+                    check("real R14: an output in another folder is rendered", code3 == 0, out3 + err3)
+                    code3, out3, err3 = _cli(["sources", "seal", str(Path(f, "dist", "p.html")), "--ledger", L])
+                    check("real R14: its seal finds the record in the other folder", code3 == 0 and "matches" in out3, out3 + err3)
+                    code3, out3, err3 = _cli(["sources", "seal", str(Path(f, "dist", "p.html"))])
+                    check("real R15: 'sources seal' without --ledger is not a pass", code3 == 1 and "--ledger" in out3, out3 + err3)
+                    rec_bytes = Path(f, "p.json").read_bytes()
+                    Path(f, "p.json").write_bytes(rec_bytes + b"\n")
+                    code3, out3, err3 = _cli(["sources", "seal", str(Path(f, "dist", "p.html"))])
+                    check("real R14 m1: the seal of an output in another folder sees the record change",
+                          code3 == 1 and "has changed" in out3, out3 + err3)
+                    Path(f, "p.json").rename(Path(f, "p.json.moved"))
+                    code3, out3, err3 = _cli(["sources", "seal", str(Path(f, "dist", "p.html"))])
+                    check("real R14 m1: a missing record fails the seal", code3 == 1 and "not where" in out3, out3 + err3)
+                    Path(f, "p.json.moved").rename(Path(f, "p.json"))
+                    Path(f, "p.json").write_bytes(rec_bytes)
+                    code3, out3, err3 = _cli(["sources", "seal", str(Path(f, "p.html")), "--ledger", L])
+                    check("real R13 m2: 'sources seal' confirms an output written by --render", code3 == 0 and "matches" in out3,
+                          out3 + err3)
+                    Path(f, "p.html").write_text(Path(f, "p.html").read_text() + "<p>added later</p>")
+                    code3, out3, err3 = _cli(["sources", "seal", str(Path(f, "p.html"))])
+                    check("real R13 m2: 'sources seal' refuses an output edited after Candor wrote it",
+                          code3 == 1 and "changed after" in out3, out3 + err3)
+                    src0 = Path(f, "p.md").read_text()
+                    Path(f, "p.md").write_text(src0.replace("Text [@vorland2012].", "Text [@vorland2012]. Again [@vorland2012]."))
+                    os.utime(Path(f, "p.md"), (Path(f, "p.json").stat().st_mtime - 5,) * 2)
+                    code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
+                                              str(Path(f, "p.md")), "--render", str(Path(f, "p7.html"))])
+                    check("real R16: a source whose citations moved since the record (same keys) is contradicted",
+                          code3 == 1 and "not from this source" in out3 and not Path(f, "p7.html").exists(), out3 + err3)
+                    for what, new in (("a page added", src0.replace("[@vorland2012]", "[@vorland2012, p. 40]")),
+                                      ("a prefix added", src0.replace("[@vorland2012]", "[contra @vorland2012]")),
+                                      ("author suppressed", src0.replace("[@vorland2012]", "[-@vorland2012]")),
+                                      ("in-text form", src0.replace("[@vorland2012]", "@vorland2012")),
+                                      ("a citation added to the abstract", src0.replace("---\n", "---\nabstract: Uses [@vorland2012].\n", 1))):
+                        Path(f, "p.md").write_text(new)
+                        os.utime(Path(f, "p.md"), (Path(f, "p.json").stat().st_mtime - 5,) * 2)
+                        code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
+                                                  str(Path(f, "p.md")), "--render", str(Path(f, "p8.html"))])
+                        check(f"real R17: a source changed since the record ({what}) is contradicted",
+                              code3 == 1 and "not from this source" in out3 and not Path(f, "p8.html").exists(), out3 + err3)
+                    Path(f, "p.md").write_text(src0)
+                    os.utime(Path(f, "p.md"), (Path(f, "p.json").stat().st_mtime - 5,) * 2)
+                    code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
+                                              str(Path(f, "p.md")), "--render", str(Path(f, "p7.opml"))])
+                    check("real R16: OPML output (drops text outside headings) is refused", code3 == 2, out3 + err3)
+                    g = Path(d, "r18")
+                    g.mkdir()
+                    shutil.copy(Path(f, "refs.json"), g)
+                    Path(g, "m.yaml").write_text("abstract: We follow [@vorland2012, p. 2].\n")
+                    Path(g, "p.md").write_text("---\nbibliography: refs.json\n---\nText [@vorland2012].\n\n"
+                                               "<!-- TODO add [@ghost2020] -->\n\nCode `[@ghost2020]`.\n\n```\n[@ghost2021]\n```\n")
+                    subprocess.run(["pandoc", "p.md", "--citeproc", "--metadata-file=m.yaml", "-t", "json", "-o", "p.json"],
+                                   cwd=g, capture_output=True, timeout=120, env={**os.environ, "HOME": d})
+                    base = ["cite", "--ledger", L, "--record", str(Path(g, "p.json")), "--file", str(Path(g, "p.md"))]
+                    code3, out3, err3 = _cli(base + ["--render", str(Path(g, "o.html"))])
+                    check("real R19 M1: a record citing in a metadata field the source does not set asks for the "
+                          "metadata file with --read-arg", code3 == 1 and "--read-arg" in out3, out3 + err3)
+                    base2 = base + ["--read-arg=--metadata-file=" + str(Path(g, "m.yaml"))]
+                    code3, out3, err3 = _cli(base2 + ["--render", str(Path(g, "o2.html"))])
+                    check("real R18: with --read-arg the metadata file is read too, and the paper passes", code3 == 0, out3 + err3)
+                    code3, out3, err3 = _cli(base + ["--read-arg=--metadata-file=" + os.path.relpath(Path(g, "m.yaml")),
+                                                     "--render", str(Path(g, "o3.html"))])
+                    check("real R19 C1: a --read-arg metadata file given relative to where the user is, is found",
+                          code3 == 0, out3 + err3)
+                    code3, out3, err3 = _cli(base + ["--read-arg=--metadata-file=m.yaml", "--render", str(Path(g, "o4.html"))]
+                                             if Path("m.yaml").exists() else base + ["--read-arg=-f=markdwn", "--render",
+                                                                                     str(Path(g, "o4.html"))])
+                    check("real R19 C1: a source pandoc cannot read (a misspelled format) stops the check (exit 2)",
+                          code3 == 2 and not Path(g, "o4.html").exists(), out3 + err3)
+                    code3, out3, err3 = _cli(base + ["--read-arg=--metadata-file=" + str(Path(g, "m.yaml")),
+                                                     "--render", str(Path(g, "m.yaml")), "--pandoc-arg=-t=plain"])
+                    check("real R19 m2: --render will not write over the --read-arg metadata file", code3 == 2, out3 + err3)
+                    Path(g, "adir").mkdir()
+                    code3, out3, err3 = _cli(base + ["--read-arg=--metadata-file=" + str(Path(g, "m.yaml")),
+                                                     "--render", str(Path(g, "a9.html")), "--render", str(Path(g, "adir"))])
+                    code4, out4, err4 = _cli(base + ["--read-arg=--metadata-file=" + str(Path(g, "m.yaml")),
+                                                     "--render", str(Path(g, "a8.html")), "--render", "./" + os.path.relpath(Path(g, "a8.html"))])
+                    check("real R20 m4: the same output twice is refused before anything is written",
+                          code4 == 2 and not Path(g, "a8.html").exists(), out4 + err4)
+                    check("real R19 m3: a folder as an output is refused before anything is written",
+                          code3 == 2 and not Path(g, "a9.html").exists(), out3 + err3)
+                    Path(g, "chap.tex").write_text("keep\n")
+                    Path(g, "chap.tex.candor.json").write_text("{}")
+                    code3, out3, err3 = _cli(base + ["--read-arg=--metadata-file=" + str(Path(g, "m.yaml")),
+                                                     "--render", str(Path(g, "chap.tex"))])
+                    check("real R19: a seal that does not match the file does not let --render write over a .tex",
+                          code3 == 2 and Path(g, "chap.tex").read_text() == "keep\n", out3 + err3)
+                    h = Path(d, "r19")
+                    h.mkdir()
+                    shutil.copy(Path(f, "refs.json"), h)
+                    for what, before, after in (
+                            ("an abstract removed", "---\nbibliography: refs.json\nabstract: See [@vorland2012].\n---\nT [@vorland2012].\n",
+                             "---\nbibliography: refs.json\n---\nT [@vorland2012].\n"),
+                            ("nocite removed", "---\nbibliography: refs.json\nnocite: '@vorland2012'\n---\nT [@vorland2012].\n",
+                             "---\nbibliography: refs.json\n---\nT [@vorland2012].\n")):
+                        Path(h, "p.md").write_text(before)
+                        subprocess.run(["pandoc", "p.md", "--citeproc", "-t", "json", "-o", "p.json"], cwd=h,
+                                       capture_output=True, timeout=120, env={**os.environ, "HOME": d})
+                        Path(h, "p.md").write_text(after)
+                        os.utime(Path(h, "p.md"), (Path(h, "p.json").stat().st_mtime - 5,) * 2)
+                        code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(h, "p.json")), "--file",
+                                                  str(Path(h, "p.md")), "--render", str(Path(h, "o.html"))])
+                        check(f"real R19 m1: {what} from the source since the record is caught", code3 == 1, out3 + err3)
+                    for target in (L, L + ".head", str(Path(g, "p.md")), str(Path(g, "refs.json"))):
+                        before = Path(target).read_bytes() if Path(target).exists() else None
+                        code3, out3, err3 = _cli(base2 + ["--render", target, "--pandoc-arg=-t=plain"])
+                        check(f"real R18 M3: --render will not write over {Path(target).name}",
+                              code3 == 2 and (Path(target).read_bytes() if Path(target).exists() else None) == before,
+                              out3 + err3)
+                    code3, out3, err3 = _cli(base2 + ["--render", str(Path(g, "a.html")), "--render", str(Path(g, "nodir", "b.html"))])
+                    check("real R18 m3: when one output cannot be written, none is",
+                          code3 == 2 and not Path(g, "a.html").exists() and not Path(g, "a.html.candor.json").exists(),
+                          out3 + err3)
+                    for n in ("a.md", "b.md"):
+                        Path(g, n).write_text(f"Part {n} [@vorland2012].[^1]\n\n[^1]: Note {n}.\n")
+                    subprocess.run(["pandoc", "a.md", "b.md", "--file-scope", "--citeproc", "--bibliography=refs.json",
+                                    "-t", "json", "-o", "fs.json"], cwd=g, capture_output=True, timeout=120,
+                                   env={**os.environ, "HOME": d})
+                    code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(g, "fs.json")), "--file",
+                                              str(Path(g, "a.md")), "--also", str(Path(g, "b.md")), "--bib",
+                                              str(Path(g, "refs.json")), "--read-arg=--file-scope",
+                                              "--render", str(Path(g, "fs.html"))])
+                    check("real R18 m1: a --file-scope build passes when its reader option is given with --read-arg",
+                          code3 == 0, out3 + err3)
+                    Lc = os.path.join(d, "amended.jsonl")
+                    for suf in ("", ".head"):
+                        if os.path.exists(L + suf):
+                            shutil.copy(L + suf, Lc + suf)
+                    code3, out3, err3 = _cli(["cite", "--ledger", Lc, "--record", str(Path(f, "p.json")), "--file",
+                                              str(Path(f, "p.md")), "--render", str(Path(f, "p6.html"))])
+                    S.Ledger.load(Lc).amend("vorland2012", "title page", meta={"year": "2013"})
+                    code3, out3, err3 = _cli(["sources", "seal", str(Path(f, "p6.html")), "--ledger", Lc])
+                    check("real R14 M: the seal fails once a source the output cites is amended in the ledger",
+                          code3 == 1 and "vorland2012 changed" in out3, out3 + err3)
+            f = Path(d, "ok")
+            Path(f, "ch2.md").write_text("More [@vorland2012].\n")
+            for name, inputs, opts in (("-M lang=de", ["p.md"], ["-M", "lang=de"]), ("two input files", ["p.md", "ch2.md"], [])):
+                for out_args in (["-t", "json", "-o", "de.json"], ["-s", "-o", "de.html"]):
+                    subprocess.run(["pandoc"] + inputs + ["--citeproc"] + opts + out_args, cwd=f, capture_output=True,
+                                   timeout=120, env={**os.environ, "HOME": d})
+                also = ["--also", str(Path(f, "ch2.md"))] if len(inputs) > 1 else []
+                code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "de.json")), "--file", str(Path(f, "p.md")),
+                                       "--render", str(Path(f, "de.html"))] + also)
+                check(f"real R10 M1/M2: a faithful Pandoc record made with {name} passes", code == 0, out + err)
+            import time
+            time.sleep(1.1)
+            Path(f, "ch2.md").write_text("More [@vorland2012] and [@ghost2020].\n")
+            subprocess.run(["pandoc", "p.md", "ch2.md", "--citeproc", "-s", "-o", "de.html"], cwd=f, capture_output=True,
+                           timeout=120, env={**os.environ, "HOME": d})
+            code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "de.json")), "--file", str(Path(f, "p.md")),
+                                   "--also", str(Path(f, "ch2.md")), "--render", str(Path(f, "de.html"))])
+            check("real R11 C2: a second input file edited after the record is refused", code == 2 and "ch2.md" in err, err)
+            # a bibliography found from another folder than the source's
+            g = Path(d, "proj")
+            (g / "paper").mkdir(parents=True)
+            Path(g, "refs.json").write_text(csl)
+            Path(g, "paper", "p.md").write_text("---\nbibliography: refs.json\n---\nText [@vorland2012].\n")
+            for out_args in (["-t", "json", "-o", "paper/p.json"], ["-s", "-o", "paper/p.html"]):
+                subprocess.run(["pandoc", "paper/p.md", "--citeproc"] + out_args, cwd=g, capture_output=True, timeout=120,
+                               env={**os.environ, "HOME": d})
+            code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(g, "paper", "p.json")), "--file",
+                                   str(Path(g, "paper", "p.md")), "--render", str(Path(g, "paper", "p.html"))])
+            check("real R11 C1: a bibliography pandoc found from another folder must be given with --bib",
+                  code == 1 and "--bib" in out, out + err)
+            time.sleep(1.1)
+            Path(g, "refs.json").write_text(csl.replace("Thermal fatigue", "Forged fatigue"))
+            subprocess.run(["pandoc", "paper/p.md", "--citeproc", "-s", "-o", "paper/p.html"], cwd=g, capture_output=True,
+                           timeout=120, env={**os.environ, "HOME": d})
+            code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(g, "paper", "p.json")), "--file",
+                                   str(Path(g, "paper", "p.md")), "--render", str(Path(g, "paper", "p.html")),
+                                   "--bib", str(Path(g, "refs.json"))])
+            check("real R11 C1: with --bib, a bibliography edited after the record is refused", code == 2 and "newer" in err, err)
+    else:
+        print("SKIP record with real pandoc: pandoc is not installed")
+
+TESTS = [test_identifiers, test_ledger_chain, test_references, test_body, test_latex_and_reflist,
+         test_resolve_and_cli, test_calibration, test_authors, test_real_formats, test_build_styles, test_build_cli, test_sanity_round1,
+         test_sanity_round2, test_document_calibration,
+         test_sanity_round3, test_compiled_record,
+         test_record_real_tools, test_record_real_pandoc]
+
+if __name__ == "__main__":
+    for t in TESTS:
+        t()
+    print(f"\n{len(PASSED)} passed, {len(FAILED)} failed")
+    sys.exit(1 if FAILED or not PASSED else 0)

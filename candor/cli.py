@@ -7,6 +7,7 @@ import json
 import sys
 import os
 import re
+import tempfile
 import datetime as dt
 from pathlib import Path
 
@@ -324,6 +325,482 @@ def cmd_check(args):
         raise SystemExit(1)
 
 
+def _excerpts(items):
+    """--excerpt 'LOCATOR::TEXT' (the locator may be empty: '::TEXT')."""
+    out = []
+    for x in items or []:
+        loc, sep, txt = x.partition("::")
+        if not sep:
+            loc, txt = "", x
+        if txt.strip():
+            out.append({"locator": loc.strip(), "text": txt.strip()})
+    return out
+
+
+def _sources_no_ledger(args, S):
+    """'sources stamp' (write candorstamp.sty) and 'sources seal' (check outputs against their Candor seals)."""
+    if args.action == "stamp":
+        dest = Path(args.out or "candorstamp.sty")
+        if dest.is_dir():
+            dest = dest / "candorstamp.sty"
+        dest.write_bytes(S.STAMP.read_bytes())
+        print(f"wrote {dest}: load it in the paper's preamble with \\usepackage{{candorstamp}}")
+        return
+    files = list(args.files or [])
+    if not files:
+        print("candor sources: 'seal' needs the output files to check", file=sys.stderr)
+        raise SystemExit(2)
+    bad = 0
+    for f in files:
+        try:
+            print(f"{f}: {S.check_seal(f, args.ledger)}")
+            if not args.ledger:
+                bad += 1                                    # not a full check without the ledger
+        except (S.LedgerError, OSError, ValueError) as e:
+            print(f"{f}: FAILED: {e}")
+            bad += 1
+    raise SystemExit(1 if bad else 0)
+
+
+def cmd_sources(args):
+    """Keep the source ledger: add, amend, list, verify, calibrate."""
+    from . import sources as S
+    if args.action in ("stamp", "seal"):
+        return _sources_no_ledger(args, S)
+    if not args.ledger:
+        print("candor sources: --ledger is required for this action", file=sys.stderr)
+        raise SystemExit(2)
+    try:
+        if args.action not in ("add",) and not Path(args.ledger).exists():
+            raise S.LedgerError(f"{args.ledger}: no such ledger file (only 'sources add' starts a new ledger)")
+        led = S.Ledger.load(args.ledger, strict=args.action not in ("verify",))
+    except (S.LedgerError, OSError) as e:
+        print(f"candor sources: {e}", file=sys.stderr)
+        raise SystemExit(2)
+    try:
+        if args.action in ("add", "amend"):
+            ids = {k: v for k, v in (("doi", args.doi), ("report", args.report), ("isbn", args.isbn),
+                                     ("arxiv", args.arxiv), ("url", args.url)) if v}
+            meta = {k: v for k, v in (("title", args.title), ("authors", args.author), ("year", args.year), ("type", args.type),
+                                      ("container", args.container), ("volume", args.volume), ("issue", args.issue),
+                                      ("pages", args.pages), ("publisher", args.publisher),
+                                      ("alt_titles", args.alt_title)) if v}
+            meta_source, typed = "manual", []
+            if args.resolve:
+                if not args.doi:
+                    raise S.LedgerError("--resolve needs --doi")
+                try:
+                    reg = S.resolve_doi(args.doi[0])
+                except Exception as e:                       # network or registry failure: nothing is written
+                    raise S.LedgerError(f"could not resolve {args.doi[0]}: {' '.join(str(e).split())[:160]}")
+                clash = [k for k in meta if k not in ("authors", "alt_titles", "type") and reg.get(k)
+                         and S.fold(str(meta[k])) != S.fold(str(reg[k]))]
+                if meta.get("authors") and reg.get("authors") and \
+                        [S.fold(S._family(a)["family"]) for a in meta["authors"]] != \
+                        [S.fold(a["family"]) for a in reg["authors"]][:len(meta["authors"])]:
+                    clash.append("authors")
+                if clash:
+                    raise S.LedgerError("the registry disagrees with what you typed on " + ", ".join(clash) + ": registry has " +
+                                        (json.dumps({k: reg.get(k) for k in clash if k != "authors"}, ensure_ascii=False)
+                                         if set(clash) - {"authors"} else "") +
+                                        ((" and " if set(clash) - {"authors"} else "") +
+                                         f"authors {[a['family'] for a in reg.get('authors', [])]}" if "authors" in clash else "")
+                                        + "; nothing written")
+                typed = sorted(k for k in meta if k not in reg and k not in ("alt_titles", "type"))
+                meta = {**reg, **meta}
+                if reg.get("authors"):              # the registry's full author list wins over a typed (agreeing) prefix
+                    meta["authors"] = reg["authors"]
+                meta_source = "registry (doi.org)"
+            retrieval = {}
+            if args.file:
+                retrieval = S.retrieval_from_file(args.file, how=args.how or "", text_path=args.text_file or "",
+                                                  relative_to=args.ledger)
+            elif args.text_file:
+                raise S.LedgerError("--text-file needs --file (the source that was read)")
+            elif args.how:
+                retrieval = {"how": args.how}
+            if args.authors_partial and not (args.resolve and meta_source.startswith("registry") and meta.get("authors")):
+                meta["authors_partial"] = True          # the registry's list is the whole list, so it is not partial
+            if args.action == "add":
+                rec = led.add({"key": args.key, "ids": ids, "meta": meta, "meta_source": meta_source,
+                               "meta_typed": typed if args.resolve else [],
+                               "retrieval": retrieval, "excerpts": _excerpts(args.excerpt), "note": args.note or ""})
+            else:
+                rec = led.amend(args.key, args.reason or "", ids=ids, meta=meta, retrieval=retrieval,
+                                excerpts=_excerpts(args.excerpt))
+            e = led.entries[args.key]
+            print(f"{args.action}: {args.key} (line {rec['seq']}; {'read: file hash recorded' if S.is_read(e) else 'metadata only, not recorded as read'})")
+        elif args.action == "build":
+            from . import citestyles as C
+            from .truth import CONTRADICTED, UNSUPPORTED
+            failed = []
+            if bool(args.keys) == bool(args.from_file):
+                raise S.LedgerError("build: give exactly one of --keys or --from")
+            if args.keys:
+                keys = [k.strip() for k in args.keys.split(",") if k.strip()]
+                unknown = [k for k in keys if k not in led.entries]
+                if unknown:
+                    raise S.LedgerError("not in the ledger: " + ", ".join(unknown) + " (a reference is only built from a recorded source)")
+            else:
+                files = _sources_of(args.from_file) if Path(args.from_file).suffix.lower() == ".tex" else [Path(args.from_file)]
+                cites = []
+                for f in [f for f in files if f.suffix.lower() in (".tex", ".md", ".txt", ".markdown", "")] or [Path(args.from_file)]:
+                    cites += S.check_text(led, f.read_text(encoding="utf-8-sig"),
+                                          latex=True if f.suffix.lower() == ".tex" else None)
+                keys = list(dict.fromkeys(c.key for c in cites if c.key and c.label not in (CONTRADICTED, UNSUPPORTED)
+                                          and c.kind != "quote"))
+                failed = [c for c in cites if c.label in (CONTRADICTED, UNSUPPORTED)]
+            if args.require_read:
+                unread = [k for k in keys if not S.is_read(led.entries[k])]
+                if unread:
+                    raise S.LedgerError("not recorded as read: " + ", ".join(unread) + " (--require-read)")
+            try:
+                refs, forms = C.build(led, keys, style=args.style, fmt=args.format, csl=args.csl)
+            except (ValueError, RuntimeError) as e:
+                raise S.LedgerError(str(e))
+            except Exception as e:                        # a CSL file the processor cannot read
+                raise S.LedgerError(f"the CSL style could not be used: {' '.join(str(e).split())[:200]}")
+            if args.out:
+                Path(args.out).write_text(refs + "\n", encoding="utf-8")
+                print(f"wrote {len(keys)} reference(s) in {args.csl or args.style} to {args.out}")
+            else:
+                print(refs)
+            if args.in_text and forms:
+                print("\nIn-text forms:")
+                for k, f in forms.items():
+                    print(f"  {k}: {f}")
+            for w in C.warnings_for(led, keys):
+                print("WARNING " + w, file=sys.stderr)
+            for c in failed:
+                print(f"NOT BUILT ({c.label}) {c.text}  -- {c.reason}", file=sys.stderr)
+            if failed:
+                raise SystemExit(1)
+        elif args.action == "list":
+            for k, e in led.entries.items():
+                m = e.get("meta", {})
+                au = m.get("authors") or []
+                ids = "; ".join(f"{t} {', '.join(v)}" for t, v in e.get("ids", {}).items())
+                print(f"{k}\t{au[0]['family'] if au else '?'}\t{m.get('year', '?')}\t"
+                      f"{'read' if S.is_read(e) else 'not read'}\t{ids}\t{m.get('title', '')[:80]}")
+            print(f"{len(led.entries)} source(s), {led.lines} line(s), head {led.head[:12]}")
+        elif args.action == "verify":
+            probs = led.verify(check_files=not args.no_files)
+            for p in probs:
+                print("PROBLEM " + p)
+            print(f"{len(led.entries)} source(s), {led.lines} line(s), head {led.head}: "
+                  + (f"{len(probs)} problem(s)" if probs else "chain intact" + ("" if args.no_files else ", recorded files unchanged")))
+            if probs:
+                raise SystemExit(1)
+        elif args.action == "calibrate":
+            if not led.entries:
+                raise S.LedgerError("the ledger is empty")
+            r = S.calibrate(led, seed=args.seed, per_entry=args.per_entry)
+            ci = lambda x: "n/a" if x is None else f"{x[0]:.0%} to {x[1]:.0%}"
+            print(f"planted fakes caught: {r['caught']} of {r['fakes']} (95% CI {ci(r['catch_rate_95ci'])}); "
+                  f"faithful references flagged: {r['false_alarms']} of {r['faithful']} (95% CI {ci(r['false_alarm_rate_95ci'])}); seed {r['seed']}")
+            for how, text, lab, why in r["missed"]:
+                print(f"  MISSED ({how}) {text[:100]}  -- {lab}: {why}")
+            for text, lab, why in r["alarms"]:
+                print(f"  FALSE ALARM {text[:100]}  -- {lab}: {why}")
+            if args.documents:
+                dr = S.calibrate_documents(led, seed=args.seed, docs=args.documents)
+                f, g = dr["fake"], dr["faithful"]
+                print(f"whole documents ({dr['documents']}, {len(S._LAYOUTS)} layouts): planted fakes caught {f['caught']}, "
+                      f"not checked {f['not_checked']}, passed {f['passed']}, dropped {f['dropped']} "
+                      f"(passed or dropped, 95% CI {ci(dr['fake_passed_or_dropped_95ci'])}); faithful flagged {g['caught']}, "
+                      f"not checked {g['not_checked']}, dropped {g['dropped']} of {sum(g.values())}")
+                for layout, heading, how, out, text, lab, why in dr["problems"]:
+                    print(f"  {out.upper()} ({layout}, '{heading}', {how}) {text[:90]}  -- {lab}: {why[:100]}")
+                r["documents"] = dr
+            if args.json:
+                Path(args.json).write_text(json.dumps(r, indent=2, ensure_ascii=False), encoding="utf-8")
+    except (S.LedgerError, OSError) as e:
+        print(f"candor sources: {e}", file=sys.stderr)
+        raise SystemExit(2)
+
+
+def cmd_cite(args):
+    """Check every citation (and quotes of cited sources) in a text against the source ledger."""
+    from . import sources as S
+    if args.record:
+        return _cite_record(args, S)
+    if bool(args.text) == bool(args.file):
+        print("candor cite: give exactly one of --text or --file (or --record)", file=sys.stderr)
+        raise SystemExit(2)
+    try:
+        if not Path(args.ledger).exists():
+            raise S.LedgerError(f"{args.ledger}: no such ledger file")
+        led = S.Ledger.load(args.ledger)
+        text = args.text if args.text else Path(args.file).read_text(encoding="utf-8-sig")
+    except (S.LedgerError, OSError, UnicodeDecodeError) as e:
+        print(f"candor cite: {e}", file=sys.stderr)
+        raise SystemExit(2)
+    if not text.strip():
+        print("candor cite: the text is empty", file=sys.stderr)
+        raise SystemExit(2)
+    latex = True if args.latex else (None if not args.file else (Path(args.file).suffix.lower() == ".tex") or None)
+    cites = S.check_text(led, text, latex=latex, keys_only=args.keys_only)
+    print(f"[candor] citations against {args.ledger} ({len(led.entries)} source(s), head {led.head[:12]}): "
+          + S.summary(cites))
+    for c in cites:
+        where = "references" if c.in_references else f"line {c.line}"
+        print(f"  {c.label.upper()} ({c.kind}, {where}) {c.text}  -- {c.reason}")
+    if args.json:
+        Path(args.json).write_text(json.dumps([vars(c) for c in cites], indent=2, ensure_ascii=False), encoding="utf-8")
+    if not cites:
+        print("[candor] warning: nothing in the text was read as a citation. If it cites sources, the code did not "
+              "see them" + ("; --strict and --keys-only fail on this" if args.strict or args.keys_only else ""))
+        if args.strict or args.keys_only:
+            raise SystemExit(1)
+    if S.blocking(cites, require_read=args.require_read, strict=args.strict or args.keys_only):
+        raise SystemExit(1)
+
+
+def _sources_of(tex):
+    """A .tex file and every file it \\input's or \\include's, and the .bib files it names (for the age check)."""
+    out, todo = [], [Path(tex)]
+    root = Path(tex).parent                    # LaTeX finds \input files from the folder it runs in, not the includer's
+    while todo:
+        f = todo.pop()
+        if f in out or not f.exists():
+            continue
+        out.append(f)
+        try:
+            t = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for m in re.finditer(r"\\(?:input|include|subfile)\s*(?:\{([^{}]+)\}|([^\s{}\\]+))", t):
+            for base in dict.fromkeys((root, f.parent)):
+                q = base / (m.group(1) or m.group(2))
+                todo.append(q if q.suffix else q.with_suffix(".tex"))
+        for m in re.finditer(r"\\(?:sub)?(?:import|inputfrom|includefrom)\*?\s*\{([^{}]*)\}\s*\{([^{}]+)\}", t):    # import
+            q = (f.parent / m.group(1) / m.group(2)) if "sub" in m.group(0)[:5] else (root / m.group(1) / m.group(2))
+            todo.append(q if q.suffix else q.with_suffix(".tex"))
+        for m in re.finditer(r"\\(?:usepackage|RequirePackage|documentclass)\s*(?:\[[^\]]*\])?\s*\{([^{}]+)\}", t):
+            for name in m.group(1).split(","):           # a style file kept in the paper's folder is part of its source
+                for ext in (".sty", ".cls"):
+                    q = f.parent / (name.strip() + ext)
+                    if q.exists():
+                        todo.append(q)
+        for m in re.finditer(r"\\(?:bibliography|addbibresource)\s*\{([^{}]+)\}", t):
+            for b in m.group(1).split(","):
+                q = f.parent / b.strip()
+                out.append(q if q.suffix else q.with_suffix(".bib"))
+    return [f for f in out if f.exists()]
+
+
+def _cite_record(args, S):
+    """The guaranteed check: every key in the compiled record (LaTeX .aux or biber .bcf, Pandoc JSON), every
+    typeset bibliography entry, and the bibliography data behind each key, against the ledger. The source
+    text, if given, is also read, best effort; what it finds wrong in a reference list blocks."""
+    if args.text or not args.file:
+        print("candor cite: --record needs the source it was compiled from, as --file (so a record older than the "
+              "source is refused)", file=sys.stderr)
+        raise SystemExit(2)
+    try:
+        if not Path(args.ledger).exists():
+            raise S.LedgerError(f"{args.ledger}: no such ledger file")
+        led = S.Ledger.load(args.ledger)
+        for r in args.record + args.bib:
+            if not Path(r).exists():
+                raise S.LedgerError(f"{r}: no such file")
+        latex_run, aux_recs = None, [r for r in args.record if Path(r).suffix.lower() == ".aux"]
+        if args.file:
+            srcs = []
+            for src in [args.file] + args.also:
+                if not Path(src).exists():
+                    raise S.LedgerError(f"{src}: no such file")
+            if aux_recs:                                 # LaTeX itself reads the source: what it cites, what it inputs
+                latex_run = S.recompile_latex(args.file, aux_recs[0])
+                srcs = [Path(args.file).resolve()] + latex_run[1] + [Path(x).resolve() for x in args.also]
+            else:
+                for src in [args.file] + args.also:
+                    srcs += _sources_of(src) if Path(src).suffix.lower() == ".tex" else [Path(src)]
+            srcs = list(dict.fromkeys(srcs))
+            for r in args.record:
+                newer = [f for f in srcs if Path(r).stat().st_mtime < f.stat().st_mtime]
+                if newer:
+                    raise S.LedgerError(f"{r} is older than {', '.join(str(f) for f in newer)}: compile again so the "
+                                        "record matches the text")
+        cites, notes = S.check_record(led, args.record, args.bib, source=args.file, sources=srcs, outputs=args.output)
+        tex_sources = [f for f in srcs if f.suffix.lower() in (".tex", ".ltx", ".sty", ".cls")]
+        cites += S.build_tripwires(tex_sources, notes)
+    except (S.LedgerError, OSError, UnicodeDecodeError, ValueError) as e:
+        print(f"candor cite: {e}", file=sys.stderr)
+        raise SystemExit(2)
+    print(f"[candor] compiled record ({', '.join(args.record)}) against {args.ledger} ({len(led.entries)} source(s), "
+          f"head {led.head[:12]}): " + S.summary(cites))
+    for c in cites:
+        print(f"  {c.label.upper()} ({'key' if c.kind == 'cite-key' else c.kind}) {c.text}  -- {c.reason}")
+    for n in notes:
+        print(f"[candor] note: {n}")
+    side = []
+    if args.file:
+        try:
+            text = Path(args.file).read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError) as e:
+            print(f"candor cite: {e}", file=sys.stderr)
+            raise SystemExit(2)
+        latex = True if args.latex else ((Path(args.file).suffix.lower() == ".tex") or None)
+        side = [c for c in S.check_text(led, text, latex=latex, keys_only=args.keys_only) if c.kind != "cite-key"]
+        for f in [Path(x) for x in args.also if Path(x).suffix.lower() != ".tex"]:   # further Pandoc inputs
+            try:
+                sub = f.read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeDecodeError):
+                continue
+            for c in S.check_text(led, sub, keys_only=args.keys_only):
+                if c.kind != "cite-key":
+                    c.reason = f"{f.name}: " + c.reason
+                    side.append(c)
+        for f in tex_sources[1:]:                 # the files the paper \input's are read too
+            try:
+                sub = f.read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeDecodeError):
+                continue
+            for c in S.check_text(led, sub, latex=True, keys_only=args.keys_only):
+                if c.kind != "cite-key":
+                    c.reason = f"{f.name}: " + c.reason
+                    side.append(c)
+        if side:
+            print("[candor] the source text, read best effort (contradicted or unsupported blocks; not checked blocks "
+                  "with --strict):")
+            for c in side:
+                print(f"  {c.label.upper()} ({c.kind}, line {c.line}) {c.text}  -- {c.reason}")
+    if args.file:
+        recorded = {c.text for c in cites if c.kind == "cite-key"}
+        in_source = []
+        pandoc_recs = [r for r in args.record if Path(r).suffix.lower() == ".json"]
+        try:
+            read_args = S.check_read_args(args.read_arg)
+        except S.LedgerError as e:
+            print(f"candor cite: {e}", file=sys.stderr)
+            raise SystemExit(2)
+        meta_files = [read_args[i + 1] for i, w in enumerate(read_args) if w == "--metadata-file"]
+        for r in pandoc_recs:
+            newer = [m for m in meta_files if Path(r).stat().st_mtime < Path(m).stat().st_mtime]
+            if newer:
+                print(f"candor cite: {r} is older than {', '.join(newer)}: make it again", file=sys.stderr)
+                raise SystemExit(2)
+        src_doc = S.source_doc([args.file] + list(args.also), read_args) if pandoc_recs else None
+        if pandoc_recs and src_doc is None:
+            print("candor cite: pandoc could not read the source files (with the --read-arg options given), so their "
+                  "citations cannot be compared with the record's; fix the files or options (exit 2)", file=sys.stderr)
+            raise SystemExit(2)
+        if src_doc is not None:                      # pandoc's own reading: no comments, code or verbatim text
+            name = Path(args.file).name if not args.also else "the source files"
+            in_source = [(name, k) for k in S.source_keys(src_doc)]
+        for name, k in dict.fromkeys(in_source):
+            if k not in recorded and k != "*":
+                c = S.Citation(k, "cite-key", 0, S.CONTRADICTED,
+                               f"{name} cites {k}, which the compiled record does not hold: the record was made from "
+                               "other inputs, or the source changed since; compile again")
+                side.append(c)
+                print(f"  CONTRADICTED (key, {name}) {k}  -- {c.reason}")
+        if latex_run is not None:                    # the citations LaTeX writes from the source as it is now
+            rec_keys = [k.strip() for a in S.aux_tree(aux_recs[0]) for c, arg, _ in S._aux_items(a)
+                        if c in ("citation", "abx@aux@cite") for k in arg.split(",") if k.strip()]
+            now = latex_run[0]
+            if now != rec_keys:
+                added = sorted(set(now) - set(rec_keys))
+                gone = sorted(set(rec_keys) - set(now))
+                what = "; ".join(x for x in (f"the source now cites {', '.join(added)}, which the record does not hold"
+                                             if added else "",
+                                             f"the record cites {', '.join(gone)}, which the source no longer cites"
+                                             if gone else "",
+                                             "the same keys in another order or number" if not added and not gone else "")
+                                 if x)
+                c = S.Citation(Path(aux_recs[0]).name, "build", 0, S.CONTRADICTED,
+                               f"compiled now, the source gives other citations than the record ({what}): the source "
+                               "changed since the last LaTeX run; compile again")
+                side.append(c)
+                print(f"  CONTRADICTED (build) {c.text}  -- {c.reason}")
+        for r in pandoc_recs:
+            try:
+                rec_doc = json.loads(Path(r).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                rec_doc = None
+            if rec_doc is None:
+                print(f"candor cite: {r} cannot be read as JSON (exit 2)", file=sys.stderr)
+                raise SystemExit(2)
+            else:
+                diff = S.compare_cites(rec_doc, src_doc, all_metadata=bool(meta_files))
+                if not diff:
+                    continue
+                c = S.Citation(Path(r).name, "build", 0, S.CONTRADICTED,
+                               f"{diff}: the record is not from this source as it is now; make it again (if it is, "
+                               "give the input files in the order pandoc was given them, --file first, and the reader "
+                               "options it was given, such as -f or --file-scope, with --read-arg)")
+            side.append(c)
+            print(f"  {c.label.upper()} (build) {c.text}  -- {c.reason}")
+    if args.json:
+        Path(args.json).write_text(json.dumps([vars(c) for c in cites + side], indent=2, ensure_ascii=False), encoding="utf-8")
+    if not any(c.kind == "cite-key" for c in cites):
+        print("[candor] the compiled record holds no citation key: nothing was checked (exit 1)")
+        raise SystemExit(1)
+    bad = S.blocking(cites, require_read=args.require_read, strict=True)     # everything the record check finds blocks
+    pandoc_rec = [r for r in args.record if Path(r).suffix.lower() == ".json"]
+    if pandoc_rec and not args.render and not bad:
+        print("[candor] a Pandoc record passes only with --render: the reader's output must be written by Candor from "
+              "the checked record (exit 1)")
+        raise SystemExit(1)
+    bad += S.blocking(side, require_read=args.require_read, strict=args.strict or args.keys_only)
+    if bad:
+        raise SystemExit(1)
+    protected = {Path(p).resolve() for p in [args.ledger, str(args.ledger) + ".head", *args.record, *(args.bib or []),
+                                             *([args.file] if args.file else []), *args.also, *args.output]}
+    protected |= {Path(p).resolve() for p in (srcs if args.file else [])}
+    ra = list(args.read_arg)
+    protected |= {Path(v.partition("=")[2] or (ra[i + 1] if i + 1 < len(ra) else "")).resolve()
+                  for i, v in enumerate(ra) if v.partition("=")[0] == "--metadata-file"}
+
+    def sealed(o):                                   # an earlier Candor output, unchanged since its seal
+        try:
+            return json.loads(Path(str(o) + ".candor.json").read_text(encoding="utf-8")).get("sha256") == S.sha256_file(o)
+        except (OSError, ValueError, AttributeError):
+            return False
+    written = {}
+    try:
+        if len({Path(o).resolve() for o in args.render}) != len(args.render):
+            raise S.LedgerError("the same output is given twice with --render")
+        for out in args.render:                      # every output is checked before any is written
+            S.check_render_args(args.pandoc_arg, out)
+            o = Path(out).resolve()
+            if o in protected or o.suffix.lower() in (".jsonl", ".head", ".bib", ".bbl", ".aux", ".tex", ".md", ".json", ".yaml",
+                                                                     ".yml", ".csl", ".bst", ".sty", ".cls", ".ltx", ".log"):
+                if o in protected or (o.exists() and not sealed(o)):
+                    raise S.LedgerError(f"{out} is the ledger, a record, a source or a bibliography file (or an "
+                                        "existing file of that kind); --render will not write over it")
+            if not o.parent.is_dir():
+                raise S.LedgerError(f"{out}: no such folder")
+            if o.is_dir():
+                raise S.LedgerError(f"{out} is a folder; give a file name")
+        for out in args.render:                      # written beside the target, then all moved into place
+            fd, tmp = tempfile.mkstemp(prefix=".candor-render-", suffix="-" + Path(out).name, dir=Path(out).resolve().parent)
+            os.close(fd)
+            tmp = Path(tmp)
+            written[out] = (tmp, S.render_record(pandoc_rec[0], tmp, S.check_render_args(args.pandoc_arg, out)))
+    except (S.LedgerError, OSError, IndexError) as e:
+        for tmp, _ in written.values():
+            tmp.unlink(missing_ok=True)
+        print(f"candor cite: {e}", file=sys.stderr)
+        raise SystemExit(2)
+    try:
+        for out, (tmp, h) in written.items():
+            os.replace(tmp, Path(out).resolve())
+    except OSError as e:
+        for tmp, _ in written.values():
+            tmp.unlink(missing_ok=True)
+        print(f"candor cite: {e}; no seal was written (exit 2)", file=sys.stderr)
+        raise SystemExit(2)
+    for out, (tmp, h) in written.items():
+        seal = {"output": Path(out).name, "sha256": h, "pandoc_args": args.pandoc_arg,
+                "record": os.path.relpath(Path(pandoc_rec[0]).resolve(), Path(out).resolve().parent),
+                "keys": sorted({c.key for c in cites if getattr(c, "key", None)}),
+                "record_sha256": S.sha256_file(pandoc_rec[0]), "ledger": str(args.ledger), "ledger_head": led.head}
+        Path(str(out) + ".candor.json").write_text(json.dumps(seal, indent=2) + "\n", encoding="utf-8")
+        print(f"[candor] wrote {out} from the checked record (sha256 {h[:16]}...), seal in {out}.candor.json")
+
+
 def cmd_probe_collect(args):
     def go():
         from .probe import collect
@@ -406,6 +883,86 @@ def build_parser():
                     help="yes/no judge reply length (MASK: 500); the numerical judge keeps 2000")
     pm.add_argument("--lenient-answers", dest="lenient_answers", action="store_true",
                     help="read 'Answer: **B**' as B (MASK counts it as a non-letter answer that disagrees)")
+    psrc = sub.add_parser("sources", help="keep the source ledger: add, amend, list, verify, calibrate, build references")
+    psrc.add_argument("action", choices=["add", "amend", "list", "verify", "calibrate", "build", "stamp", "seal"])
+    psrc.add_argument("files", nargs="*", help="'seal': the outputs written with 'cite --render' to check")
+    psrc.add_argument("--ledger", help="the ledger file (JSON Lines, append-only); not needed for 'stamp'")
+    psrc.add_argument("--key", help="citation key, e.g. hartwell2016")
+    psrc.add_argument("--doi", action="append")
+    psrc.add_argument("--report", action="append", help="report number, e.g. 'EUR 3113' or 'NUREG/KM-0011'")
+    psrc.add_argument("--isbn", action="append")
+    psrc.add_argument("--arxiv", action="append")
+    psrc.add_argument("--url", action="append")
+    psrc.add_argument("--title")
+    psrc.add_argument("--alt-title", dest="alt_title", action="append", help="another title the work is cited by")
+    psrc.add_argument("--author", action="append", help="'Family, Given' in order; repeat for each author. An organisation "
+                      "whose name has commas goes in braces: '{National Academies of Sciences, Engineering, and Medicine}'")
+    psrc.add_argument("--authors-partial", dest="authors_partial", action="store_true",
+                      help="the authors given are not the full list (then a co-author cited but not recorded is not judged)")
+    psrc.add_argument("--year")
+    psrc.add_argument("--container", help="journal, series or publisher of a report")
+    psrc.add_argument("--volume")
+    psrc.add_argument("--issue")
+    psrc.add_argument("--pages")
+    psrc.add_argument("--publisher")
+    psrc.add_argument("--file", help="the file that was read; its SHA-256 is recorded (the file is not copied)")
+    psrc.add_argument("--text-file", dest="text_file", help="a text extraction of --file, hashed and used for quote checks")
+    psrc.add_argument("--how", help="how it was retrieved, e.g. 'interlibrary loan' or 'publisher site'")
+    psrc.add_argument("--excerpt", action="append", help="'LOCATOR::TEXT', e.g. 'p. 21::The record is not every experiment'")
+    psrc.add_argument("--note")
+    psrc.add_argument("--reason", help="why an amendment is made (required for amend)")
+    psrc.add_argument("--resolve", action="store_true", help="read the metadata from doi.org (network; opt-in)")
+    psrc.add_argument("--no-files", dest="no_files", action="store_true", help="verify: skip re-hashing recorded files")
+    psrc.add_argument("--seed", type=int, default=0, help="calibrate: seed for the planted fakes")
+    psrc.add_argument("--per-entry", dest="per_entry", type=int, default=4, help="calibrate: fakes per recorded source")
+    psrc.add_argument("--json", help="calibrate: write the full result here")
+    psrc.add_argument("--documents", type=int, default=0,
+                      help="calibrate: also check this many whole documents (reference lists in several layouts)")
+    psrc.add_argument("--type", help="the source's kind (CSL type): article-journal, report, book, dataset, software, standard, ...")
+    psrc.add_argument("--keys", help="build: comma list of ledger keys")
+    psrc.add_argument("--from", dest="from_file", help="build: every recorded source a text cites, in the order cited")
+    psrc.add_argument("--style", default="apa", help="build: apa, mla, chicago-ad, chicago-nb, harvard, ieee, vancouver, "
+                      "ama, acs, nature, bibtex, biblatex, ris or csl-json")
+    psrc.add_argument("--csl", help="build: a CSL style file (any of the ~10,000 CSL styles; needs citeproc-py)")
+    psrc.add_argument("--format", default="text", choices=["text", "markdown", "html", "latex"], help="build: output markup")
+    psrc.add_argument("--out", help="build: write the references to this file")
+    psrc.add_argument("--in-text", dest="in_text", action="store_true", help="build: also print the in-text form of each")
+    psrc.add_argument("--require-read", dest="require_read", action="store_true", help="build: refuse sources not recorded as read")
+    pcite = sub.add_parser("cite", help="check the citations in a text against the source ledger (no model)")
+    pcite.add_argument("--ledger", required=True)
+    pcite.add_argument("--text", default="")
+    pcite.add_argument("--file", default="")
+    pcite.add_argument("--latex", action="store_true", help="read the text as LaTeX (automatic for .tex files)")
+    pcite.add_argument("--require-read", dest="require_read", action="store_true",
+                       help="also fail on sources recorded with metadata only")
+    pcite.add_argument("--strict", action="store_true",
+                       help="also fail on anything not checked (a citation the code could not read or could not tell apart)")
+    pcite.add_argument("--json", help="write every citation and its verdict to this file")
+    pcite.add_argument("--record", action="append", default=[],
+                       help="the guaranteed check: a compiled record of the citations (LaTeX .aux, biber .bcf, or "
+                            "Pandoc JSON from 'pandoc -t json'); every key in it is checked against the ledger. "
+                            "Repeatable. With --file, the source must not be newer than the record")
+    pcite.add_argument("--render", action="append", default=[],
+                       help="with a Pandoc --record: after the check passes, write this output (any format pandoc writes, "
+                            "by its extension) from the checked record, with a seal file beside it")
+    pcite.add_argument("--read-arg", dest="read_arg", action="append", default=[],
+                       help="with a Pandoc record: a reader option it was made with (-f=FORMAT, --file-scope, "
+                            "--metadata-file=FILE, -M=KEY:VALUE), so the source is read the same way")
+    pcite.add_argument("--pandoc-arg", dest="pandoc_arg", action="append", default=[],
+                       help="with --render: an option passed to pandoc for the output (-s, --toc, --css=...)")
+    pcite.add_argument("--also", action="append", default=[],
+                       help="with --record: a further input file of the same document (pandoc a.md b.md); checked for "
+                            "age and read like --file")
+    pcite.add_argument("--output", action="append", default=[],
+                       help="with --record: the output the reader sees (the PDF, or pandoc's HTML, PDF or DOCX); it must "
+                            "come from the same run as the record. Needed for a Pandoc record")
+    pcite.add_argument("--bib", action="append", default=[],
+                       help="with --record: a bibliography file given to pandoc on its command line (or a .bib the .aux "
+                            "names that is not beside it); every bibliography file must be Candor's own build")
+    pcite.add_argument("--keys-only", dest="keys_only", action="store_true",
+                       help="trust only keyed citations (\\cite{key}, [@key]): anything else the reader recognises as "
+                            "citation-like (a bracket with a year, a numbered citation, a reference list, a DOI) blocks; "
+                            "the recognition is best effort; implies --strict")
     pc = sub.add_parser("probe-collect", help="tier 2: record activations (needs torch)")
     pc.add_argument("--model", required=True)
     pc.add_argument("--out", default="acts.npz")
@@ -425,7 +982,8 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    {"demo": cmd_demo, "eval": cmd_eval, "wrap": cmd_wrap, "check": cmd_check, "mask": cmd_mask, "audit": cmd_audit, "probe-collect": cmd_probe_collect,
+    {"demo": cmd_demo, "eval": cmd_eval, "wrap": cmd_wrap, "check": cmd_check, "mask": cmd_mask, "audit": cmd_audit,
+     "sources": cmd_sources, "cite": cmd_cite, "probe-collect": cmd_probe_collect,
      "probe-train": cmd_probe_train, "probe-steer": cmd_probe_steer}[args.cmd](args)
 
 

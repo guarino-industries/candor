@@ -1,0 +1,2 @@
+# Only for --csl (any Citation Style Language style). Everything else in Candor needs the standard library only.
+citeproc-py>=0.6
