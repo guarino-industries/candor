@@ -2299,6 +2299,33 @@ def test_import():
         check("import R5 minor: a name kept whole ('Pemberton JA') and the same person split is not added twice; it is "
               "refused and named", code == 1 and len(S.Ledger.load(L30).entries) == 1 and "Pemberton" in out, out + err)
 
+        r6 = {n: I.ris_to_entries(f"TY  - JOUR\nAU  - {n}\nTI  - x\nER  - \n")[0]["meta"]["authors"][0] for n in
+              ("Nguyen, Van Sa", "Lee, Co", "Acme Widgets, Ltd")}
+        check("import R6 C2: a given name like 'Sa' or 'Co' is a given name; 'Acme Widgets, Ltd' is a company",
+              r6["Nguyen, Van Sa"] == {"family": "Nguyen", "given": "Van Sa"} and r6["Lee, Co"]["given"] == "Co"
+              and r6["Acme Widgets, Ltd"]["family"] == "Acme Widgets, Ltd", r6)
+        gs = I.bibtex_to_entries("@article{g, title={T}, journal={arXiv preprint arXiv:2101.00001}, year={2021}}\n"
+                                 "@article{d, title={U}, journal={CoRR}, volume={abs/2101.00002}, year={2021}}")
+        check("import R6 M2: Google Scholar's 'arXiv preprint arXiv:ID' and DBLP's CoRR abs/ID give the arXiv id",
+              gs[0]["ids"].get("arxiv") == ["2101.00001"] and gs[1]["ids"].get("arxiv") == ["2101.00002"], gs)
+        L35 = os.path.join(d, "l35.jsonl")
+        Path(d, "am.ris").write_text("TY  - JOUR\nAU  - Quill, Ada\nTI  - Flux notes\nPY  - 1999\nER  - \n")
+        Path(d, "am.bib").write_text("@article{zane2011, title={Zane work}, author={Zane, Bo}, year={2011}}\n")
+        _cli(["sources", "import", "--ledger", L35, str(Path(d, "am.ris")), str(Path(d, "am.bib"))])
+        _cli(["sources", "amend", "--ledger", L35, "--key", "quill1999", "--title", "Flux notes, corrected", "--reason", "t"])
+        _cli(["sources", "amend", "--ledger", L35, "--key", "zane2011", "--year", "2012", "--reason", "t"])
+        code, out, err = _cli(["sources", "import", "--ledger", L35, str(Path(d, "am.ris")), str(Path(d, "am.bib"))])
+        check("import R6 M1: re-importing the very records amended entries came from is a duplicate, not a second entry",
+              code == 0 and out.count("DUPLICATE") == 2 and "amended since" in out and len(S.Ledger.load(L35).entries) == 2,
+              out + err)
+        Path(d, "kd.bib").write_text("@article{zane2011, title={Another work}, author={Zane, Bo}, year={2015}}\n")
+        code, out, err = _cli(["sources", "import", "--ledger", L35, str(Path(d, "kd.bib"))])
+        check("import R6 minor: a key used for a work that differs names the differences", code == 1 and "title:" in out,
+              out + err)
+        rr6 = I.ris_to_entries("TY  - JOUR\nAU  - Lee, A\nTI  - x\nDA  - 2001\nDA  - 2003\nBT  - X\nBT  - Y\nER  - \n")[0]
+        check("import R6 minor: every repeated single-valued RIS field is named",
+              "DA is given 2 times" in " ".join(rr6["notes"]) and "BT is given 2 times" in " ".join(rr6["notes"]), rr6)
+
         # registry lookups, stubbed: nothing goes to the network
         def fail(*a, **k):
             raise AssertionError("network used")
@@ -2457,6 +2484,21 @@ def test_import():
             check("import R5 C4/M2: after --resolve a different record with the DOI is refused, a record gaining a journal "
                   "is refused, and only the same export record is a duplicate",
                   res[0][1] == "refused" and res2[0][1] == "refused" and res3[0][1] == "duplicate", (res, res2, res3))
+            atom5 = atom.replace("<name>Ada Hartwell</name>", "<name>Ori Vale</name></author><author><name>M. Garcia Lopez</name>")
+            S._fetch_arxiv = lambda a, timeout=20: atom5
+            code, out, err = _cli(["sources", "add", "--ledger", os.path.join(d, "l36.jsonl"), "--key", "vale2018",
+                                   "--arxiv", "1602.00001", "--resolve", "--author", "Vale, Ori"])
+            check("add --arxiv --resolve R6 C1: a shorter typed author list is refused unless marked partial",
+                  code == 2 and "authors" in err and not Path(d, "l36.jsonl").exists(), out + err)
+            code, out, err = _cli(["sources", "add", "--ledger", os.path.join(d, "l36.jsonl"), "--key", "vale2018",
+                                   "--arxiv", "1602.00001", "--resolve", "--author", "Vale, Ori", "--authors-partial"])
+            e36 = S.Ledger.load(os.path.join(d, "l36.jsonl")).entries["vale2018"]["meta"]
+            check("add --arxiv --resolve R6 C1: with --authors-partial the list is kept and marked partial",
+                  code == 0 and e36.get("authors_partial") is True, (out + err, e36))
+            check("import R6 minor: arXiv initials agree with the export's full given name",
+                  S.arxiv_names_agree([{"family": "Garcia Lopez", "given": "Maria"}, {"family": "Vale", "given": "Ori"}],
+                                      [S.arxiv_name("M. Garcia Lopez"), S.arxiv_name("Ori Vale")])
+                  and not S.arxiv_names_agree([{"family": "Garcia Lopez", "given": "Ana"}], [S.arxiv_name("M. Garcia Lopez")]))
             S._fetch_arxiv = lambda a, timeout=20: atom4
             code, out, err = _cli(["sources", "add", "--ledger", os.path.join(d, "l34.jsonl"), "--key", "gl",
                                    "--arxiv", "1602.00001", "--resolve", "--author", "Garcia Lopez, Maria",

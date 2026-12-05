@@ -670,6 +670,10 @@ def arxiv_names_agree(mine, theirs):
         gw = giv.split()
         if not gw:
             return False
+        if rest and all(len(w) == 1 for w in rest):           # arXiv gives initials: the export's must agree
+            if "".join(w[:1] for w in gw)[:len(rest)] != "".join(rest):
+                return False
+            continue
         if all(len(w) == 1 for w in gw):
             if "".join(gw) != "".join(w[:1] for w in rest)[:len(gw)] or len(gw) > len(rest):
                 return False
@@ -799,8 +803,11 @@ def import_entries(led, cands, fmt=None, resolve=False, fetch_doi=None, fetch_ar
     keys_low = {k.lower(): k for k in led.entries}
     staged, staged_ids, by_title = {}, {}, {}
     reserved = {(c.get("key") or "").strip().lower() for c in cands if (c.get("key") or "").strip()}
+    by_digest = {}
     for k, e in led.entries.items():
         by_title.setdefault((_title_fold(e["meta"].get("title", "")), e["meta"].get("year", "")), []).append(k)
+        if e.get("import_digest"):
+            by_digest.setdefault(e["import_digest"], k)
 
     def entry_of(k):
         return staged.get(k) or led.entries.get(k)
@@ -827,6 +834,11 @@ def import_entries(led, cands, fmt=None, resolve=False, fetch_doi=None, fetch_ar
             notes = list(c.get("notes") or [])
             if c.get("problem"):
                 out.append((key0 or "(no key)", "refused", c["problem"]))
+                continue
+            if digest in by_digest:            # the very record an entry was imported from, however amended since
+                k = by_digest[digest]
+                out.append((key0 or k, "duplicate", f"already recorded as {k!r} (imported from this same record"
+                            + ("; the entry has been amended since)" if entry_of(k).get("amendments") else ")")))
                 continue
             if key0 and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:\-]*", key0):
                 notes.append(f"its key {key0!r} cannot be a citation key here (letters, digits and _.:- only), so a "
@@ -860,8 +872,10 @@ def import_entries(led, cands, fmt=None, resolve=False, fetch_doi=None, fetch_ar
                     look.insert(0, k)
                 if k not in look:
                     cap = "" if k == key0 else f" ({k!r} differs from it only in capitals, which BibTeX treats as one key)"
-                    out.append((key0, "refused", f"the key {key0!r} is already used for another work{cap}; rename it "
-                                                 "in the export, or leave the key out to have one made"))
+                    diff = _differences(meta, entry_of(k)["meta"], ids, entry_of(k)["ids"])
+                    out.append((key0, "refused", f"the key {key0!r} is already used for a work that differs from this "
+                                f"record{cap} ({'; '.join(diff) or 'title, year or first author'}; export / ledger): "
+                                "rename it in the export, leave the key out to have one made, or amend the entry"))
                     continue
             if look:
                 k = look[0]
@@ -916,8 +930,11 @@ def import_entries(led, cands, fmt=None, resolve=False, fetch_doi=None, fetch_ar
                 if bad:
                     parts = [f"{k}: export {meta.get(k)!r}, registry {reg.get(k)!r}" for k in bad if k != "authors"]
                     if "authors" in bad:
+                        nm = lambda a: " ".join(x for x in (_family(a).get("given", ""), _family(a)["family"]) if x)
+                        shown = [nm(a) for a in reg["authors"]] if where == "arxiv.org" else \
+                            [_family(a)["family"] for a in reg["authors"]]
                         parts.append(f"authors: export {[_family(a)['family'] for a in meta['authors']]}, registry "
-                                     f"{[_family(a)['family'] for a in reg['authors']]}")
+                                     f"{shown}")
                     out.append((key, "refused", f"the registry ({where}) disagrees: " + "; ".join(parts)))
                     continue
                 differs = [f for f in ("container", "publisher") if meta.get(f) and reg.get(f)
@@ -952,6 +969,7 @@ def import_entries(led, cands, fmt=None, resolve=False, fetch_doi=None, fetch_ar
                 source = f"registry ({where}); import ({cfmt})"
             entry = {"key": key, "ids": ids, "meta": meta, "meta_source": source, "meta_typed": typed,
                      "retrieval": {}, "excerpts": [], "note": "", "import_digest": digest}
+            by_digest.setdefault(digest, key)
             e = clean_entry(entry)
             if not dry_run:
                 led.add(entry)

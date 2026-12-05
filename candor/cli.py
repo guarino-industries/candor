@@ -401,11 +401,12 @@ def cmd_sources(args):
                 clash = [k for k in meta if k not in skip and reg.get(k) and S.fold(str(meta[k])) != S.fold(str(reg[k]))]
                 if meta.get("title") and reg.get("title") and not S._titles_agree(meta["title"], reg["title"], reg_main):
                     clash.insert(0, "title")
-                if meta.get("authors") and reg.get("authors") and not (
+                if meta.get("authors") and reg.get("authors") and (not (
                         S.arxiv_names_agree(meta["authors"], reg["authors"]) if not args.doi else
                         [S.fold(S._family(a)["family"]) for a in meta["authors"]] ==
-                        [S.fold(a["family"]) for a in reg["authors"]][:len(meta["authors"])]):
-                    clash.append("authors")
+                        [S.fold(a["family"]) for a in reg["authors"]][:len(meta["authors"])])
+                        or (not args.doi and len(meta["authors"]) < len(reg["authors"]) and not args.authors_partial)):
+                    clash.append("authors")          # on arXiv a shorter typed list must be marked --authors-partial
                 if clash:
                     raise S.LedgerError("the registry disagrees with what you typed on " + ", ".join(clash) + ": registry has " +
                                         (json.dumps({k: reg.get(k) for k in clash if k != "authors"}, ensure_ascii=False)
@@ -435,7 +436,7 @@ def cmd_sources(args):
                 raise S.LedgerError("--text-file needs --file (the source that was read)")
             elif args.how:
                 retrieval = {"how": args.how}
-            if args.authors_partial and not (args.resolve and meta_source.startswith("registry") and meta.get("authors")):
+            if args.authors_partial and not (args.resolve and meta_source == "registry (doi.org)" and meta.get("authors")):
                 meta["authors_partial"] = True          # the registry's list is the whole list, so it is not partial
             if args.action == "add":
                 rec = led.add({"key": args.key, "ids": ids, "meta": meta, "meta_source": meta_source,

@@ -332,7 +332,9 @@ def _is_org(name):
     """A name that reads as an organisation: an organisation word in a name of three or more words, a
     company form (Inc., Ltd, LLC), or ' and ' joining parts of a name of three or more words."""
     head = name.split(",")[0].split()
-    return bool(re.search(r"\b(?:inc|ltd|llc|gmbh|plc|corp|co|ag|sa|nv|bv|spa|srl|pty)\b\.?$", name.strip(), re.I)) or \
+    tail = name.split(",")[-1].strip() if "," in name else ""
+    # after a comma only an unmistakable company form counts: 'Sa', 'Co' or 'Ag' there may be a given name
+    return bool(re.fullmatch(r"(?:inc|ltd|llc|gmbh|plc|corp|corporation)\.?", tail, re.I)) or \
         (len(head) >= 3 and bool(_ORG_RE.search(" ".join(head))))
 
 
@@ -352,10 +354,13 @@ def _arxiv_of(fields):
     if ep and (pre in ("arxiv", "") and re.match(r"^\s*(?:arxiv:)?\s*(\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})",
                                                      ep, re.I)):
         return re.sub(r"^\s*arxiv:\s*", "", ep.strip(), flags=re.I)
-    m = re.fullmatch(r"\s*arxiv:?\s*(\d{4}\.\d{4,5}(?:v\d+)?|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})\s*(?:\[[^\]]*\])?\s*",
-                     fields.get("journal", "") or "", re.I)       # Zotero writes a preprint's journal as 'arXiv:ID'
-    if m:
+    m = re.fullmatch(r"\s*(?:arxiv\s+preprint\s+)?arxiv:?\s*(\d{4}\.\d{4,5}(?:v\d+)?|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})"
+                     r"\s*(?:\[[^\]]*\])?\s*", fields.get("journal", "") or "", re.I)
+    if m:              # Zotero writes a preprint's journal as 'arXiv:ID', Google Scholar as 'arXiv preprint arXiv:ID'
         return m.group(1)
+    m = re.fullmatch(r"\s*abs/(\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})\s*", fields.get("volume", "") or "")
+    if m and (fields.get("journal") or "").strip().lower() == "corr":
+        return m.group(1)                                       # DBLP: journal CoRR, volume abs/ID
     for v in (fields.get("url", ""), fields.get("howpublished", "")):      # an arxiv.org link; never a note,
         m = re.search(r"arxiv\.org/(?:abs|pdf)/(\d{4}\.\d{4,5}(?:v\d+)?|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})",  # which may
                       v or "", re.I)                                          # name another paper
@@ -454,6 +459,7 @@ def _bib_files(v):
 
 
 # ------------------------------------------------------------------ RIS
+_MULTI_RIS = {"AU", "A1", "A2", "A3", "A4", "ED", "KW", "UR", "SN", "L1", "L2", "L4", "N1", "AB", "N2", "TY"}
 _USED_RIS = {"TY", "ER", "ID", "AU", "A1", "A2", "ED", "TI", "T1", "CT", "T2", "T3", "JO", "JF", "JA", "BT", "PY", "Y1",
              "DA", "VL", "IS", "M1", "SP", "EP", "PB", "DO", "M3", "SN", "UR", "L1", "L4",
              # a library's own bookkeeping, not part of a reference
@@ -575,9 +581,10 @@ def ris_to_entries(text):
         ystr = first("PY", "Y1", "DA")
         if ystr and not meta.get("year"):
             notes.append(f"its date {ystr!r} is not plainly a year, so no year was imported")
-        for t in ("TI", "T1", "PY", "Y1", "DO", "T2", "JF", "JO", "VL", "IS", "SP", "EP", "PB", "ID"):
-            if len([v for v in g.get(t, []) if v.strip()]) > 1:
-                notes.append(f"{t} is given {len(g[t])} times; the first value, {g[t][0]!r}, was kept")
+        for t in g:
+            vals = [v for v in g[t] if v.strip()]
+            if t not in _MULTI_RIS and len(vals) > 1:
+                notes.append(f"{t} is given {len(vals)} times; the first value, {vals[0]!r}, was kept")
         m3 = [v for v in g.get("M3", []) if v.strip() and not re.match(r"\s*(?:https?://(?:dx\.)?doi\.org/|doi:\s*)?10\.",
                                                                        v, re.I)]
         if m3:
