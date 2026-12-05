@@ -148,8 +148,14 @@ def _line_hash(line):
 def _family(a):
     """An author as {'family','given'}; 'Hartwell, B.' or 'B. Hartwell' or an organisation."""
     if isinstance(a, dict):
-        return {"family": (a.get("family") or a.get("literal") or a.get("name") or "").strip(),
-                "given": (a.get("given") or "").strip()}
+        str_ = lambda v: " ".join(str(v).split()) if isinstance(v, (str, int, float)) and not isinstance(v, bool) else ""
+        fam = " ".join(x for x in (str_(a.get("non-dropping-particle")),
+                                   str_(a.get("family") or a.get("literal") or a.get("name"))) if x)
+        giv = " ".join(x for x in (str_(a.get("given")), str_(a.get("dropping-particle"))) if x)
+        out = {"family": fam, "given": giv}
+        if str_(a.get("suffix")):
+            out["suffix"] = str_(a["suffix"])
+        return out
     a = (a or "").strip()
     if a.startswith("{") and a.endswith("}"):           # '{National Academies of Sciences, Engineering, and Medicine}'
         return {"family": a[1:-1].strip(), "given": ""}
@@ -193,11 +199,17 @@ def clean_entry(e):
            "retrieval": {k: v for k, v in (e.get("retrieval") or {}).items() if v not in (None, "")},
            "excerpts": [x for x in (e.get("excerpts") or []) if (x or {}).get("text")],
            "note": e.get("note") or ""}
+    if isinstance(e.get("import_digest"), str) and e["import_digest"]:
+        out["import_digest"] = e["import_digest"]
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:\-]*", out["key"]):
         raise LedgerError(f"key must be letters, digits and _.:- (got {out['key']!r})")
     if not out_ids and not out["meta"].get("title"):
         raise LedgerError("an entry needs at least one identifier or a title")
     return out
+
+
+_ID_NORM = {"doi": lambda x: norm_doi(x), "isbn": lambda x: norm_isbn(x), "arxiv": lambda x: norm_arxiv(x),
+            "url": lambda x: norm_url(x)}
 
 
 @dataclass
@@ -207,6 +219,24 @@ class Ledger:
     lines: int = 0
     head: str = ZERO
     problems: list = field(default_factory=list)       # chain or format problems found on load
+    _idx: dict = field(default_factory=dict, repr=False, compare=False)   # (kind, normalised id) -> keys
+    _low: dict = field(default_factory=dict, repr=False, compare=False)   # lower-case key -> key
+
+    def _index(self, key, old, new):
+        """Keep the identifier index in step with an entry's identifiers (not report numbers)."""
+        for e, add in ((old, False), (new, True)):
+            for kind, vals in ((e or {}).get("ids") or {}).items():
+                if kind == "report" or kind not in _ID_NORM:
+                    continue
+                for v in vals if isinstance(vals, list) else []:
+                    n = _ID_NORM[kind](v) if isinstance(v, str) else ""
+                    if not n:
+                        continue
+                    keys = self._idx.setdefault((kind, n), [])
+                    if add and key not in keys:
+                        keys.append(key)
+                    elif not add and key in keys:
+                        keys.remove(key)
 
     @classmethod
     def load(cls, path, strict=True):
@@ -339,6 +369,7 @@ class Ledger:
                 raise LedgerError(f"key {k!r} added twice")
             self._dup(k, e.get("ids"))
             self.entries[k] = e
+            self._index(k, None, e)
         elif op == "amend":
             k = rec.get("key")
             if k not in self.entries:
@@ -353,6 +384,7 @@ class Ledger:
                         e[part][f] = v
             e["excerpts"] = e.get("excerpts", []) + (rec.get("add_excerpts") or [])
             e.setdefault("amendments", []).append({"at": rec.get("at"), "reason": rec.get("reason")})
+            self._index(k, self.entries[k], e)
             self.entries[k] = e
         else:
             raise LedgerError(f"unknown op {op!r}")
@@ -377,11 +409,15 @@ class Ledger:
         e = clean_entry(entry)
         if e["key"] in self.entries:
             raise LedgerError(f"key {e['key']!r} is already in the ledger; use amend")
-        same = [k for k in self.entries if k.lower() == e["key"].lower()]
+        low = {k.lower(): k for k in self.entries} if len(self._low) != len(self.entries) else self._low
+        self._low = low
+        same = [low[e["key"].lower()]] if e["key"].lower() in low else []
         if same:
             raise LedgerError(f"key {e['key']!r} differs from {same[0]!r} only in capitals; BibTeX treats them as one key")
         self._dup(e["key"], e["ids"])
-        return self._append({"op": "add", "entry": e})
+        rec = self._append({"op": "add", "entry": e})
+        self._low[e["key"].lower()] = e["key"]
+        return rec
 
     def amend(self, key, reason, ids=None, meta=None, retrieval=None, excerpts=None):
         if key not in self.entries:
@@ -403,6 +439,8 @@ class Ledger:
         v = n(value)
         if not v:
             return []
+        if kind != "report":
+            return list(self._idx.get((kind, v), []))
         hits = [key for key, e in self.entries.items() if any(n(x) == v for x in e.get("ids", {}).get(kind, []))]
         if not hits and kind == "report":
             # A standard cited without its edition ('IEEE Std 603') matches the recorded edition
@@ -513,6 +551,36 @@ def _fetch_csl(doi, timeout=20):
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
+_CROSSREF_TYPES = {"journal-article": "article-journal", "book-chapter": "chapter", "proceedings-article": "paper-conference",
+                   "posted-content": "article", "dissertation": "thesis", "monograph": "book", "edited-book": "book",
+                   "reference-book": "book", "reference-entry": "entry", "report-component": "report",
+                   "book-section": "chapter", "book-part": "chapter", "standard": "standard", "dataset": "dataset"}
+_GENERIC_TYPES = {"document", "article", "manuscript", "misc", ""}
+_LOOSE_TYPES = _GENERIC_TYPES | {"webpage", "post", "post-weblog", "pamphlet", "report", "speech", "interview"}
+
+
+def csl_type(t):
+    """A registry's type as the CSL type the ledger uses ('journal-article' is 'article-journal')."""
+    return _CROSSREF_TYPES.get((t or "").strip(), (t or "").strip())
+
+
+def types_agree(a, b):
+    """Two item types that can describe one work: equal, either generic (a .bib @misc, a CSL 'article'),
+    or both kinds of article (journal, magazine, newspaper)."""
+    a, b = csl_type(a), csl_type(b)
+    return a == b or (a.startswith("article") and b.startswith("article")) or \
+        ((a in _GENERIC_TYPES or b in _GENERIC_TYPES) and {a, b} <= _LOOSE_TYPES)
+
+
+def strip_markup(s):
+    """A registry title without its HTML or MathML (<i>, <sub>, <mml:math>...), as text."""
+    t = re.sub(r"<mml:math\b.*?</mml:math>", lambda m: re.sub(r"<[^>]+>", "", m.group(0)), s or "", flags=re.S | re.I)
+    t = re.sub(r"<[^>]+>", "", t)
+    for a, b in (("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&#39;", "'"), ("&nbsp;", " ")):
+        t = t.replace(a, b)
+    return " ".join(t.split())
+
+
 def resolve_doi(doi, fetch=None):
     """Metadata as the registry (Crossref or DataCite, through doi.org) holds it, never as remembered."""
     csl = (fetch or _fetch_csl)(doi)
@@ -524,14 +592,464 @@ def resolve_doi(doi, fetch=None):
             break
     title = csl.get("title")
     title = title[0] if isinstance(title, list) and title else (title or "")
+    sub = csl.get("subtitle")
+    sub = sub[0] if isinstance(sub, list) and sub else (sub or "")
+    title = strip_markup(str(title))
+    main_title = title
+    if sub and strip_markup(str(sub)) and not fold(title).endswith(fold(strip_markup(str(sub)))):
+        title = f"{title}: {strip_markup(str(sub))}"
     cont = csl.get("container-title")
     cont = cont[0] if isinstance(cont, list) and cont else (cont or "")
-    meta = {"title": " ".join(str(title).split()), "year": year, "container": cont,
+    meta = {"title": " ".join(str(title).split()), "year": year, "container": strip_markup(str(cont)),
             "volume": str(csl.get("volume") or ""), "issue": str(csl.get("issue") or ""),
             "pages": str(csl.get("page") or ""), "publisher": csl.get("publisher") or "",
-            "type": csl.get("type") or "",
+            "type": csl_type(csl.get("type")),
             "authors": [_family(a) for a in (csl.get("author") or [])]}
-    return {k: v for k, v in meta.items() if v not in ("", [], None)}
+    out = {k: v for k, v in meta.items() if v not in ("", [], None)}
+    if main_title != title:
+        out["_main_title"] = main_title          # the registry's own title field, before its subtitle field
+    return out
+
+
+def _fetch_arxiv(arxiv_id, timeout=20):
+    url = "https://export.arxiv.org/api/query?id_list=" + urllib.parse.quote(norm_arxiv(arxiv_id), safe="/.-")
+    req = urllib.request.Request(url, headers={"user-agent": "candor-sources/1"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", "replace")
+
+
+_ORG_WORDS = re.compile(r"\b(?:collaboration|consortium|group|team|committee|project|network|initiative|"
+                        r"association|society|institute|laboratory|center|centre|organi[sz]ation|commission|"
+                        r"academ(?:y|ies)|agency|council|board|department|ministry|office|foundation|university|"
+                        r"bureau|administration|authority|service|corporation|company|federation|union)\b", re.I)
+
+
+def arxiv_name(name):
+    """An arXiv author name ('Given [particles] Family [Jr.]') as family and given: lower-case particles
+    (de, van, von, da, ...) belong to the family name, Jr., Sr., II, III to the suffix, and a collaboration
+    or other body is one name."""
+    if re.search(r"\b(?:collaboration|consortium)\b", name, re.I) or \
+            (len(name.split()) >= 3 and _ORG_WORDS.search(name)):
+        return {"family": name, "given": ""}
+    words = name.split()
+    suffix = ""
+    if len(words) > 2 and re.fullmatch(r"(?:Jr|Sr)\.?|I{2,3}|IV", words[-1].rstrip(",")):
+        suffix = words.pop().rstrip(",")
+        words[-1] = words[-1].rstrip(",")
+    if len(words) == 1:
+        out = {"family": words[0], "given": ""}
+    else:
+        start = len(words) - 1
+        while start > 1 and words[start - 1][:1].islower():
+            start -= 1
+        out = {"family": " ".join(words[start:]), "given": " ".join(words[:start])}
+    if suffix:
+        out["suffix"] = suffix
+    return out
+
+
+def _preprint_container(c):
+    """A journal field that names arXiv itself ('arXiv', 'arXiv:ID', 'arXiv preprint arXiv:ID', 'arXiv e-prints',
+    DBLP's 'CoRR'): the record is the preprint, not a published article."""
+    raw = " ".join(str(c or "").split())
+    if raw == "CoRR" or re.fullmatch(r"CoRR,? abs/\S+", raw) or re.fullmatch(r"Computing Research Repository \(CoRR\)",
+                                                                             raw, re.I):
+        return True                     # DBLP writes CoRR in that case; 'CORR' and 'J. Corr. Sci.' are journals
+    if re.fullmatch(r"arxiv\s*\[[^\]]+\]", raw, re.I):        # 'arXiv [physics.flu-dyn]'
+        return True
+    return bool(re.fullmatch(r"(?:(?:e ?prints?|preprint) )?arxiv(?: org)?(?: (?:e ?prints?|preprint|e print archive))?"
+                             r"(?: arxiv)?(?: \d[\d ]*\d(?: ?v\d+)?| [a-z]+(?: [a-z]+)? \d{7}(?: ?v\d+)?)?", fold(raw)))
+
+
+def _is_preprint(meta):
+    """The record is the arXiv preprint itself: its journal field is arXiv's name or an arXiv id (the same forms
+    the importer reads an id from), or DBLP's CoRR with an abs/ID volume."""
+    from .importers import arxiv_journal_id
+    c = meta.get("container") or ""
+    return bool(_preprint_container(c) or arxiv_journal_id(c)
+                or (fold(c) == "corr" and re.fullmatch(r"\s*abs/\S+\s*", str(meta.get("volume") or ""))))
+
+
+def arxiv_names_agree(mine, theirs):
+    """Export names (split) against arXiv's (one string each, split here only by guess): each export name, given
+    and family together, must be the arXiv name, or the export's family name must end the arXiv name and its
+    given name (or initials) match the words before. A bare family name is not enough: 'Lopez' does not agree
+    with 'Maria Garcia Lopez', since arXiv cannot say whether the family name is 'Lopez' or 'Garcia Lopez'."""
+    if len(mine) > len(theirs):
+        return False
+    for a, b in zip(mine, theirs):
+        a, b = _family(a), _family(b)
+        full = lambda n: fold(" ".join(x for x in (n.get("given", ""), n["family"], n.get("suffix", "")) if x))
+        if full(a) == full(b):
+            continue
+        if a.get("suffix") and fold(a.get("suffix", "")) != fold(b.get("suffix", "")):
+            return False                     # an export may leave a suffix out; it may not give another one
+        whole = fold(" ".join(x for x in (b.get("given", ""), b["family"]) if x))
+        fam, giv = fold(a["family"]), fold(a.get("given", ""))
+        if not whole.endswith(" " + fam):
+            return False
+        rest = whole[:-len(fam)].split()
+        gw = giv.split()
+        if not gw:
+            return False
+        if rest and all(len(w) == 1 for w in rest):           # arXiv gives initials: the export's must agree
+            if "".join(w[:1] for w in gw)[:len(rest)] != "".join(rest):
+                return False
+            continue
+        if all(len(w) == 1 for w in gw):
+            if "".join(gw) != "".join(w[:1] for w in rest)[:len(gw)] or len(gw) > len(rest):
+                return False
+        elif gw != rest[:len(gw)]:
+            return False
+    return True
+
+
+def resolve_arxiv(arxiv_id, fetch=None):
+    """Metadata as arXiv holds it (its API), never as remembered: title, authors, the year of the first
+    version, and the DOI of the published version when arXiv records one."""
+    import xml.etree.ElementTree as ET
+    ns = {"a": "http://www.w3.org/2005/Atom", "x": "http://arxiv.org/schemas/atom"}
+    root = ET.fromstring((fetch or _fetch_arxiv)(arxiv_id))
+    ent = root.find("a:entry", ns)
+    if ent is None or ent.find("a:title", ns) is None or (ent.findtext("a:id", "", ns) or "").endswith("/api/errors"):
+        raise LedgerError(f"arXiv has no record of {arxiv_id}")
+    got = norm_arxiv(re.sub(r"^.*/abs/", "", ent.findtext("a:id", "", ns) or ""))
+    if got and got != norm_arxiv(arxiv_id):
+        raise LedgerError(f"arXiv returned {got} for {arxiv_id}")
+    authors = []
+    for a in ent.findall("a:author", ns):
+        name = " ".join((a.findtext("a:name", "", ns) or "").split())
+        if name:
+            authors.append(arxiv_name(name))
+    meta = {"title": " ".join((ent.findtext("a:title", "", ns) or "").split()),
+            "year": (ent.findtext("a:published", "", ns) or "")[:4], "authors": authors,
+            "container": "arXiv", "publisher": "arXiv", "type": "article"}
+    doi = (ent.findtext("x:doi", "", ns) or "").strip()
+    return {k: v for k, v in meta.items() if v not in ("", [], None)}, doi
+
+
+_COMPARED = ("title", "year", "container", "volume", "issue", "pages", "publisher", "type")
+
+
+def _differences(a_meta, b_meta, a_ids=None, b_ids=None):
+    """The fields two records both hold and give differently, and identifiers one holds that the other lacks.
+    Authors are compared in order: the family name, the given names (an export's initials or a shorter given
+    name that the entry's names cover add nothing; any other given name, or one the entry lacks, differs) and
+    the suffix (one the entry lacks, or another, differs)."""
+    out = []
+    for f in _COMPARED:
+        x, y = a_meta.get(f), b_meta.get(f)
+        if x and y:
+            same = _pages_agree(x, y) if f == "pages" else _title_fold(x) == _title_fold(y) if f == "title" \
+                else types_agree(x, y) if f == "type" else fold(str(x)) == fold(str(y))
+            if not same:
+                out.append(f"{f}: {x!r} / {y!r}")
+        elif x and not y and f != "type":
+            out.append(f"{f} {x!r} only in the export")
+    aa, ba = a_meta.get("authors") or [], b_meta.get("authors") or []
+    if aa and ba:
+        def same_person(x, y):            # x from the export, y from the entry
+            x, y = dict(_family(x)), dict(_family(y))
+            for n in (x, y):                  # RIS 'Lund, Eric Jr.': a suffix written after the given name
+                g = n.get("given", "").split()
+                if len(g) > 1 and not n.get("suffix") and fold(g[-1]) in ("jr", "sr", "ii", "iii", "iv"):
+                    n["given"], n["suffix"] = " ".join(g[:-1]), g[-1]
+            if fold(x["family"]) != fold(y["family"]):
+                return False
+            if x.get("suffix") and fold(x["suffix"]) != fold(y.get("suffix", "")):
+                return False
+            return _given_covered(x.get("given", ""), y.get("given", ""))
+        if len(aa) > len(ba) or not all(same_person(x, y) for x, y in zip(aa, ba)):
+            nm = lambda a: ", ".join(" ".join(x for x in (_family(a).get("given", ""), _family(a)["family"]) if x)
+                                     for a in a)
+            out.append(f"authors: {nm(aa)} / {nm(ba)}")
+    if aa and not ba:
+        out.append("authors only in the export")
+    for kind in _ID_FIELDS:
+        x = {_ID_NORM.get(kind, str)(v) for v in (a_ids or {}).get(kind, [])} - {""}
+        y = {_ID_NORM.get(kind, str)(v) for v in (b_ids or {}).get(kind, [])} - {""}
+        if x and y and not (x & y):
+            out.append(f"{kind}: {sorted(x)[0]} / {sorted(y)[0]}")
+        elif x and not y:
+            out.append(f"{kind} {sorted(x)[0]} only in the export")
+    return out
+
+
+def _given_covered(mine, theirs):
+    """True when the given names 'mine' add nothing to 'theirs': none, or each word the same as the word in
+    its place in 'theirs' or its initial ('J.', 'J. Q.' and 'John' are covered by 'John Quincy'; 'Jane' and
+    'John Q.' are not covered by 'John'). Run-together initials ('JQ') are read letter by letter."""
+    m = [w for w in re.split(r"[\s.\-]+", fold(mine)) if w]
+    t = [w for w in re.split(r"[\s.\-]+", fold(theirs)) if w]
+    if "".join(m) == "".join(t) and all(len(w) > 1 for w in m + t):
+        return True                     # 'Xiao-Ming' and 'Xiaoming', 'LEE' and 'Lee'; never initials ('J. A.', 'Ja')
+    run = re.sub(r"[\s.]", "", mine)
+    if len(m) == 1 and len(t) > 1 and 1 < len(run) <= 4 and run.isalpha() and run.isupper():
+        m = list(fold(run).replace(" ", ""))      # run-together initials: 'JQ' for 'John Quincy'
+    if len(m) > len(t):
+        return False
+    return all(x == y or (len(x) == 1 and y.startswith(x)) for x, y in zip(m, t))
+
+
+def _looks_same(a_meta, b_meta):
+    """The same title and year, and the same first author (family name, and initial when both have one) or
+    none on both sides: two records that may describe one work."""
+    if not a_meta.get("title") or _title_fold(a_meta["title"]) != _title_fold(b_meta.get("title", "")):
+        return False
+    if a_meta.get("year", "") != b_meta.get("year", ""):
+        return False
+    fa, fb = (a_meta.get("authors") or [None])[0], (b_meta.get("authors") or [None])[0]
+    if bool(fa) != bool(fb):
+        return False
+    if fa:
+        a, b = _family(fa), _family(fb)
+        ga, gb = fold(a.get("given", "")), fold(b.get("given", ""))
+        if fold(a["family"]) == fold(b["family"]) and not (ga and gb and ga[:1] != gb[:1]):
+            return True
+        # a name kept whole ('Pemberton JA') may be the same person as Pemberton, J. A.: looked at, never merged
+        whole = lambda n: fold(n["family"] + " " + "".join(w[:1] for w in fold(n.get("given", "")).split()))
+        return (not ga and fold(a["family"]) == whole(b)) or (not gb and fold(b["family"]) == whole(a))
+    return True
+
+
+def _title_fold(t):
+    return fold(re.sub(r"[$^_{}\\]", "", strip_markup(t)))
+
+
+def _titles_agree(mine, reg, reg_main=""):
+    """Equal after folding (markup and TeX math marks removed), or equal to the registry's own title field
+    when the registry keeps its subtitle in a field of its own (many exports leave that field out). A title
+    is never cut at a colon or a full stop by guesswork: 'Flux' and 'Flux: Part II' disagree."""
+    a = _title_fold(mine)
+    return a == _title_fold(reg) or bool(reg_main) and a == _title_fold(reg_main)
+
+
+def _page_range(p):
+    bits = [x.lower() for x in re.split(r"\s*[-\u2010-\u2015]+\s*", p.strip()) if x]
+    if len(bits) == 2 and bits[0].isdigit() and bits[1].isdigit() and len(bits[1]) < len(bits[0]):
+        bits[1] = bits[0][:len(bits[0]) - len(bits[1])] + bits[1]          # 101-18 is 101-118
+    return bits
+
+
+def _pages_agree(mine, reg):
+    a, b = _page_range(mine), _page_range(reg)
+    return a == b or (min(len(a), len(b)) == 1 and bool(a) and bool(b) and a[0] == b[0])
+
+
+def import_entries(led, cands, fmt=None, resolve=False, fetch_doi=None, fetch_arxiv=None, dry_run=False):
+    """Add a reference manager's records to the ledger, one by one: (key, status, detail) for each.
+
+    status: added; duplicate (the same work is already recorded and the record adds nothing to it: skipped);
+    refused (not written). A record is refused when it cannot be told apart from a recorded work with
+    certainty: it shares an identifier, or a key, or a title, year and first author with one but gives other
+    details, or its identifier is recorded for another work. It is also refused when the registry disagrees
+    (--resolve), a lookup fails, or the ledger cannot hold it. Nothing is ever recorded as read, and nothing is
+    guessed: a refusal names what differs, so the writer decides. A dry run reports what a real run would.
+    Each candidate may carry its own 'fmt' (several files in one run)."""
+    from .importers import make_key
+    out = []
+    keys_low = {k.lower(): k for k in led.entries}
+    staged, staged_ids, by_title = {}, {}, {}
+    reserved = {(c.get("key") or "").strip().lower() for c in cands if (c.get("key") or "").strip()}
+    by_digest = {}
+    for k, e in led.entries.items():
+        by_title.setdefault((_title_fold(e["meta"].get("title", "")), e["meta"].get("year", "")), []).append(k)
+        if e.get("import_digest"):
+            by_digest.setdefault(e["import_digest"], k)
+
+    def entry_of(k):
+        return staged.get(k) or led.entries.get(k)
+
+    def id_hits(ids):
+        hits = []
+        for kind in _ID_FIELDS:
+            if kind == "report":
+                continue
+            for v in ids.get(kind, []):
+                n = _ID_NORM[kind](v) if isinstance(v, str) else ""
+                hits += [(kind, k) for k in led.find_ids(kind, v)]
+                if n and (kind, n) in staged_ids:
+                    hits.append((kind, staged_ids[(kind, n)]))
+        return list(dict.fromkeys(hits))
+
+    for c in cands:
+        try:
+            cfmt = c.get("fmt") or fmt or "import"
+            ids, meta = c.get("ids") or {}, dict(c.get("meta") or {})
+            digest = hashlib.sha256(json.dumps({"key": c.get("key") or "", "ids": ids, "meta": meta}, sort_keys=True,
+                                               ensure_ascii=False).encode("utf-8")).hexdigest()
+            key0 = (c.get("key") or "").strip()
+            notes = list(c.get("notes") or [])
+            if c.get("problem"):
+                out.append((key0 or "(no key)", "refused", c["problem"]))
+                continue
+            if digest in by_digest:            # the very record an entry was imported from, however amended since
+                k = by_digest[digest]
+                out.append((key0 or k, "duplicate", f"already recorded as {k!r} (imported from a record with the same "
+                            "contents, as far as the ledger holds them"
+                            + ("; the entry has been amended since)" if entry_of(k).get("amendments") else ")")
+                            + ("; " + "; ".join(notes) if notes else "")))
+                continue
+            if key0 and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:\-]*", key0):
+                notes.append(f"its key {key0!r} cannot be a citation key here (letters, digits and _.:- only), so a "
+                             "key was made")
+                key0 = ""
+            hits = id_hits(ids)
+            if hits:
+                works = list(dict.fromkeys(k for _, k in hits))
+                kind, k = hits[0]
+                old = entry_of(k)
+                if len(works) > 1:
+                    named = ", ".join(f"{w!r} ({entry_of(w)['meta'].get('title', '')[:50]!r})" for w in works)
+                    out.append((key0 or k, "refused", f"its identifiers are recorded for different works: {named}"))
+                else:
+                    # an entry imported from this very record (its fingerprint is stored) adds nothing, whatever the
+                    # registry wrote in its place; any other record is compared field by field with the entry
+                    diff = [] if old.get("import_digest") == digest else _differences(meta, old["meta"], ids, old["ids"])
+                    if diff:
+                        out.append((key0 or k, "refused", f"its {kind} is recorded as {k!r}, which gives other details ("
+                                    + "; ".join(diff) + "; export / ledger): the same work with corrected details, or "
+                                    f"another work with a wrong {kind}; amend the entry, or correct the export"))
+                    else:
+                        out.append((key0 or k, "duplicate", f"already recorded as {k!r} (same {kind})"
+                                    + (f" under the key {k!r}" if key0 and key0 != k else "")))
+                continue
+            look = [k for k in by_title.get((_title_fold(meta.get("title", "")), meta.get("year", "")), [])
+                    if _looks_same(meta, entry_of(k)["meta"])]
+            if key0 and key0.lower() in keys_low:
+                k = keys_low[key0.lower()]
+                if k not in look and _looks_same(meta, entry_of(k)["meta"]):
+                    look.insert(0, k)
+                if k not in look:
+                    cap = "" if k == key0 else f" ({k!r} differs from it only in capitals, which BibTeX treats as one key)"
+                    diff = _differences(meta, entry_of(k)["meta"], ids, entry_of(k)["ids"])
+                    out.append((key0, "refused", f"the key {key0!r} is already used for a work that differs from this "
+                                f"record{cap} ({'; '.join(diff) or 'title, year or first author'}; export / ledger): "
+                                "rename it in the export, leave the key out to have one made, or amend the entry"))
+                    continue
+            if look:
+                k = look[0]
+                old = entry_of(k)
+                diff = [] if old.get("import_digest") == digest else _differences(meta, old["meta"], ids, old["ids"])
+                if not diff:
+                    out.append((key0 or k, "duplicate", f"already recorded as {k!r} (same title, year, authors and "
+                                "details" + (f"; the export calls it {key0!r})" if key0 and key0.lower() != k.lower() else ")")))
+                else:
+                    out.append((key0 or k, "refused", f"it looks like {k!r} (same title, year and first author) but "
+                                f"gives other details ({'; '.join(diff)}; export / ledger): the same work with more or "
+                                "corrected details, or a different work; amend the entry, or give the export an "
+                                "identifier or another key"))
+                continue
+            key = key0 or make_key(c, set(keys_low.values()) | reserved)
+            source, typed = f"import ({cfmt})", []
+            if resolve and not (ids.get("doi") or ids.get("arxiv")):
+                notes.append("no DOI or arXiv id, so nothing was looked up: the export's metadata is written as it is")
+            if resolve and (ids.get("doi") or ids.get("arxiv")):
+                try:
+                    if ids.get("doi"):
+                        reg, where, pub = resolve_doi(ids["doi"][0], fetch=fetch_doi), "doi.org", ""
+                    else:
+                        reg, pub = resolve_arxiv(ids["arxiv"][0], fetch=fetch_arxiv)
+                        where = "arxiv.org"
+                        if meta.get("container") and not _is_preprint(meta):
+                            notes.append("checked against its arXiv preprint for title and authors only; the journal, "
+                                         f"year ({meta.get('year') or 'none'}; the preprint's is {reg.get('year')}), "
+                                         "volume and pages are the export's and were not checked")
+                            reg = {k: v for k, v in reg.items() if k in ("title", "authors")}
+                except Exception as e:                    # network or registry failure: this entry is not written
+                    out.append((key, "refused", f"lookup failed: {' '.join(str(e).split())[:160]}"))
+                    continue
+                reg_main = reg.pop("_main_title", "")
+                bad = []
+                if meta.get("title") and reg.get("title") and not _titles_agree(meta["title"], reg["title"], reg_main):
+                    bad.append("title")
+                for k in ("year", "volume", "issue"):
+                    if meta.get(k) and reg.get(k) and fold(str(meta[k])) != fold(str(reg[k])):
+                        bad.append(k)
+                if meta.get("pages") and reg.get("pages") and not _pages_agree(meta["pages"], reg["pages"]):
+                    bad.append("pages")
+                if meta.get("authors") and reg.get("authors"):
+                    mine = [fold(_family(a)["family"]) for a in meta["authors"]]
+                    theirs = [fold(_family(a)["family"]) for a in reg["authors"]]
+                    if where == "arxiv.org":    # arXiv gives each name as one string: see arxiv_names_agree
+                        ok_ = arxiv_names_agree(meta["authors"], reg["authors"])
+                    else:
+                        ok_ = mine == theirs[:len(mine)]
+                    if not ok_ or (len(mine) < len(theirs) and not meta.get("authors_partial")):
+                        bad.append("authors")
+                if bad:
+                    parts = [f"{k}: export {meta.get(k)!r}, registry {reg.get(k)!r}" for k in bad if k != "authors"]
+                    if "authors" in bad:
+                        nm = lambda a: " ".join(x for x in (_family(a).get("given", ""), _family(a)["family"]) if x)
+                        shown = [nm(a) for a in reg["authors"]] if where == "arxiv.org" else \
+                            [_family(a)["family"] for a in reg["authors"]]
+                        parts.append(f"authors: export {[_family(a)['family'] for a in meta['authors']]}, registry "
+                                     f"{shown}")
+                    out.append((key, "refused", f"the registry ({where}) disagrees: " + "; ".join(parts)))
+                    continue
+                if meta.get("pages") and reg.get("pages") and len(_page_range(meta["pages"])) > len(_page_range(reg["pages"])):
+                    notes.append(f"the registry gives only the first page ({reg['pages']}); the export's range "
+                                 f"{meta['pages']} was kept, and its last page was not checked")
+                    reg.pop("pages")            # kept from the export, so a build warns about it
+                differs = [f for f in ("container", "publisher") if meta.get(f) and reg.get(f)
+                           and fold(meta[f]) != fold(reg[f])]
+                if reg_main and meta.get("title") and _title_fold(meta["title"]) != _title_fold(reg["title"]):
+                    differs.append("title (the export leaves out the registry's subtitle)")
+                if meta.get("authors") and reg.get("authors") and where != "arxiv.org":
+                    for a, b in zip(meta["authors"], reg["authors"]):
+                        ga = fold(_family(a).get("given", "")).split()
+                        gb = fold(_family(b).get("given", "")).split()
+                        if ga and gb:
+                            x, y = ga[0], gb[0]
+                            if not (x == y or (len(x) == 1 and y.startswith(x)) or (len(y) == 1 and x.startswith(y))):
+                                differs.append(f"given name of {_family(b)['family']}")
+                if meta.get("type") and reg.get("type") and fold(meta["type"]).replace("journal article", "article journal") \
+                        != fold(reg["type"]).replace("journal article", "article journal"):
+                    differs.append("type")
+                if differs:
+                    notes.append("the export differs from the registry on " + ", ".join(differs)
+                                 + "; the registry's value was written")
+                if pub:
+                    notes.append(f"arXiv records the published version as doi {pub}")
+                if where == "arxiv.org" and not meta.get("authors") and reg.get("authors"):
+                    names = ", ".join(" ".join(x for x in (_family(a).get("given", ""), _family(a)["family"]) if x)
+                                      for a in reg["authors"])
+                    notes.append(f"the export has no authors; arXiv lists {names}, but gives each as one string, so they "
+                                 "were not written (where a family name begins would be a guess); add them with "
+                                 "'sources amend --author'")
+                    reg.pop("authors")
+                if where == "arxiv.org" and meta.get("authors"):
+                    reg.pop("authors", None)  # the export's names are split into family and given; arXiv's are not
+                    if meta.get("authors_partial"):
+                        notes.append("the export lists only some authors; arXiv's further names were not written, "
+                                     "since arXiv does not split them into family and given names")
+                typed = sorted(k for k in meta if k not in reg and k not in ("alt_titles", "type", "authors_partial")
+                               and not (k == "authors" and where == "arxiv.org"))
+                meta = {**meta, **reg}
+                if reg.get("authors"):
+                    meta.pop("authors_partial", None)
+                source = f"registry ({where}); import ({cfmt})"
+            entry = {"key": key, "ids": ids, "meta": meta, "meta_source": source, "meta_typed": typed,
+                     "retrieval": {}, "excerpts": [], "note": "", "import_digest": digest}
+            by_digest.setdefault(digest, key)
+            e = clean_entry(entry)
+            if not dry_run:
+                led.add(entry)
+            staged[key] = e
+            for kind, vals in e["ids"].items():
+                for v in vals:
+                    n = _ID_NORM[kind](v) if kind in _ID_NORM else ""
+                    if n:
+                        staged_ids.setdefault((kind, n), key)
+            keys_low[key.lower()] = key
+            by_title.setdefault((_title_fold(e["meta"].get("title", "")), e["meta"].get("year", "")), []).append(key)
+            detail = source + (f"; fields the registry lacks, kept from the export: {', '.join(typed)}" if typed else "")
+            out.append((key, "added", "; ".join([detail] + notes)))
+        except LedgerError as e:
+            out.append(((c.get("key") or "(no key)"), "refused", str(e)))
+        except (TypeError, ValueError, KeyError, AttributeError) as e:
+            out.append(((c.get("key") or "(no key)"), "refused", f"cannot be read as an entry ({type(e).__name__}: {e})"))
+    return out
 
 
 # ---------------------------------------------------------------- reading citations out of text
