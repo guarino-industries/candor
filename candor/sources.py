@@ -2349,29 +2349,51 @@ def source_keys(src_doc):
     return keys
 
 
+_TEX_IFS = ("if", "ifx", "ifcat", "ifnum", "ifdim", "ifodd", "ifvmode", "ifhmode", "ifmmode", "ifinner", "ifvoid",
+            "ifhbox", "ifvbox", "ifeof", "iftrue", "iffalse", "ifcase", "ifdefined", "ifcsname", "iffontchar",
+            "ifincsname", "ifpdfprimitive", "ifpdfabsnum", "ifpdfabsdim", "ifpdf", "ifluatex", "ifxetex", "ifpdftex",
+            "ifvtex", "ifeTeX", "ifPDFTeX", "ifLuaTeX", "ifXeTeX", "if@twocolumn", "if@twoside", "if@filesw")
+
+
 def strip_latex_inert(text):
-    """LaTeX text without what TeX never reads as a citation: % comments, \\verb, the verbatim and comment
-    environments, and the \\iffalse branch of \\iffalse ... \\else ... \\fi (nested \\if...\\fi counted)."""
-    text = re.sub(r"\\verb\*?([^a-zA-Z\s*])[^\n]*?\1", " ", text)
-    text = re.sub(r"(?<!\\)((?:\\\\)*)%[^\n]*", r"\1", text)
-    text = re.sub(r"\\begin\{(verbatim\*?|Verbatim|comment|lstlisting|minted)\}.*?\\end\{\1\}", " ", text, flags=re.S)
+    """LaTeX text without what TeX never reads as a citation: verbatim and comment environments, \\verb,
+    % comments (a % inside \\url, \\href or \\path is a character), and the \\iffalse branch up to its \\else or
+    \\fi. Only TeX's conditionals and those the text declares with \\newif count as nested; anything else that
+    begins with \\if (\\iff, \\ifthenelse) does not. A reading of the source, not TeX: when unsure it keeps the
+    text, so a citation is read rather than dropped."""
+    def blank(t, a, b):
+        return t[:a] + re.sub(r"[^\n]", " ", t[a:b]) + t[b:]
+    spans = _comment_spans(text)
+    for m in reversed(list(re.finditer(r"\\begin\{(verbatim\*?|Verbatim|comment|lstlisting|minted)\}", text))):
+        if any(x <= m.start() < y for x, y in spans):
+            continue                                       # named in a comment, not begun
+        e = text.find("\\end{" + m.group(1) + "}", m.end())
+        if e >= 0:
+            text = blank(text, m.start(), e + len(m.group(1)) + 6)
+    text = re.sub(r"\\verb\*?([^a-zA-Z\s*])[^\n]*?\1", lambda m: " " * len(m.group(0)), text)
+    for a, b in reversed(_comment_spans(text)):
+        text = blank(text, a, b)
+    declared = set(re.findall(r"\\newif\s*\\(if[a-zA-Z@]+)", text))
+    known = set(_TEX_IFS) | declared
     out, i = [], 0
-    for m in re.finditer(r"\\iffalse\b", text):
+    for m in re.finditer(r"\\iffalse(?![a-zA-Z@])", text):
         if m.start() < i:
             continue
-        out.append(text[i:m.start()])
-        depth, j = 0, m.end()
-        for t in re.finditer(r"\\(if[a-zA-Z@]*|else|fi)\b", text[m.end():]):
-            w = t.group(1)
-            if w == "fi" and depth == 0:
+        depth, j = 0, None
+        for t in re.finditer(r"(\\newif\s*)?\\(if[a-zA-Z@]*|else|fi)(?![a-zA-Z@])", text[m.end():]):
+            w = t.group(2)
+            if t.group(1):
+                continue                                   # \newif\ifname declares, it does not open
+            if w in ("fi", "else") and depth == 0:
                 j = m.end() + t.end()
                 break
-            if w == "else" and depth == 0:
-                j = m.end() + t.end()            # the \\else branch is typeset
-                break
-            depth += 1 if w.startswith("if") else -1 if w == "fi" else 0
-        else:
-            j = len(text)
+            if w == "fi":
+                depth -= 1
+            elif w != "else" and w in known:
+                depth += 1
+        if j is None:
+            continue                                       # no end found: keep the text
+        out.append(text[i:m.start()])
         i = j
     out.append(text[i:])
     return "".join(out)

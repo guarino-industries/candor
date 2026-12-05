@@ -7,6 +7,7 @@ import json
 import sys
 import os
 import re
+import tempfile
 import datetime as dt
 from pathlib import Path
 
@@ -680,7 +681,8 @@ def _cite_record(args, S):
                   "citations cannot be compared with the record's; fix the files or options (exit 2)", file=sys.stderr)
             raise SystemExit(2)
         if src_doc is not None:                      # pandoc's own reading: no comments, code or verbatim text
-            in_source = [(Path(args.file).name, k) for k in S.source_keys(src_doc)]
+            name = Path(args.file).name if not args.also else "the source files"
+            in_source = [(name, k) for k in S.source_keys(src_doc)]
         else:
             for f in [Path(args.file)] + [Path(x) for x in args.also] + [f for f in tex_sources[1:]]:
                 try:
@@ -698,6 +700,15 @@ def _cite_record(args, S):
                                "other inputs, or the source changed since; compile again")
                 side.append(c)
                 print(f"  CONTRADICTED (key, {name}) {k}  -- {c.reason}")
+        src_keys = {k for _, k in in_source}
+        if not pandoc_recs and "*" not in src_keys:  # LaTeX: a key the record holds that the source no longer cites
+            for k in sorted(recorded - src_keys):
+                c = S.Citation(k, "cite-key", 0, S.CONTRADICTED,
+                               f"the compiled record cites {k}, which the source files no longer cite: the source "
+                               "changed since the last LaTeX run (or the citation is made by a macro from outside the "
+                               "paper's folder); compile again")
+                side.append(c)
+                print(f"  CONTRADICTED (key, record) {k}  -- {c.reason}")
         for r in pandoc_recs:
             try:
                 rec_doc = json.loads(Path(r).read_text(encoding="utf-8"))
@@ -707,8 +718,7 @@ def _cite_record(args, S):
                 print(f"candor cite: {r} cannot be read as JSON (exit 2)", file=sys.stderr)
                 raise SystemExit(2)
             else:
-                diff = S.compare_cites(rec_doc, src_doc, all_metadata=bool(meta_files) or any(
-                    w in ("-M", "--metadata") for w in read_args))
+                diff = S.compare_cites(rec_doc, src_doc, all_metadata=bool(meta_files))
                 if not diff:
                     continue
                 c = S.Citation(Path(r).name, "build", 0, S.CONTRADICTED,
@@ -745,6 +755,8 @@ def _cite_record(args, S):
             return False
     written = {}
     try:
+        if len({Path(o).resolve() for o in args.render}) != len(args.render):
+            raise S.LedgerError("the same output is given twice with --render")
         for out in args.render:                      # every output is checked before any is written
             S.check_render_args(args.pandoc_arg, out)
             o = Path(out).resolve()
@@ -758,7 +770,9 @@ def _cite_record(args, S):
             if o.is_dir():
                 raise S.LedgerError(f"{out} is a folder; give a file name")
         for out in args.render:                      # written beside the target, then all moved into place
-            tmp = Path(out).resolve().with_name(".candor-render-" + Path(out).name)
+            fd, tmp = tempfile.mkstemp(prefix=".candor-render-", suffix="-" + Path(out).name, dir=Path(out).resolve().parent)
+            os.close(fd)
+            tmp = Path(tmp)
             written[out] = (tmp, S.render_record(pandoc_rec[0], tmp, S.check_render_args(args.pandoc_arg, out)))
     except (S.LedgerError, OSError, IndexError) as e:
         for tmp, _ in written.values():

@@ -1058,7 +1058,9 @@ def test_compiled_record():
             n[0] += 1
             f = Path(d, f"case{n[0]}")
             f.mkdir()
-            Path(f, "p.tex").write_text("\\documentclass{article}\\begin{document}Text.\\end{document}\n")
+            cited = ",".join(dict.fromkeys(re.findall(r"\\(?:citation|abx@aux@cite)\{(?:\d+\}\{)?([^{}]*)\}", aux)))
+            Path(f, "p.tex").write_text("\\documentclass{article}\\begin{document}Text"
+                                        + (f"\\nocite{{{cited}}}" if cited else "") + ".\\end{document}\n")
             os.utime(Path(f, "p.tex"), (1000, 1000))
             if bib is not None:
                 Path(f, bibname).write_text(bib)
@@ -1451,6 +1453,24 @@ def test_record_real_tools():
                                    str(Path(d, name, "p.tex"))])
             check(f"real R19 M2: a citation LaTeX does typeset ({name}: \\else branch, or after a comment naming "
                   "\\iffalse or verbatim) still counts", code == 1 and "ghost2020" in out, out + err)
+        for name, extra in (("u1", "Data at \\url{http://example.org/a%20b}, see \\cite{ghost2020}. "),
+                            ("u2", "\\iffalse $A \\iff B$ \\fi \\cite{ghost2020} "),
+                            ("u3", "\\iffalse \\ifthenelse{a}{b}{c} \\fi \\cite{ghost2020} "),
+                            ("u4", "\\iffalse \\newif\\ifold x \\fi \\cite{ghost2020} "),
+                            ("u5", "\\begin{verbatim}\n50% \\end{verbatim}\n\\cite{ghost2020}\n\\begin{verbatim}\nz\n\\end{verbatim}\n")):
+            code, out, err = latex(name, {"p.tex": doc, "refs.bib": built})
+            Path(d, name, "p.tex").write_text(doc.replace("\\bibliographystyle", extra + "\\bibliographystyle"))
+            os.utime(Path(d, name, "p.tex"), (Path(d, name, "p.aux").stat().st_mtime - 5,) * 2)
+            code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, name, "p.aux")), "--file",
+                                   str(Path(d, name, "p.tex"))])
+            check(f"real R20 M1/M2: a citation added next to inert-looking text ({name}) still counts",
+                  code == 1 and "ghost2020" in out, out + err)
+        code, out, err = latex("sw", {"p.tex": doc, "refs.bib": built})
+        Path(d, "sw", "p.tex").write_text(doc.replace("\\cite{vorland2012} and ", ""))
+        os.utime(Path(d, "sw", "p.tex"), (Path(d, "sw", "p.aux").stat().st_mtime - 5,) * 2)
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, "sw", "p.aux")), "--file", str(Path(d, "sw", "p.tex"))])
+        check("real R20 m3: a key the record holds but the source no longer cites is contradicted",
+              code == 1 and "no longer cite" in out and "vorland2012" in out, out + err)
         code, out, err = latex("m1", {"p.tex": doc, "refs.bib": built})
         old = Path(d, "m1", "p.pdf").read_bytes()
         subprocess.run(["pdflatex", "-interaction=nonstopmode", "p"], cwd=Path(d, "m1"), env=env, capture_output=True, timeout=180)
@@ -1675,6 +1695,10 @@ def test_record_real_pandoc():
                     Path(g, "adir").mkdir()
                     code3, out3, err3 = _cli(base + ["--read-arg=--metadata-file=" + str(Path(g, "m.yaml")),
                                                      "--render", str(Path(g, "a9.html")), "--render", str(Path(g, "adir"))])
+                    code4, out4, err4 = _cli(base + ["--read-arg=--metadata-file=" + str(Path(g, "m.yaml")),
+                                                     "--render", str(Path(g, "a8.html")), "--render", "./" + os.path.relpath(Path(g, "a8.html"))])
+                    check("real R20 m4: the same output twice is refused before anything is written",
+                          code4 == 2 and not Path(g, "a8.html").exists(), out4 + err4)
                     check("real R19 m3: a folder as an output is refused before anything is written",
                           code3 == 2 and not Path(g, "a9.html").exists(), out3 + err3)
                     Path(g, "chap.tex").write_text("keep\n")
