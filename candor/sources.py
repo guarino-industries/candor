@@ -1865,21 +1865,27 @@ def _find_bib(name, base, bibs, bibtex=True):
 
 _TRIPWIRES = [
     (re.compile(r"\\begin\s*\{filecontents\*?\}"), "writes a file while it compiles (filecontents)"),
-    (re.compile(r"\\(?:(?:re|provide)?newcommand\*?|def|gdef|edef|xdef|let|renewenvironment|newenvironment)\s*\{?\s*"
+    (re.compile(r"\\(?:(?:re|provide)?newcommand\*?|def|gdef|edef|xdef|let|renewenvironment|newenvironment|"
+                r"DeclareRobustCommand\*?|(?:Re|New|Provide|Declare)(?:Expandable)?DocumentCommand|RenewCommandCopy|"
+                r"NewCommandCopy|renewrobustcmd\*?|newrobustcmd\*?|robustify|cs_(?:g?set|new)(?:_protected)?(?:_nopar)?:\w+|"
+                r"g@addto@macro|addto)\s*\{?\s*"
                 r"\\?(?:newblock|bibitem|@bibitem|@lbibitem|@biblabel|bibliography|bibliographystyle|thebibliography|"
                 r"bibcite|@cite|citation|BR@\w*|bibpreamble|"
                 r"@openbib@code|@bibsetup|@mkbibitem)\b"), "redefines how the bibliography or citations print"),
-    (re.compile(r"\\(?:x?patchcmd|apptocmd|pretocmd|appto|preto|gappto|gpreto|eappto|epreto)\s*\{?\s*\\"
+    (re.compile(r"\\(?:cs(?:g?def|let|edef|xdef|gappto|appto|preto))\s*\{\s*@?(?:newblock|bibitem|lbibitem|biblabel|"
+                r"thebibliography|endthebibliography|bibcite|cite)\s*\}"), "redefines the bibliography's macros (etoolbox \\cs...)"),
+    (re.compile(r"\\(?:x?patchcmd|x?apptocmd|x?pretocmd|appto|preto|gappto|gpreto|eappto|epreto)\s*\{?\s*\\"
                 r"(?:@?(?:end)?thebibliography|@?bibitem|@lbibitem|newblock|@biblabel|bibliography|@cite)|"
                 r"\\csname\s*@?(?:bibitem|lbibitem|biblabel|newblock|thebibliography|endthebibliography|bibcite|cite)\s*\\endcsname"),
      "patches the bibliography's macros (etoolbox, xpatch or \\csname)"),
-    (re.compile(r"\\AtEndDocument\b|\\AtEndEnvironment\b|\\AtBeginEnvironment\b|\\AddToHook\b|\\(?:pre|ap)to\s*\{?\s*\\"
+    (re.compile(r"\\AtEndDocument\b|\\AtEndEnvironment\b|\\AtBeginEnvironment\b|\\AddToHook(?:Next)?\b|"
+                r"\\(?:Before|After)(?:Begin|End)Environment\b|\\(?:pre|ap)to\s*\{?\s*\\"
                 r"(?:thebibliography|bibitem|endthebibliography|newblock)"), "adds text through a document or environment hook"),
     (re.compile(r"\\(?:immediate\s*)?\\?(?:openout|write18)\b"), "writes files or runs commands while it compiles"),
 ]
 
 
-def build_tripwires(paths):
+def build_tripwires(paths, notes=None):
     """Things in a paper's LaTeX source that can change what its bibliography prints without changing the
     record: writing files while compiling, redefining the bibliography's macros, end-of-document hooks.
     They are reported as not checked (and block): the record check assumes the build is not programmed to
@@ -1890,13 +1896,46 @@ def build_tripwires(paths):
             text = Path(f).read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
+        style_file = Path(f).suffix.lower() in (".cls", ".sty")
+        if Path(f).name == "candorstamp.sty":
+            continue
         for rx, what in _TRIPWIRES:
             for m in rx.finditer(text):
                 line = text.count("\n", 0, m.start()) + 1
+                if style_file:                # a journal class or package defines these macros as a matter of course
+                    if notes is not None:
+                        notes.append(f"{Path(f).name}:{line} {what} (a class or package file: noted, not blocking)")
+                    continue
                 out.append(Citation(m.group(0)[:60], "build", line, NOT_CHECKED,
                                     f"{Path(f).name}:{line} {what}; the record check assumes the build prints only what "
                                     "BibTeX and a standard style produce"))
     return out
+
+
+STAMP = Path(__file__).parent / "data" / "candorstamp.sty"
+
+
+def read_pdf_stamp(path):
+    """The Candor stamp in a PDF's information dictionary ('candor-stamp bbl=... aux=...'), upper case, or None.
+    Looked for in the file and in its compressed streams (dvipdfmx puts the dictionary in one)."""
+    import zlib
+    b = Path(path).read_bytes()
+    rx = re.compile(rb"/CandorStamp\s*\(([^)]*)\)")
+    m = rx.search(b)
+    if not m:
+        for st in re.finditer(rb"stream\r?\n(.*?)endstream", b, re.S):
+            try:
+                d = zlib.decompress(st.group(1))
+            except zlib.error:
+                continue
+            m = rx.search(d)
+            if m:
+                break
+    return m.group(1).decode("latin-1").upper() if m else None
+
+
+def _md5(path):
+    return hashlib.md5(Path(path).read_bytes()).hexdigest().upper() if Path(path).exists() else ""
 
 
 def aux_tree(path, _seen=None):
@@ -2083,6 +2122,21 @@ def _rerun_citeproc(led, record, source):
             return None, f"pandoc wrote no readable JSON ({e})"
 
 
+def render_record(record, output, extra_args=()):
+    """Write the reader's output from the checked record itself (pandoc -f json), so the output is the record
+    that passed. Returns the output's SHA-256."""
+    import shutil
+    import subprocess
+    exe = shutil.which("pandoc")
+    if not exe:
+        raise LedgerError("pandoc is not installed, so the output cannot be written from the record")
+    r = subprocess.run([exe, "-f", "json", str(Path(record).resolve()), "-o", str(Path(output).resolve())] + list(extra_args),
+                       cwd=str(Path(record).resolve().parent), capture_output=True, timeout=300)
+    if r.returncode != 0:
+        raise LedgerError("pandoc could not write the output: " + r.stderr.decode("utf-8", "replace")[:300])
+    return sha256_file(output)
+
+
 def _refs_div(doc):
     """The bibliography citeproc wrote (the Div with id 'refs'), or None."""
     found = []
@@ -2137,6 +2191,35 @@ def check_record(led, records, bibs=(), source=None, sources=(), outputs=()):
                                          "bibtex and LaTeX again, or record the source"))
             if log.stat().st_mtime < r.stat().st_mtime:
                 raise LedgerError(f"{log.name} is older than {r.name}: compile again")
+            flat = lt.replace("\n", "")
+            stamp = re.search(r"Candor stamp: (candor-stamp bbl=(?:[0-9A-Fa-f]{32})? aux=(?:[0-9A-Fa-f]{32})?)", flat)
+            pdfs = [Path(o) for o in outputs] or [r.with_suffix(".pdf")]
+            if not stamp:
+                findings.append(Citation(r.name, "build", 0, NOT_CHECKED,
+                                         "the paper does not load candorstamp, so the PDF cannot be tied to this build; add "
+                                         "\\usepackage{candorstamp} (write it with 'candor sources stamp') and compile again"))
+            else:
+                st = stamp.group(1).upper()
+                want = f"CANDOR-STAMP BBL={_md5(r.with_suffix('.bbl'))} AUX={_md5(r)}"
+                if not r.with_suffix(".bbl").exists():
+                    want = re.sub(r"BBL=[0-9A-F]*", "BBL=" + re.search(r"BBL=([0-9A-F]*)", st).group(1), want)
+                if st != want:
+                    raise LedgerError(f"{log.name}: the last run typeset from a .bbl or .aux other than the ones here (a "
+                                      "rerun of bibtex or LaTeX since); run LaTeX again")
+                for pdf in pdfs:
+                    if not pdf.exists():
+                        raise LedgerError(f"{pdf}: no such PDF (give the reader's copy with --output)")
+                    got = read_pdf_stamp(pdf)
+                    if got != st:
+                        findings.append(Citation(pdf.name, "build", 0, CONTRADICTED,
+                                                 f"{pdf.name} was not made by this build (its Candor stamp is "
+                                                 f"{'missing' if got is None else 'another'}): it may print an older "
+                                                 "bibliography; make it again"))
+                local = r.parent / "candorstamp.sty"
+                if local.exists() and local.read_bytes() != STAMP.read_bytes():
+                    findings.append(Citation(local.name, "build", 0, CONTRADICTED,
+                                             "candorstamp.sty beside the paper is not Candor's; write it again with "
+                                             "'candor sources stamp'"))
             wrote = re.findall(r"Output written on (.+?) \((\d+) pages?, (\d+) bytes\)", lt.replace("\n", ""))
             if wrote:
                 name, _, size = wrote[-1]
@@ -2195,7 +2278,11 @@ def check_record(led, records, bibs=(), source=None, sources=(), outputs=()):
             with open(r, encoding="utf-8-sig") as f:
                 doc = json.load(f, object_pairs_hook=_no_dup_keys)
             theirs = _refs_div(doc)
-            if ks and theirs is None:
+            if ks and theirs is None and str(meta.get("suppress-bibliography", "")).lower() in ("true", "yes", "1"):
+                findings.append(Citation(r.name, "bibliography data", 0, NOT_CHECKED,
+                                         f"{r.name} sets suppress-bibliography, so there is no bibliography to compare; the "
+                                         "keys are checked, the printed entries are not"))
+            elif ks and theirs is None:
                 findings.append(Citation(r.name, "bibliography data", 0, NOT_CHECKED,
                                          f"{r.name} has no bibliography in it: make the record with --citeproc "
                                          "(pandoc paper.md --citeproc -t json -o paper.json), so what it prints can be "
@@ -2206,6 +2293,12 @@ def check_record(led, records, bibs=(), source=None, sources=(), outputs=()):
                 mine, why = _rerun_citeproc(led, r, source)
                 if mine is None and why:
                     findings.append(Citation(r.name, "bibliography data", 0, NOT_CHECKED, why))
+                elif json.dumps(mine, sort_keys=True) != json.dumps(theirs, sort_keys=True) and any(
+                        str(b).lower().endswith(".bib") for b in ([meta.get("bibliography")] if isinstance(
+                            meta.get("bibliography"), str) else meta.get("bibliography") or [])):
+                    findings.append(Citation(r.name, "bibliography data", 0, CONTRADICTED,
+                                             f"{r.name} uses a .bib with pandoc, which prints it differently from the ledger's "
+                                             "CSL-JSON; build the bibliography with 'sources build --style csl-json'"))
                 elif json.dumps(mine, sort_keys=True) != json.dumps(theirs, sort_keys=True):
                     findings.append(Citation(r.name, "bibliography data", 0, CONTRADICTED,
                                              f"the bibliography in {r.name} is not what pandoc writes from the ledger for "
@@ -2228,10 +2321,10 @@ def check_record(led, records, bibs=(), source=None, sources=(), outputs=()):
                     findings.append(Citation(b, "bibliography data", 0, NOT_CHECKED,
                                              f"{r.name} names {b}, which is not in the source's or the record's folder (pandoc "
                                              "ran from another one); give the file with --bib so its age can be checked"))
-            if not outputs:
+            if outputs:
                 findings.append(Citation(r.name, "build", 0, NOT_CHECKED,
-                                         "give the output the reader sees (HTML, PDF, DOCX) with --output, so the check can "
-                                         "tell it was made after the last change to the inputs and the bibliography"))
+                                         "a pandoc output made outside the check cannot be tied to this record; let Candor "
+                                         "write it from the checked record with --render"))
         else:
             raise LedgerError(f"{r}: a compiled record is a .aux, .bcf or Pandoc .json file")
     allbibs = list(dict.fromkeys([Path(b) for b in bibfiles] + [Path(b) for b in bibs]))
@@ -2240,15 +2333,6 @@ def check_record(led, records, bibs=(), source=None, sources=(), outputs=()):
             if Path(r).suffix.lower() == ".json" and Path(r).stat().st_mtime < f.stat().st_mtime:
                 raise LedgerError(f"{f.name} is newer than {Path(r).name}: run pandoc again, for the record and the output")
         findings += check_bibliography_file(led, f)
-    if any(Path(r).suffix.lower() == ".json" for r in records):
-        inputs = [Path(x) for x in sources] + allbibs
-        for o in outputs:
-            o = Path(o)
-            if not o.exists():
-                raise LedgerError(f"{o}: no such output file")
-            old = [f.name for f in inputs if f.exists() and o.stat().st_mtime < f.stat().st_mtime]
-            if old:
-                raise LedgerError(f"{o.name} is older than {', '.join(old)}: run pandoc again, for the output and the record")
     return check_keys(led, keys) + findings, notes
 
 

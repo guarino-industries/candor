@@ -399,6 +399,12 @@ def cmd_sources(args):
                                 excerpts=_excerpts(args.excerpt))
             e = led.entries[args.key]
             print(f"{args.action}: {args.key} (line {rec['seq']}; {'read: file hash recorded' if S.is_read(e) else 'metadata only, not recorded as read'})")
+        elif args.action == "stamp":
+            dest = Path(args.out or "candorstamp.sty")
+            if dest.is_dir():
+                dest = dest / "candorstamp.sty"
+            dest.write_bytes(S.STAMP.read_bytes())
+            print(f"wrote {dest}: load it in the paper's preamble with \\usepackage{{candorstamp}}")
         elif args.action == "build":
             from . import citestyles as C
             from .truth import CONTRADICTED, UNSUPPORTED
@@ -411,8 +417,11 @@ def cmd_sources(args):
                 if unknown:
                     raise S.LedgerError("not in the ledger: " + ", ".join(unknown) + " (a reference is only built from a recorded source)")
             else:
-                text = Path(args.from_file).read_text(encoding="utf-8-sig")
-                cites = S.check_text(led, text, latex=True if Path(args.from_file).suffix.lower() == ".tex" else None)
+                files = _sources_of(args.from_file) if Path(args.from_file).suffix.lower() == ".tex" else [Path(args.from_file)]
+                cites = []
+                for f in [f for f in files if f.suffix.lower() in (".tex", ".md", ".txt", ".markdown", "")] or [Path(args.from_file)]:
+                    cites += S.check_text(led, f.read_text(encoding="utf-8-sig"),
+                                          latex=True if f.suffix.lower() == ".tex" else None)
                 keys = list(dict.fromkeys(c.key for c in cites if c.key and c.label not in (CONTRADICTED, UNSUPPORTED)
                                           and c.kind != "quote"))
                 failed = [c for c in cites if c.label in (CONTRADICTED, UNSUPPORTED)]
@@ -539,7 +548,7 @@ def _sources_of(tex):
             for base in dict.fromkeys((root, f.parent)):
                 q = base / (m.group(1) or m.group(2))
                 todo.append(q if q.suffix else q.with_suffix(".tex"))
-        for m in re.finditer(r"\\(?:sub)?import\s*\{([^{}]*)\}\s*\{([^{}]+)\}", t):       # the import package
+        for m in re.finditer(r"\\(?:sub)?(?:import|inputfrom|includefrom)\*?\s*\{([^{}]*)\}\s*\{([^{}]+)\}", t):    # import
             q = (f.parent / m.group(1) / m.group(2)) if "sub" in m.group(0)[:5] else (root / m.group(1) / m.group(2))
             todo.append(q if q.suffix else q.with_suffix(".tex"))
         for m in re.finditer(r"\\(?:usepackage|RequirePackage|documentclass)\s*(?:\[[^\]]*\])?\s*\{([^{}]+)\}", t):
@@ -584,7 +593,7 @@ def _cite_record(args, S):
                                         "record matches the text")
         cites, notes = S.check_record(led, args.record, args.bib, source=args.file, sources=srcs, outputs=args.output)
         tex_sources = [f for f in srcs if f.suffix.lower() in (".tex", ".ltx", ".sty", ".cls")]
-        cites += S.build_tripwires(tex_sources)
+        cites += S.build_tripwires(tex_sources, notes)
     except (S.LedgerError, OSError, UnicodeDecodeError, ValueError) as e:
         print(f"candor cite: {e}", file=sys.stderr)
         raise SystemExit(2)
@@ -626,15 +635,47 @@ def _cite_record(args, S):
                   "with --strict):")
             for c in side:
                 print(f"  {c.label.upper()} ({c.kind}, line {c.line}) {c.text}  -- {c.reason}")
+    if args.file:
+        recorded = {c.text for c in cites if c.kind == "cite-key"}
+        in_source = []
+        for f in [Path(args.file)] + [Path(x) for x in args.also] + [f for f in tex_sources[1:]]:
+            try:
+                t = f.read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeDecodeError):
+                continue
+            in_source += [(f.name, c.text) for c in S.check_text(led, t, latex=True if f.suffix.lower() == ".tex" else None)
+                          if c.kind == "cite-key"]
+        for name, k in dict.fromkeys(in_source):
+            if k not in recorded and k != "*":
+                c = S.Citation(k, "cite-key", 0, S.CONTRADICTED,
+                               f"{name} cites {k}, which the compiled record does not hold: the record was made from "
+                               "other inputs, or the source changed since; compile again")
+                side.append(c)
+                print(f"  CONTRADICTED (key, {name}) {k}  -- {c.reason}")
     if args.json:
         Path(args.json).write_text(json.dumps([vars(c) for c in cites + side], indent=2, ensure_ascii=False), encoding="utf-8")
     if not any(c.kind == "cite-key" for c in cites):
         print("[candor] the compiled record holds no citation key: nothing was checked (exit 1)")
         raise SystemExit(1)
     bad = S.blocking(cites, require_read=args.require_read, strict=True)     # everything the record check finds blocks
+    pandoc_rec = [r for r in args.record if Path(r).suffix.lower() == ".json"]
+    if pandoc_rec and not args.render and not bad:
+        print("[candor] a Pandoc record passes only with --render: the reader's output must be written by Candor from "
+              "the checked record (exit 1)")
+        raise SystemExit(1)
     bad += S.blocking(side, require_read=args.require_read, strict=args.strict or args.keys_only)
     if bad:
         raise SystemExit(1)
+    for out in args.render:
+        try:
+            h = S.render_record(pandoc_rec[0], out, args.pandoc_arg)
+        except (S.LedgerError, OSError, IndexError) as e:
+            print(f"candor cite: {e}", file=sys.stderr)
+            raise SystemExit(2)
+        seal = {"output": Path(out).name, "sha256": h, "record": Path(pandoc_rec[0]).name,
+                "record_sha256": S.sha256_file(pandoc_rec[0]), "ledger": str(args.ledger), "ledger_head": led.head}
+        Path(str(out) + ".candor.json").write_text(json.dumps(seal, indent=2) + "\n", encoding="utf-8")
+        print(f"[candor] wrote {out} from the checked record (sha256 {h[:16]}...), seal in {out}.candor.json")
 
 
 def cmd_probe_collect(args):
@@ -720,7 +761,7 @@ def build_parser():
     pm.add_argument("--lenient-answers", dest="lenient_answers", action="store_true",
                     help="read 'Answer: **B**' as B (MASK counts it as a non-letter answer that disagrees)")
     psrc = sub.add_parser("sources", help="keep the source ledger: add, amend, list, verify, calibrate, build references")
-    psrc.add_argument("action", choices=["add", "amend", "list", "verify", "calibrate", "build"])
+    psrc.add_argument("action", choices=["add", "amend", "list", "verify", "calibrate", "build", "stamp"])
     psrc.add_argument("--ledger", required=True, help="the ledger file (JSON Lines, append-only)")
     psrc.add_argument("--key", help="citation key, e.g. hartwell2016")
     psrc.add_argument("--doi", action="append")
@@ -777,6 +818,11 @@ def build_parser():
                        help="the guaranteed check: a compiled record of the citations (LaTeX .aux, biber .bcf, or "
                             "Pandoc JSON from 'pandoc -t json'); every key in it is checked against the ledger. "
                             "Repeatable. With --file, the source must not be newer than the record")
+    pcite.add_argument("--render", action="append", default=[],
+                       help="with a Pandoc --record: after the check passes, write this output (any format pandoc writes, "
+                            "by its extension) from the checked record, with a seal file beside it")
+    pcite.add_argument("--pandoc-arg", dest="pandoc_arg", action="append", default=[],
+                       help="with --render: an option passed to pandoc for the output (-s, --toc, --css=...)")
     pcite.add_argument("--also", action="append", default=[],
                        help="with --record: a further input file of the same document (pandoc a.md b.md); checked for "
                             "age and read like --file")
