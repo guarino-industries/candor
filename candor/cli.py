@@ -676,6 +676,24 @@ def _cite_record(args, S):
                                "other inputs, or the source changed since; compile again")
                 side.append(c)
                 print(f"  CONTRADICTED (key, {name}) {k}  -- {c.reason}")
+        for r in [r for r in args.record if Path(r).suffix.lower() == ".json"]:
+            want = S.source_cite_sequence([args.file] + list(args.also))
+            try:
+                got = S.cite_sequence(json.loads(Path(r).read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                got = None
+            if want is None:
+                c = S.Citation(Path(r).name, "build", 0, S.NOT_CHECKED,
+                               "pandoc could not read the source here, so the order of its citations was not compared "
+                               "with the record's")
+            elif got != want:
+                c = S.Citation(Path(r).name, "build", 0, S.CONTRADICTED,
+                               f"the source cites {len(want)} time(s) in another order or with other keys than the record "
+                               f"({len(got or [])}): the record is not from this source as it is now; make it again")
+            else:
+                continue
+            side.append(c)
+            print(f"  {c.label.upper()} (build) {c.text}  -- {c.reason}")
     if args.json:
         Path(args.json).write_text(json.dumps([vars(c) for c in cites + side], indent=2, ensure_ascii=False), encoding="utf-8")
     if not any(c.kind == "cite-key" for c in cites):

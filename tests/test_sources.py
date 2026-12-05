@@ -1041,7 +1041,9 @@ def test_compiled_record():
     from candor import citestyles as C
     # These tests run without TeX or pandoc: the fresh BibTeX and pandoc runs the check makes are replaced by
     # ones that agree with the files written here. test_record_real_tools runs the real programs when present.
-    orig = (S._rerun_bibtex, S._rerun_citeproc, S.render_record)
+    orig = (S._rerun_bibtex, S._rerun_citeproc, S.render_record, S.source_cite_sequence)
+    S.source_cite_sequence = lambda files: None if not files else S.cite_sequence(   # the synthetic sources hold
+        json.load(open(Path(files[0]).with_suffix(".json")))) if Path(files[0]).with_suffix(".json").exists() else None  # no text
     S.render_record = lambda rec, out, args=(): (Path(out).write_text("output\n"), S.sha256_file(out))[1]
     S._rerun_bibtex = lambda led, root, tree: (Path(root).with_suffix(".bbl").read_text(), "")
     S._rerun_citeproc = lambda led, rec, src: (S._refs_div(json.load(open(rec))), "")
@@ -1346,7 +1348,7 @@ def test_compiled_record():
         os.utime(Path(d, "m2.tex"), (1000, 1000))
         code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, "m2.bcf")), "--file", str(Path(d, "m2.tex"))])
         check("record: a malformed .bcf is an input error", code == 2 and "not a readable .bcf" in err, err)
-        S._rerun_bibtex, S._rerun_citeproc, S.render_record = orig
+        S._rerun_bibtex, S._rerun_citeproc, S.render_record, S.source_cite_sequence = orig
         # the source-text reader: forms round 4 found unread (best effort)
         keys = lambda t, **k: [(c.text, c.label) for c in S.check_text(led, t, **k) if c.kind == "cite-key"]
         for name, t, want in (("Pandoc in-text @key", "As @fakeman2020 says, flow stops.", "fakeman2020"),
@@ -1606,6 +1608,18 @@ def test_record_real_pandoc():
                     code3, out3, err3 = _cli(["sources", "seal", str(Path(f, "p.html"))])
                     check("real R13 m2: 'sources seal' refuses an output edited after Candor wrote it",
                           code3 == 1 and "changed after" in out3, out3 + err3)
+                    src0 = Path(f, "p.md").read_text()
+                    Path(f, "p.md").write_text(src0.replace("Text [@vorland2012].", "Text [@vorland2012]. Again [@vorland2012]."))
+                    os.utime(Path(f, "p.md"), (Path(f, "p.json").stat().st_mtime - 5,) * 2)
+                    code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
+                                              str(Path(f, "p.md")), "--render", str(Path(f, "p7.html"))])
+                    check("real R16: a source whose citations moved since the record (same keys) is contradicted",
+                          code3 == 1 and "another order" in out3 and not Path(f, "p7.html").exists(), out3 + err3)
+                    Path(f, "p.md").write_text(src0)
+                    os.utime(Path(f, "p.md"), (Path(f, "p.json").stat().st_mtime - 5,) * 2)
+                    code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
+                                              str(Path(f, "p.md")), "--render", str(Path(f, "p7.opml"))])
+                    check("real R16: OPML output (drops text outside headings) is refused", code3 == 2, out3 + err3)
                     Lc = os.path.join(d, "amended.jsonl")
                     for suf in ("", ".head"):
                         if os.path.exists(L + suf):

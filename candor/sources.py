@@ -2128,8 +2128,8 @@ _RENDER_OK = {"-s": False, "--standalone": False, "--toc": False, "--table-of-co
               "--columns": True, "--highlight-style": True, "--no-highlight": False, "--mathjax": False,
               "--katex": False, "--mathml": False, "--section-divs": False, "--top-level-division": True,
               "--shift-heading-level-by": True, "--eol": True, "--dpi": True, "--pdf-engine": True, "--ascii": False}
-_RENDER_DATA = {"json", "native", "bibtex", "biblatex", "csljson", "ipynb", "chunkedhtml"}
-_RENDER_DATA_EXT = {".json", ".native", ".bib", ".ipynb", ".yaml", ".yml"}
+_RENDER_DATA = {"json", "native", "bibtex", "biblatex", "csljson", "ipynb", "chunkedhtml", "opml"}
+_RENDER_DATA_EXT = {".json", ".native", ".bib", ".ipynb", ".yaml", ".yml", ".opml"}   # OPML drops text outside headings
 
 
 def check_render_args(args, output=None):
@@ -2198,6 +2198,44 @@ def check_seal(output, ledger=None):
         raise LedgerError("the seal does not list the keys the output cites; render it again")
     return (f"matches its seal (record {rec.name}); none of its {len(d['keys'])} source(s) changed in the ledger since"
             + ("" if hashes[-1] == d["ledger_head"] else " (other sources were added or amended)"))
+
+
+def cite_sequence(doc):
+    """The citation keys of a Pandoc document's body (its Cite elements), in reading order."""
+    out = []
+
+    def walk(x):
+        if isinstance(x, list):
+            for y in x:
+                walk(y)
+        elif isinstance(x, dict):
+            if x.get("t") == "Cite":
+                out.extend(c.get("citationId") for c in x["c"][0])
+                walk(x["c"][1])
+            else:
+                for k, v in x.items():
+                    if k != "meta":
+                        walk(v)
+    walk(doc.get("blocks", doc))
+    return out
+
+
+def source_cite_sequence(files):
+    """The citation keys pandoc itself reads from the source files (without citeproc), in order, or None
+    when pandoc is not installed or cannot read them."""
+    import shutil
+    import subprocess
+    exe = shutil.which("pandoc")
+    if not exe:
+        return None
+    r = subprocess.run([exe, "-t", "json"] + [str(Path(f).resolve()) for f in files], capture_output=True, timeout=300,
+                       stdin=subprocess.DEVNULL, cwd=str(Path(files[0]).resolve().parent))
+    if r.returncode != 0:
+        return None
+    try:
+        return cite_sequence(json.loads(r.stdout.decode("utf-8")))
+    except ValueError:
+        return None
 
 
 def render_record(record, output, extra_args=()):
