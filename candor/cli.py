@@ -690,12 +690,13 @@ def _cite_record(args, S):
         raise SystemExit(1)
     for out in args.render:
         try:
-            S.check_render_args(args.pandoc_arg)
-            h = S.render_record(pandoc_rec[0], out, args.pandoc_arg)
+            h = S.render_record(pandoc_rec[0], out, S.check_render_args(args.pandoc_arg, out))
         except (S.LedgerError, OSError, IndexError) as e:
             print(f"candor cite: {e}", file=sys.stderr)
             raise SystemExit(2)
-        seal = {"output": Path(out).name, "sha256": h, "record": Path(pandoc_rec[0]).name, "pandoc_args": args.pandoc_arg,
+        seal = {"output": Path(out).name, "sha256": h, "pandoc_args": args.pandoc_arg,
+                "record": os.path.relpath(Path(pandoc_rec[0]).resolve(), Path(out).resolve().parent),
+                "keys": sorted({c.key for c in cites if getattr(c, "key", None)}),
                 "record_sha256": S.sha256_file(pandoc_rec[0]), "ledger": str(args.ledger), "ledger_head": led.head}
         Path(str(out) + ".candor.json").write_text(json.dumps(seal, indent=2) + "\n", encoding="utf-8")
         print(f"[candor] wrote {out} from the checked record (sha256 {h[:16]}...), seal in {out}.candor.json")

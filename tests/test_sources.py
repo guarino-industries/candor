@@ -1564,6 +1564,33 @@ def test_record_real_pandoc():
                                               str(Path(f, "p.md")), "--render", str(Path(f, "p3.html")), "--pandoc-arg=-s"])
                     check("real R13: a layout option (-s) is allowed with --render", code3 == 0 and Path(f, "p3.html").exists(),
                           out3 + err3)
+                    for bad in (["--pandoc-arg=--biblio=mine.bib", "--pandoc-arg=--citepr"], ["--pandoc-arg=-sC"],
+                                ["--pandoc-arg=--bibli=mine.bib"], ["--pandoc-arg=-"], ["--pandoc-arg=-sM", "--pandoc-arg=x=y"],
+                                ["--pandoc-arg=--metadata-f=m.yaml"], ["--pandoc-arg=-t", "--pandoc-arg=markdown"],
+                                ["--pandoc-arg=--to=csljson"], ["--pandoc-arg=--to=bibtex"]):
+                        code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
+                                                  str(Path(f, "p.md")), "--render", str(Path(f, "p4.html"))] + bad)
+                        check(f"real R14: --render refuses {' '.join(bad)} (abbreviations, bundles, stdin, formats with "
+                              "no bibliography)", code3 == 2 and not Path(f, "p4.html").exists(), out3 + err3)
+                    code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
+                                              str(Path(f, "p.md")), "--render", str(Path(f, "p5.md"))])
+                    check("real R14: a .md output (citations left unrendered) is refused", code3 == 2, out3 + err3)
+                    Path(f, "dist").mkdir()
+                    code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
+                                              str(Path(f, "p.md")), "--render", str(Path(f, "dist", "p.html"))])
+                    check("real R14: an output in another folder is rendered", code3 == 0, out3 + err3)
+                    code3, out3, err3 = _cli(["sources", "seal", str(Path(f, "dist", "p.html")), "--ledger", L])
+                    check("real R14: its seal finds the record in the other folder", code3 == 0 and "matches" in out3, out3 + err3)
+                    rec_bytes = Path(f, "p.json").read_bytes()
+                    Path(f, "p.json").write_bytes(rec_bytes + b"\n")
+                    code3, out3, err3 = _cli(["sources", "seal", str(Path(f, "dist", "p.html"))])
+                    check("real R14 m1: the seal of an output in another folder sees the record change",
+                          code3 == 1 and "has changed" in out3, out3 + err3)
+                    Path(f, "p.json").rename(Path(f, "p.json.moved"))
+                    code3, out3, err3 = _cli(["sources", "seal", str(Path(f, "dist", "p.html"))])
+                    check("real R14 m1: a missing record fails the seal", code3 == 1 and "not where" in out3, out3 + err3)
+                    Path(f, "p.json.moved").rename(Path(f, "p.json"))
+                    Path(f, "p.json").write_bytes(rec_bytes)
                     code3, out3, err3 = _cli(["sources", "seal", str(Path(f, "p.html")), "--ledger", L])
                     check("real R13 m2: 'sources seal' confirms an output written by --render", code3 == 0 and "matches" in out3,
                           out3 + err3)
@@ -1571,6 +1598,16 @@ def test_record_real_pandoc():
                     code3, out3, err3 = _cli(["sources", "seal", str(Path(f, "p.html"))])
                     check("real R13 m2: 'sources seal' refuses an output edited after Candor wrote it",
                           code3 == 1 and "changed after" in out3, out3 + err3)
+                    Lc = os.path.join(d, "amended.jsonl")
+                    for suf in ("", ".head"):
+                        if os.path.exists(L + suf):
+                            shutil.copy(L + suf, Lc + suf)
+                    code3, out3, err3 = _cli(["cite", "--ledger", Lc, "--record", str(Path(f, "p.json")), "--file",
+                                              str(Path(f, "p.md")), "--render", str(Path(f, "p6.html"))])
+                    S.Ledger.load(Lc).amend("vorland2012", "title page", meta={"year": "2013"})
+                    code3, out3, err3 = _cli(["sources", "seal", str(Path(f, "p6.html")), "--ledger", Lc])
+                    check("real R14 M: the seal fails once a source the output cites is amended in the ledger",
+                          code3 == 1 and "vorland2012 changed" in out3, out3 + err3)
             f = Path(d, "ok")
             Path(f, "ch2.md").write_text("More [@vorland2012].\n")
             for name, inputs, opts in (("-M lang=de", ["p.md"], ["-M", "lang=de"]), ("two input files", ["p.md", "ch2.md"], [])):

@@ -2122,45 +2122,88 @@ def _rerun_citeproc(led, record, source):
             return None, f"pandoc wrote no readable JSON ({e})"
 
 
-_RENDER_REFUSED = ("--citeproc", "-C", "--bibliography", "--csl", "--citation-abbreviations", "-M", "--metadata",
-                   "--metadata-file", "--filter", "-F", "--lua-filter", "-L", "-d", "--defaults", "--natbib",
-                   "--biblatex", "--include-in-header", "-H", "--include-before-body", "-B", "--include-after-body",
-                   "-A", "--resource-path", "--data-dir", "-f", "--from", "-r", "--read", "-o", "--output", "--file-scope")
+_RENDER_OK = {"-s": False, "--standalone": False, "--toc": False, "--table-of-contents": False, "--toc-depth": True,
+              "-N": False, "--number-sections": False, "-t": True, "--to": True, "--template": True, "-V": True,
+              "--variable": True, "-c": True, "--css": True, "--embed-resources": False, "--wrap": True,
+              "--columns": True, "--highlight-style": True, "--no-highlight": False, "--mathjax": False,
+              "--katex": False, "--mathml": False, "--section-divs": False, "--top-level-division": True,
+              "--shift-heading-level-by": True, "--eol": True, "--dpi": True, "--pdf-engine": True, "--ascii": False}
+_RENDER_FORMATS = {"html", "html4", "html5", "latex", "docx", "odt", "epub", "epub2", "epub3", "plain", "pdf",
+                   "context", "rtf", "beamer", "revealjs", "slidy", "dzslides", "s5", "slideous", "ms", "man", "texinfo",
+                   "asciidoc", "rst", "org", "mediawiki", "dokuwiki", "jira", "textile", "icml", "opendocument"}
+_RENDER_EXT = {".html": "html", ".htm": "html", ".xhtml": "html", ".tex": "latex", ".docx": "docx", ".odt": "odt",
+               ".epub": "epub", ".txt": "plain", ".pdf": "pdf", ".rtf": "rtf", ".rst": "rst", ".org": "org",
+               ".adoc": "asciidoc", ".texi": "texinfo", ".ms": "ms", ".fodt": "opendocument"}
 
 
-def check_render_args(args):
-    """Refuse pandoc options that would make --render write something other than the checked record: a second
-    citeproc run, another bibliography or style, metadata, filters, defaults files, included files or another
-    input. Layout options (--standalone, --toc, -t, --template and the like) are allowed."""
-    for a in args or ():
-        name = a.split("=", 1)[0]
-        short = name[:2] if name.startswith("-") and not name.startswith("--") else name
-        if name in _RENDER_REFUSED or short in _RENDER_REFUSED:
-            raise LedgerError(f"--pandoc-arg {a} is not allowed with --render: the output must be the checked record "
-                              "as it is (no second citeproc run, bibliography, style, metadata, filter, defaults "
-                              "file, included file or other input)")
-        if not name.startswith("-"):
-            raise LedgerError(f"--pandoc-arg {a} is not an option; give options as --name=value")
+def check_render_args(args, output=None):
+    """Only layout options may be given to pandoc with --render, spelled out in full (pandoc also accepts
+    abbreviations and bundled short flags, so anything not on the list is refused). The output format must
+    print the bibliography (not Markdown, JSON, BibTeX or CSL-JSON, which leave citations to a later run).
+    Returns the arguments to pass, as separate words."""
+    out, args, fmt = [], list(args or ()), None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        name, eq, val = a.partition("=")
+        if name not in _RENDER_OK:
+            raise LedgerError(f"--pandoc-arg {a} is not allowed with --render: only layout options, written out in "
+                              f"full, may be given ({', '.join(sorted(_RENDER_OK))}); the output must be the checked "
+                              "record as it is")
+        if _RENDER_OK[name] and not eq:
+            if i + 1 >= len(args):
+                raise LedgerError(f"--pandoc-arg {a} needs a value (give it as {a}=value)")
+            i += 1
+            val, eq = args[i], "="
+        if eq and not _RENDER_OK[name]:
+            raise LedgerError(f"--pandoc-arg {a}: {name} takes no value")
+        if name in ("-t", "--to"):
+            fmt = re.split(r"[+-]", val, maxsplit=1)[0]
+        out += [name, val] if eq else [name]
+        i += 1
+    if fmt is None and output is not None:
+        fmt = _RENDER_EXT.get(Path(output).suffix.lower())
+        if fmt is None:
+            raise LedgerError(f"{Path(output).name}: give the output format with --pandoc-arg=-t=FORMAT, or use an "
+                              f"extension pandoc maps to a format that prints the bibliography ({', '.join(sorted(_RENDER_EXT))})")
+    if fmt is not None and fmt not in _RENDER_FORMATS:
+        raise LedgerError(f"output format {fmt} does not print the bibliography (it leaves the citations to a later "
+                          f"run); use one of {', '.join(sorted(_RENDER_FORMATS))}")
+    return out
 
 
 def check_seal(output, ledger=None):
     """Check an output written by 'cite --render' against its seal: the output and the record must have the
-    hashes the seal holds, and (with a ledger) the ledger must still contain the head it was checked at."""
+    hashes the seal holds; with a ledger, the ledger must hold the head the output was checked at, and no
+    source the output cites may have been amended since (the output would print the old details)."""
     seal = Path(str(output) + ".candor.json")
     if not seal.exists():
         raise LedgerError(f"no seal {seal.name}: this output was not written by 'candor cite --render'")
     d = json.loads(seal.read_text(encoding="utf-8"))
     if sha256_file(output) != d.get("sha256"):
         raise LedgerError("the output was changed after Candor wrote it")
-    rec = Path(output).resolve().parent / d.get("record", "")
-    if rec.is_file() and sha256_file(rec) != d.get("record_sha256"):
+    rec = (Path(output).resolve().parent / d.get("record", "")).resolve()
+    if not rec.is_file():
+        raise LedgerError(f"the record {d.get('record')} is not where the seal says, so it cannot be compared")
+    if sha256_file(rec) != d.get("record_sha256"):
         raise LedgerError(f"{rec.name} has changed since the output was written from it")
-    if ledger:
-        Ledger.load(ledger)                                            # verifies the chain
-        heads = {_line_hash(x) for x in Path(ledger).read_text(encoding="utf-8").splitlines() if x.strip()}
-        if d.get("ledger_head") not in heads:
-            raise LedgerError("the ledger does not hold the head this output was checked at")
-    return f"matches its seal (record {d.get('record')}, ledger head {str(d.get('ledger_head'))[:12]})"
+    if not ledger:
+        return (f"matches its seal (record {rec.name}); give --ledger to check that its sources have not changed "
+                "since")
+    Ledger.load(ledger)                                                # verifies the chain
+    lines = [x for x in Path(ledger).read_text(encoding="utf-8").splitlines() if x.strip()]
+    hashes = [_line_hash(x) for x in lines]
+    if d.get("ledger_head") not in hashes:
+        raise LedgerError("the ledger does not hold the head this output was checked at")
+    later = {json.loads(x).get("key") for x in lines[hashes.index(d["ledger_head"]) + 1:]}
+    changed = sorted(later & set(d.get("keys") or []))
+    if changed:
+        raise LedgerError(f"{', '.join(changed)} changed in the ledger after this output was written; check and "
+                          "render it again")
+    if "keys" not in d:
+        raise LedgerError("the seal does not list the keys the output cites; render it again")
+    return (f"matches its seal (record {rec.name}); none of its {len(d['keys'])} source(s) changed in the ledger since"
+            + ("" if hashes[-1] == d["ledger_head"] else " (other sources were added or amended)"))
 
 
 def render_record(record, output, extra_args=()):
