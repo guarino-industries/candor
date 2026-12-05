@@ -17,6 +17,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from candor import sources as S
+from candor import cli as _CL
 from candor.truth import CONTRADICTED, NOT_CHECKED, UNSUPPORTED, VERIFIED
 
 PASSED, FAILED = [], []
@@ -1041,7 +1042,10 @@ def test_compiled_record():
     from candor import citestyles as C
     # These tests run without TeX or pandoc: the fresh BibTeX and pandoc runs the check makes are replaced by
     # ones that agree with the files written here. test_record_real_tools runs the real programs when present.
-    orig = (S._rerun_bibtex, S._rerun_citeproc, S.render_record, S.source_doc)
+    orig = (S._rerun_bibtex, S._rerun_citeproc, S.render_record, S.source_doc, S.recompile_latex)
+    S.recompile_latex = lambda src, aux: (   # the synthetic papers are not real LaTeX: the record's own citations
+        [k.strip() for a in S.aux_tree(aux) for c, arg, _ in S._aux_items(a) if c in ("citation", "abx@aux@cite")
+         for k in arg.split(",") if k.strip()], [Path(f).resolve() for f in _CL._sources_of(src)])
     S.source_doc = lambda files, read_args=(): (json.load(open(Path(files[0]).with_suffix(".json")))   # the synthetic
                                                 if Path(files[0]).with_suffix(".json").exists() else None)  # sources hold no text
     S.render_record = lambda rec, out, args=(): (Path(out).write_text("output\n"), S.sha256_file(out))[1]
@@ -1350,7 +1354,7 @@ def test_compiled_record():
         os.utime(Path(d, "m2.tex"), (1000, 1000))
         code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, "m2.bcf")), "--file", str(Path(d, "m2.tex"))])
         check("record: a malformed .bcf is an input error", code == 2 and "not a readable .bcf" in err, err)
-        S._rerun_bibtex, S._rerun_citeproc, S.render_record, S.source_doc = orig
+        S._rerun_bibtex, S._rerun_citeproc, S.render_record, S.source_doc, S.recompile_latex = orig
         # the source-text reader: forms round 4 found unread (best effort)
         keys = lambda t, **k: [(c.text, c.label) for c in S.check_text(led, t, **k) if c.kind == "cite-key"]
         for name, t, want in (("Pandoc in-text @key", "As @fakeman2020 says, flow stops.", "fakeman2020"),
@@ -1458,13 +1462,45 @@ def test_record_real_tools():
                             ("u3", "\\iffalse \\ifthenelse{a}{b}{c} \\fi \\cite{ghost2020} "),
                             ("u4", "\\iffalse \\newif\\ifold x \\fi \\cite{ghost2020} "),
                             ("u5", "\\begin{verbatim}\n50% \\end{verbatim}\n\\cite{ghost2020}\n\\begin{verbatim}\nz\n\\end{verbatim}\n")):
-            code, out, err = latex(name, {"p.tex": doc, "refs.bib": built})
-            Path(d, name, "p.tex").write_text(doc.replace("\\bibliographystyle", extra + "\\bibliographystyle"))
+            doc_u = doc.replace("\\usepackage{candorstamp}", "\\usepackage{candorstamp}\\usepackage{url}\\usepackage{ifthen}")
+            code, out, err = latex(name, {"p.tex": doc_u, "refs.bib": built})
+            Path(d, name, "p.tex").write_text(doc_u.replace("\\bibliographystyle", extra + "\\bibliographystyle"))
             os.utime(Path(d, name, "p.tex"), (Path(d, name, "p.aux").stat().st_mtime - 5,) * 2)
             code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, name, "p.aux")), "--file",
                                    str(Path(d, name, "p.tex"))])
             check(f"real R20 M1/M2: a citation added next to inert-looking text ({name}) still counts",
                   code == 1 and "ghost2020" in out, out + err)
+        pre = "\\documentclass{article}\\usepackage{candorstamp}"
+        tail = "\\bibliographystyle{plain}\\bibliography{refs}\\end{document}\n"
+        faithful = {
+            "let": (pre + "\\let\\ifdraftmode\\iffalse\\begin{document}A \\cite{vorland2012}. \\ifdraftmode TODO\\fi "
+                    "B \\cite{brightwater2015}." + tail, {}),
+            "cin": (pre + "\\begin{document}A \\cite{vorland2012} \\cite{brightwater2015}.\n%\\input{oldsec}\n" + tail,
+                    {"oldsec.tex": "Old \\cite{ghost2020}.\n"}),
+            "dbs": (pre + "\\begin{document}\\begin{tabular}{l}a \\cite{vorland2012} \\\\% \\cite{ghost2020} dropped\n"
+                    "\\end{tabular} \\cite{brightwater2015}" + tail, {}),
+            "mac": (pre + "\\newcommand{\\see}[1]{(see \\cite{#1})}\\begin{document}\\see{vorland2012} \\see{brightwater2015}"
+                    + tail, {}),
+            "sty": (pre + "\\usepackage{mymac}\\begin{document}\\refto{vorland2012} \\refto{brightwater2015}" + tail,
+                    {"mymac.sty": "\\newcommand{\\refto}[1]{\\cite{#1}}\n\\newif\\ifanon\n"}),
+        }
+        for name, (src, extra_files) in faithful.items():
+            code, out, err = latex("f" + name, {"p.tex": src, "refs.bib": built, **extra_files})
+            check(f"real R21: a faithful paper ({name}) passes, LaTeX itself reading its citations", code == 0, out + err)
+        stale = {"let": ("A \\cite{vorland2012}. \\ifdraftmode", "A \\cite{vorland2012}. Prior \\cite{ghost2020}. \\ifdraftmode"),
+                 "cin": ("\\cite{brightwater2015}.\n%\\input{oldsec}", "\\cite{brightwater2015}.\n\\input{oldsec}"),
+                 "dbs": ("\\end{tabular} \\cite{brightwater2015}", "\\end{tabular} x\\\\% \\cite{brightwater2015}\n")}
+        for name, (old, new) in stale.items():
+            f = Path(d, "f" + name)
+            t = Path(f, "p.tex").read_text()
+            assert old in t, (name, t)
+            Path(f, "p.tex").write_text(t.replace(old, new))
+            os.utime(Path(f, "p.tex"), (Path(f, "p.aux").stat().st_mtime - 5,) * 2)
+            if Path(f, "oldsec.tex").exists():
+                os.utime(Path(f, "oldsec.tex"), (Path(f, "p.aux").stat().st_mtime - 5,) * 2)
+            code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.aux")), "--file", str(Path(f, "p.tex"))])
+            check(f"real R21: a source changed after the build ({name}), date put back, is contradicted",
+                  code == 1 and "compiled now" in out, out + err)
         code, out, err = latex("sw", {"p.tex": doc, "refs.bib": built})
         Path(d, "sw", "p.tex").write_text(doc.replace("\\cite{vorland2012} and ", ""))
         os.utime(Path(d, "sw", "p.tex"), (Path(d, "sw", "p.aux").stat().st_mtime - 5,) * 2)

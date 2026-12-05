@@ -604,12 +604,18 @@ def _cite_record(args, S):
         for r in args.record + args.bib:
             if not Path(r).exists():
                 raise S.LedgerError(f"{r}: no such file")
+        latex_run, aux_recs = None, [r for r in args.record if Path(r).suffix.lower() == ".aux"]
         if args.file:
             srcs = []
             for src in [args.file] + args.also:
                 if not Path(src).exists():
                     raise S.LedgerError(f"{src}: no such file")
-                srcs += _sources_of(src) if Path(src).suffix.lower() == ".tex" else [Path(src)]
+            if aux_recs:                                 # LaTeX itself reads the source: what it cites, what it inputs
+                latex_run = S.recompile_latex(args.file, aux_recs[0])
+                srcs = [Path(args.file).resolve()] + latex_run[1] + [Path(x).resolve() for x in args.also]
+            else:
+                for src in [args.file] + args.also:
+                    srcs += _sources_of(src) if Path(src).suffix.lower() == ".tex" else [Path(src)]
             srcs = list(dict.fromkeys(srcs))
             for r in args.record:
                 newer = [f for f in srcs if Path(r).stat().st_mtime < f.stat().st_mtime]
@@ -683,16 +689,6 @@ def _cite_record(args, S):
         if src_doc is not None:                      # pandoc's own reading: no comments, code or verbatim text
             name = Path(args.file).name if not args.also else "the source files"
             in_source = [(name, k) for k in S.source_keys(src_doc)]
-        else:
-            for f in [Path(args.file)] + [Path(x) for x in args.also] + [f for f in tex_sources[1:]]:
-                try:
-                    t = f.read_text(encoding="utf-8-sig")
-                except (OSError, UnicodeDecodeError):
-                    continue
-                tex = f.suffix.lower() in (".tex", ".ltx")
-                in_source += [(f.name, c.text) for c in S.check_text(led, S.strip_latex_inert(t) if tex else t,
-                                                                         latex=True if tex else None)
-                              if c.kind == "cite-key"]
         for name, k in dict.fromkeys(in_source):
             if k not in recorded and k != "*":
                 c = S.Citation(k, "cite-key", 0, S.CONTRADICTED,
@@ -700,15 +696,24 @@ def _cite_record(args, S):
                                "other inputs, or the source changed since; compile again")
                 side.append(c)
                 print(f"  CONTRADICTED (key, {name}) {k}  -- {c.reason}")
-        src_keys = {k for _, k in in_source}
-        if not pandoc_recs and "*" not in src_keys:  # LaTeX: a key the record holds that the source no longer cites
-            for k in sorted(recorded - src_keys):
-                c = S.Citation(k, "cite-key", 0, S.CONTRADICTED,
-                               f"the compiled record cites {k}, which the source files no longer cite: the source "
-                               "changed since the last LaTeX run (or the citation is made by a macro from outside the "
-                               "paper's folder); compile again")
+        if latex_run is not None:                    # the citations LaTeX writes from the source as it is now
+            rec_keys = [k.strip() for a in S.aux_tree(aux_recs[0]) for c, arg, _ in S._aux_items(a)
+                        if c in ("citation", "abx@aux@cite") for k in arg.split(",") if k.strip()]
+            now = latex_run[0]
+            if now != rec_keys:
+                added = sorted(set(now) - set(rec_keys))
+                gone = sorted(set(rec_keys) - set(now))
+                what = "; ".join(x for x in (f"the source now cites {', '.join(added)}, which the record does not hold"
+                                             if added else "",
+                                             f"the record cites {', '.join(gone)}, which the source no longer cites"
+                                             if gone else "",
+                                             "the same keys in another order or number" if not added and not gone else "")
+                                 if x)
+                c = S.Citation(Path(aux_recs[0]).name, "build", 0, S.CONTRADICTED,
+                               f"compiled now, the source gives other citations than the record ({what}): the source "
+                               "changed since the last LaTeX run; compile again")
                 side.append(c)
-                print(f"  CONTRADICTED (key, record) {k}  -- {c.reason}")
+                print(f"  CONTRADICTED (build) {c.text}  -- {c.reason}")
         for r in pandoc_recs:
             try:
                 rec_doc = json.loads(Path(r).read_text(encoding="utf-8"))

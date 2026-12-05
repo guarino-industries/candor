@@ -1954,6 +1954,78 @@ def aux_tree(path, _seen=None):
     return _seen
 
 
+_BUILD_OUTPUTS = {".aux", ".toc", ".lof", ".lot", ".out", ".bbl", ".blg", ".log", ".nav", ".snm", ".vrb", ".fls",
+                  ".fdb_latexmk", ".synctex", ".idx", ".ind", ".ilg", ".glo", ".gls", ".bcf", ".run.xml", ".pdf", ".dvi",
+                  ".xdv"}
+
+
+def recompile_latex(source, record_aux):
+    """One draft LaTeX run of the source as it is now, into a temporary folder (the paper's files are only
+    read), with the engine the record's .log names. Returns (citations, inputs): the keys LaTeX writes to its
+    .aux files, in order (\\citation and biblatex's \\abx@aux@cite), and the files of the paper's folder it
+    read. LaTeX itself decides what is a citation (comments, conditionals, macros, \\input), so nothing is
+    guessed. Raises LedgerError when no engine is installed or the source does not compile."""
+    import shutil
+    import subprocess
+    import tempfile
+    src = Path(source).resolve()
+    rec = Path(record_aux).resolve()
+    log = rec.with_suffix(".log")
+    head = log.read_text(encoding="utf-8", errors="replace")[:400] if log.exists() else ""
+    dvi = bool(re.search(r"Output written on \S+\.dvi", log.read_text(encoding="utf-8", errors="replace"))) \
+        if log.exists() else False
+    if "XeTeX" in head:
+        cmd = ["xelatex", "-no-pdf"]
+    elif "LuaHBTeX" in head or "LuaTeX" in head:
+        cmd = ["lualatex", "--draftmode"]
+    else:
+        cmd = ["latex" if dvi else "pdflatex", "-draftmode"]
+    exe = shutil.which(cmd[0])
+    if not exe:
+        raise LedgerError(f"{cmd[0]} is not installed where the check runs, so the source cannot be compiled to "
+                          "compare its citations with the record's")
+    folder = src.parent
+    with tempfile.TemporaryDirectory() as t:
+        t = Path(t)
+        for dp, dns, _ in os.walk(folder):              # \\include writes its .aux beside the part, so the
+            dns[:] = [x for x in dns if not x.startswith(".")]   # folders are mirrored (no file is copied)
+            rel = Path(dp).relative_to(folder)
+            if len(rel.parts) <= 6:
+                (t / rel).mkdir(parents=True, exist_ok=True)
+        env = {**os.environ, "openout_any": "p", "shell_escape": "f",
+               "TEXINPUTS": str(STAMP.parent) + os.pathsep + os.environ.get("TEXINPUTS", "")}
+        if not env["TEXINPUTS"].endswith(os.pathsep):
+            env["TEXINPUTS"] += os.pathsep
+        try:
+            r = subprocess.run([exe, cmd[1], "-interaction=nonstopmode", "-no-shell-escape", "-recorder",
+                                "-output-directory=" + str(t), "-jobname=" + rec.stem, src.name],
+                               cwd=str(folder), env=env, capture_output=True, timeout=600, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise LedgerError(f"{cmd[0]} could not be run on {src.name} ({e})")
+        aux = t / (rec.stem + ".aux")
+        flog = (t / (rec.stem + ".log")).read_text(encoding="utf-8", errors="replace") if (t / (rec.stem + ".log")).exists() else ""
+        if not aux.exists() or "Emergency stop" in flog or "Fatal error" in flog or "job aborted" in flog:
+            m = re.search(r"^! .*$", flog, re.M)
+            raise LedgerError(f"{src.name} does not compile here with {cmd[0]} ({m.group(0) if m else 'no .aux written'}), "
+                              "so its citations cannot be compared with the record's")
+        keys = [arg for a in aux_tree(aux) for c, arg, _ in _aux_items(a) if c in ("citation", "abx@aux@cite")]
+        inputs = []
+        fls = t / (rec.stem + ".fls")
+        for line in (fls.read_text(encoding="utf-8", errors="replace").splitlines() if fls.exists() else []):
+            if not line.startswith("INPUT "):
+                continue
+            f = Path(line[6:].strip())
+            f = (folder / f) if not f.is_absolute() else f
+            try:
+                f = f.resolve()
+                f.relative_to(folder)
+            except (ValueError, OSError):
+                continue                                  # the distribution's files, or the temporary folder
+            if f.suffix.lower() not in _BUILD_OUTPUTS and f.is_file() and f not in inputs:
+                inputs.append(f)
+    return [k.strip() for k in ",".join(keys).split(",") if k.strip()], inputs
+
+
 def _rerun_bibtex(led, root, tree):
     """BibTeX run again on the paper's own .aux files, with the ledger's own build as the only bibliography
     and the TeX distribution's styles only (no file of the paper's folder, no personal texmf tree). Returns
@@ -2347,56 +2419,6 @@ def source_keys(src_doc):
                     walk(v)
         walk(nc)
     return keys
-
-
-_TEX_IFS = ("if", "ifx", "ifcat", "ifnum", "ifdim", "ifodd", "ifvmode", "ifhmode", "ifmmode", "ifinner", "ifvoid",
-            "ifhbox", "ifvbox", "ifeof", "iftrue", "iffalse", "ifcase", "ifdefined", "ifcsname", "iffontchar",
-            "ifincsname", "ifpdfprimitive", "ifpdfabsnum", "ifpdfabsdim", "ifpdf", "ifluatex", "ifxetex", "ifpdftex",
-            "ifvtex", "ifeTeX", "ifPDFTeX", "ifLuaTeX", "ifXeTeX", "if@twocolumn", "if@twoside", "if@filesw")
-
-
-def strip_latex_inert(text):
-    """LaTeX text without what TeX never reads as a citation: verbatim and comment environments, \\verb,
-    % comments (a % inside \\url, \\href or \\path is a character), and the \\iffalse branch up to its \\else or
-    \\fi. Only TeX's conditionals and those the text declares with \\newif count as nested; anything else that
-    begins with \\if (\\iff, \\ifthenelse) does not. A reading of the source, not TeX: when unsure it keeps the
-    text, so a citation is read rather than dropped."""
-    def blank(t, a, b):
-        return t[:a] + re.sub(r"[^\n]", " ", t[a:b]) + t[b:]
-    spans = _comment_spans(text)
-    for m in reversed(list(re.finditer(r"\\begin\{(verbatim\*?|Verbatim|comment|lstlisting|minted)\}", text))):
-        if any(x <= m.start() < y for x, y in spans):
-            continue                                       # named in a comment, not begun
-        e = text.find("\\end{" + m.group(1) + "}", m.end())
-        if e >= 0:
-            text = blank(text, m.start(), e + len(m.group(1)) + 6)
-    text = re.sub(r"\\verb\*?([^a-zA-Z\s*])[^\n]*?\1", lambda m: " " * len(m.group(0)), text)
-    for a, b in reversed(_comment_spans(text)):
-        text = blank(text, a, b)
-    declared = set(re.findall(r"\\newif\s*\\(if[a-zA-Z@]+)", text))
-    known = set(_TEX_IFS) | declared
-    out, i = [], 0
-    for m in re.finditer(r"\\iffalse(?![a-zA-Z@])", text):
-        if m.start() < i:
-            continue
-        depth, j = 0, None
-        for t in re.finditer(r"(\\newif\s*)?\\(if[a-zA-Z@]*|else|fi)(?![a-zA-Z@])", text[m.end():]):
-            w = t.group(2)
-            if t.group(1):
-                continue                                   # \newif\ifname declares, it does not open
-            if w in ("fi", "else") and depth == 0:
-                j = m.end() + t.end()
-                break
-            if w == "fi":
-                depth -= 1
-            elif w != "else" and w in known:
-                depth += 1
-        if j is None:
-            continue                                       # no end found: keep the text
-        out.append(text[i:m.start()])
-        i = j
-    out.append(text[i:])
-    return "".join(out)
 
 
 def render_record(record, output, extra_args=()):
