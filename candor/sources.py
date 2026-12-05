@@ -651,9 +651,14 @@ def arxiv_name(name):
 def _preprint_container(c):
     """A journal field that names arXiv itself ('arXiv', 'arXiv:ID', 'arXiv preprint arXiv:ID', 'arXiv e-prints',
     DBLP's 'CoRR'): the record is the preprint, not a published article."""
-    w = fold(c).split()
-    return "corr" in w or any(x.startswith("arxiv") for x in w) or "e prints" in " ".join(w) \
-        or "e print" in " ".join(w)
+    raw = " ".join(str(c or "").split())
+    if raw == "CoRR" or re.fullmatch(r"CoRR,? abs/\S+", raw) or re.fullmatch(r"Computing Research Repository \(CoRR\)",
+                                                                             raw, re.I):
+        return True                     # DBLP writes CoRR in that case; 'CORR' and 'J. Corr. Sci.' are journals
+    if re.fullmatch(r"arxiv\s*\[[^\]]+\]", raw, re.I):        # 'arXiv [physics.flu-dyn]'
+        return True
+    return bool(re.fullmatch(r"(?:(?:e ?prints?|preprint) )?arxiv(?: org)?(?: (?:e ?prints?|preprint|e print archive))?"
+                             r"(?: arxiv)?(?: \d[\d ]*\d(?: ?v\d+)?| [a-z]+(?: [a-z]+)? \d{7}(?: ?v\d+)?)?", fold(raw)))
 
 
 def arxiv_names_agree(mine, theirs):
@@ -735,7 +740,11 @@ def _differences(a_meta, b_meta, a_ids=None, b_ids=None):
     aa, ba = a_meta.get("authors") or [], b_meta.get("authors") or []
     if aa and ba:
         def same_person(x, y):            # x from the export, y from the entry
-            x, y = _family(x), _family(y)
+            x, y = dict(_family(x)), dict(_family(y))
+            for n in (x, y):                  # RIS 'Lund, Eric Jr.': a suffix written after the given name
+                g = n.get("given", "").split()
+                if len(g) > 1 and not n.get("suffix") and fold(g[-1]) in ("jr", "sr", "ii", "iii", "iv"):
+                    n["given"], n["suffix"] = " ".join(g[:-1]), g[-1]
             if fold(x["family"]) != fold(y["family"]):
                 return False
             if x.get("suffix") and fold(x["suffix"]) != fold(y.get("suffix", "")):
@@ -763,9 +772,11 @@ def _given_covered(mine, theirs):
     'John Q.' are not covered by 'John'). Run-together initials ('JQ') are read letter by letter."""
     m = [w for w in re.split(r"[\s.\-]+", fold(mine)) if w]
     t = [w for w in re.split(r"[\s.\-]+", fold(theirs)) if w]
+    if "".join(m) == "".join(t):        # 'Xiao-Ming' and 'Xiaoming', 'LEE' and 'Lee'
+        return True
     run = re.sub(r"[\s.]", "", mine)
-    if len(m) == 1 and 1 < len(run) <= 4 and run.isalpha() and run.isupper():
-        m = list(fold(run).replace(" ", ""))
+    if len(m) == 1 and len(t) > 1 and 1 < len(run) <= 4 and run.isalpha() and run.isupper():
+        m = list(fold(run).replace(" ", ""))      # run-together initials: 'JQ' for 'John Quincy'
     if len(m) > len(t):
         return False
     return all(x == y or (len(x) == 1 and y.startswith(x)) for x, y in zip(m, t))
@@ -970,7 +981,7 @@ def import_entries(led, cands, fmt=None, resolve=False, fetch_doi=None, fetch_ar
                 if meta.get("pages") and reg.get("pages") and len(_page_range(meta["pages"])) > len(_page_range(reg["pages"])):
                     notes.append(f"the registry gives only the first page ({reg['pages']}); the export's range "
                                  f"{meta['pages']} was kept, and its last page was not checked")
-                    reg["pages"] = meta["pages"]
+                    reg.pop("pages")            # kept from the export, so a build warns about it
                 differs = [f for f in ("container", "publisher") if meta.get(f) and reg.get(f)
                            and fold(meta[f]) != fold(reg[f])]
                 if reg_main and meta.get("title") and _title_fold(meta["title"]) != _title_fold(reg["title"]):

@@ -2584,6 +2584,44 @@ def test_import():
             check("import --resolve R8 minor: a registry first page keeps the export's range, with a note",
                   res[0][1] == "added" and S.Ledger.load(os.path.join(d, "l44.jsonl")).entries["pg"]["meta"]["pages"]
                   == "101-119" and "last page was not checked" in res[0][2], res)
+            e44 = S.Ledger.load(os.path.join(d, "l44.jsonl")).entries["pg"]
+            check("import --resolve R9 minor: a kept page range is marked as from the export, so a build warns about it",
+                  "pages" in e44["meta_typed"] and any("pages" in w for w in __import__("candor.citestyles", fromlist=["x"]).warnings_for(
+                      S.Ledger.load(os.path.join(d, "l44.jsonl")), ["pg"])), e44)
+            check("import R9 C1: journals whose names hold 'Corr.', 'print' or 'Arxiv' are not taken for the preprint",
+                  not any(S._preprint_container(j) for j in ("J. Corr. Sci.", "CORR", "The Print Collector's Newsletter",
+                                                               "Science Printing", "Journal of Life Prints",
+                                                               "Arxiv Studies in History")))
+            check("import R9 C1: the forms exports write for the preprint still are",
+                  all(S._preprint_container(j) for j in ("CoRR", "CoRR abs/1602.00001", "arXiv:1602.00001v2",
+                                                           "arXiv:hep-th/9901001", "arXiv.org e-Print Archive",
+                                                           "eprint arXiv:1602.00001", "arXiv [physics.flu-dyn]")))
+            rec = I.bibtex_to_entries("@article{jc, title={Loop}, author={Hartwell, Ada}, year={2016}, journal={J. Corr. Sci.}, "
+                                      "volume={3}, pages={1--9}, eprint={1602.00001}, archivePrefix={arXiv}}")
+            L45 = os.path.join(d, "l45.jsonl")
+            res = S.import_entries(S.Ledger.load(L45), rec, "bibtex", resolve=True, fetch_arxiv=lambda a: atom)
+            m45 = S.Ledger.load(L45).entries.get("jc", {}).get("meta", {})
+            check("import --resolve R9 C1: a journal named 'J. Corr. Sci.' keeps its journal, checked for title and authors only",
+                  res[0][1] == "added" and m45.get("container") == "J. Corr. Sci." and m45.get("publisher") != "arXiv"
+                  and "title and authors only" in res[0][2], (res, m45))
+            rr = I.ris_to_entries("TY  - RPRT\nAU  - Horizon 2020\nAU  - Vision 2030 Office\nTI  - Plan\nPY  - 2014\nER  - \n")
+            check("import R9 C2: a year at the end of an organisation's name is kept (only DBLP's 0001-style numbers go)",
+                  [a["family"] for a in rr[0]["meta"]["authors"]] == ["Horizon 2020", "Vision 2030 Office"]
+                  and not rr[0]["notes"], rr)
+            base9 = ("@article{z9, title={Wet Rooms}, author={%s}, journal={Invented Letters}, volume={3}, pages={1-9}, "
+                     "year={2011}}")
+            for first, again in (("Zhang, Xiao-Ming", "Zhang, Xiaoming"), ("Zhang, Xiaoming", "Zhang, Xiao-Ming"),
+                                 ("LUND, ERIC and MOSS, LEE", "LUND, ERIC and MOSS, LEE")):
+                Lz = os.path.join(d, f"l46_{abs(hash((first, again))) % 10**8}.jsonl")
+                S.import_entries(S.Ledger.load(Lz), I.bibtex_to_entries(base9 % first), "bibtex")
+                res = S.import_entries(S.Ledger.load(Lz), I.bibtex_to_entries((base9 % again).replace("{z9,", "{z9b,")), "bibtex")
+                check(f"import R9 M1/minor: entry {first!r}, re-import {again!r} is a duplicate", res[0][1] == "duplicate", res)
+            Lz = os.path.join(d, "l47.jsonl")
+            S.import_entries(S.Ledger.load(Lz), I.bibtex_to_entries(base9 % "Lund, Jr., Eric"), "bibtex")
+            res = S.import_entries(S.Ledger.load(Lz), I.ris_to_entries(
+                "TY  - JOUR\nAU  - Lund, Eric Jr.\nTI  - Wet Rooms\nT2  - Invented Letters\nVL  - 3\nSP  - 1\nEP  - 9\n"
+                "PY  - 2011\nER  - \n"), "ris")
+            check("import R9 minor: RIS 'Lund, Eric Jr.' is the same person as 'Lund, Jr., Eric'", res[0][1] == "duplicate", res)
             code, out, err = _cli(["sources", "add", "--ledger", os.path.join(d, "l8.jsonl"), "--key", "hart16",
                                    "--arxiv", "1602.00001", "--resolve"])
             e = S.Ledger.load(os.path.join(d, "l8.jsonl")).entries.get("hart16", {})

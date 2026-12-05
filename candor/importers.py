@@ -257,12 +257,13 @@ def _split_names(s):
     return names, partial
 
 
-_HOMONYM = re.compile(r"^([^,]*?\S)\s+(\d{4})\s*(,.*)?$", re.S)
+_HOMONYM = re.compile(r"^([^,]*?\S)\s+(0\d{3})\s*(,.*)?$", re.S)   # DBLP pads to four digits: 0001, 0002, ...
 
 
 def drop_homonym(raw):
-    """DBLP tells apart people of one name by a four-digit number after the name ('Tobias Renn 0002',
-    'Renn 0002, Tobias'). It is no part of the name: (name without it, the number or '')."""
+    """DBLP tells apart people of one name by a number padded to four digits after the name ('Tobias Renn 0002',
+    'Renn 0002, Tobias'). It is no part of the name: (name without it, the number or ''). A year ('Horizon 2020',
+    'Vision 2030') does not begin with 0 and is kept."""
     m = _HOMONYM.match(raw.strip())
     if not m or m.group(1).lstrip().startswith("{"):
         return raw, ""
