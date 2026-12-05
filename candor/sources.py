@@ -2260,6 +2260,10 @@ def check_read_args(args):
             raise LedgerError(f"--read-arg {args[i]}: {name} takes no value")
         if name in ("-f", "--from", "-r", "--read") and not re.fullmatch(r"[a-z0-9_]+(?:[+-][a-z0-9_]+)*", val):
             raise LedgerError(f"--read-arg {name} {val}: give a pandoc input format by name (no files)")
+        if name == "--metadata-file":
+            if not Path(val).is_file():
+                raise LedgerError(f"--read-arg {name}: {val}: no such file")
+            val = str(Path(val).resolve())             # read from where the user is, as every other path
         out += [name, val] if eq else [name]
         i += 1
     return out
@@ -2273,8 +2277,11 @@ def source_doc(files, read_args=()):
     exe = shutil.which("pandoc")
     if not exe:
         return None
-    r = subprocess.run([exe, "-t", "json"] + list(read_args) + [str(Path(f).resolve()) for f in files],
-                       capture_output=True, timeout=300, stdin=subprocess.DEVNULL, cwd=str(Path(files[0]).resolve().parent))
+    try:
+        r = subprocess.run([exe, "-t", "json"] + list(read_args) + [str(Path(f).resolve()) for f in files],
+                           capture_output=True, timeout=300, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
     if r.returncode != 0:
         return None
     try:
@@ -2283,20 +2290,44 @@ def source_doc(files, read_args=()):
         return None
 
 
-def compare_cites(record_doc, src_doc):
+def _nocite_keys(meta):
+    keys = []
+
+    def walk(x):
+        if isinstance(x, list):
+            for y in x:
+                walk(y)
+        elif isinstance(x, dict):
+            if x.get("t") == "Cite":
+                keys.extend(c.get("citationId") for c in x["c"][0])
+            for v in x.values():
+                walk(v)
+    walk((meta or {}).get("nocite"))
+    return sorted(set(keys))
+
+
+def compare_cites(record_doc, src_doc, all_metadata=True):
     """'' when the source's citations agree with the record's, else what differs. The body must agree
-    citation for citation (key, order, mode, prefix, suffix); in the metadata, each field the source itself
-    sets must agree (fields set only in the record came from -M or a metadata file not given here)."""
+    citation for citation (key, order, mode, prefix, suffix), and so must every metadata field that cites
+    (an abstract, nocite). A field that cites in the record but is not set in the source must come from a
+    metadata file or -M, which then has to be given with --read-arg so it is compared too."""
     rb = cite_sequence({"blocks": record_doc.get("blocks", [])})
     sb = cite_sequence({"blocks": src_doc.get("blocks", [])})
     if rb != sb:
         return f"the body cites {len(sb)} time(s) in the source and {len(rb)} in the record, or in another order or form"
     rm, sm = record_doc.get("meta", {}), src_doc.get("meta", {})
-    for k in sorted(sm):
+    if _nocite_keys(rm) != _nocite_keys(sm):
+        return "nocite lists other keys in the source than in the record"
+    for k in sorted(set(sm) | set(rm)):
         if k in ("nocite", "bibliography", "references"):
             continue
-        if cite_sequence({"meta": {k: sm[k]}, "blocks": []}) != cite_sequence({"meta": {k: rm.get(k)}, "blocks": []}):
-            return f"the metadata field '{k}' cites differently in the source and in the record"
+        r, c = cite_sequence({"meta": {k: rm.get(k)}, "blocks": []}), cite_sequence({"meta": {k: sm.get(k)}, "blocks": []})
+        if r == c:
+            continue
+        if k not in sm and not all_metadata:
+            return (f"the record cites in the metadata field '{k}', which the source does not set: give the metadata "
+                    "file or -M it came from with --read-arg, so it is compared too")
+        return f"the metadata field '{k}' cites differently in the source and in the record"
     return ""
 
 
@@ -2319,11 +2350,31 @@ def source_keys(src_doc):
 
 
 def strip_latex_inert(text):
-    """LaTeX text without what TeX never reads as a citation: \\iffalse ... \\fi, \\verb, and the verbatim and
-    comment environments."""
-    text = re.sub(r"\\iffalse\b.*?\\fi\b", " ", text, flags=re.S)
+    """LaTeX text without what TeX never reads as a citation: % comments, \\verb, the verbatim and comment
+    environments, and the \\iffalse branch of \\iffalse ... \\else ... \\fi (nested \\if...\\fi counted)."""
+    text = re.sub(r"\\verb\*?([^a-zA-Z\s*])[^\n]*?\1", " ", text)
+    text = re.sub(r"(?<!\\)((?:\\\\)*)%[^\n]*", r"\1", text)
     text = re.sub(r"\\begin\{(verbatim\*?|Verbatim|comment|lstlisting|minted)\}.*?\\end\{\1\}", " ", text, flags=re.S)
-    return re.sub(r"\\verb\*?([^a-zA-Z\s*])(.*?)\1", " ", text)
+    out, i = [], 0
+    for m in re.finditer(r"\\iffalse\b", text):
+        if m.start() < i:
+            continue
+        out.append(text[i:m.start()])
+        depth, j = 0, m.end()
+        for t in re.finditer(r"\\(if[a-zA-Z@]*|else|fi)\b", text[m.end():]):
+            w = t.group(1)
+            if w == "fi" and depth == 0:
+                j = m.end() + t.end()
+                break
+            if w == "else" and depth == 0:
+                j = m.end() + t.end()            # the \\else branch is typeset
+                break
+            depth += 1 if w.startswith("if") else -1 if w == "fi" else 0
+        else:
+            j = len(text)
+        i = j
+    out.append(text[i:])
+    return "".join(out)
 
 
 def render_record(record, output, extra_args=()):

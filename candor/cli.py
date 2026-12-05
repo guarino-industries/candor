@@ -668,7 +668,17 @@ def _cite_record(args, S):
         except S.LedgerError as e:
             print(f"candor cite: {e}", file=sys.stderr)
             raise SystemExit(2)
+        meta_files = [read_args[i + 1] for i, w in enumerate(read_args) if w == "--metadata-file"]
+        for r in pandoc_recs:
+            newer = [m for m in meta_files if Path(r).stat().st_mtime < Path(m).stat().st_mtime]
+            if newer:
+                print(f"candor cite: {r} is older than {', '.join(newer)}: make it again", file=sys.stderr)
+                raise SystemExit(2)
         src_doc = S.source_doc([args.file] + list(args.also), read_args) if pandoc_recs else None
+        if pandoc_recs and src_doc is None:
+            print("candor cite: pandoc could not read the source files (with the --read-arg options given), so their "
+                  "citations cannot be compared with the record's; fix the files or options (exit 2)", file=sys.stderr)
+            raise SystemExit(2)
         if src_doc is not None:                      # pandoc's own reading: no comments, code or verbatim text
             in_source = [(Path(args.file).name, k) for k in S.source_keys(src_doc)]
         else:
@@ -693,12 +703,12 @@ def _cite_record(args, S):
                 rec_doc = json.loads(Path(r).read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 rec_doc = None
-            if src_doc is None or rec_doc is None:
-                c = S.Citation(Path(r).name, "build", 0, S.NOT_CHECKED,
-                               "pandoc could not read the source here, so its citations were not compared with the "
-                               "record's (give the reader options the record was made with by --read-arg)")
+            if rec_doc is None:
+                print(f"candor cite: {r} cannot be read as JSON (exit 2)", file=sys.stderr)
+                raise SystemExit(2)
             else:
-                diff = S.compare_cites(rec_doc, src_doc)
+                diff = S.compare_cites(rec_doc, src_doc, all_metadata=bool(meta_files) or any(
+                    w in ("-M", "--metadata") for w in read_args))
                 if not diff:
                     continue
                 c = S.Citation(Path(r).name, "build", 0, S.CONTRADICTED,
@@ -724,6 +734,15 @@ def _cite_record(args, S):
     protected = {Path(p).resolve() for p in [args.ledger, str(args.ledger) + ".head", *args.record, *(args.bib or []),
                                              *([args.file] if args.file else []), *args.also, *args.output]}
     protected |= {Path(p).resolve() for p in (srcs if args.file else [])}
+    ra = list(args.read_arg)
+    protected |= {Path(v.partition("=")[2] or (ra[i + 1] if i + 1 < len(ra) else "")).resolve()
+                  for i, v in enumerate(ra) if v.partition("=")[0] == "--metadata-file"}
+
+    def sealed(o):                                   # an earlier Candor output, unchanged since its seal
+        try:
+            return json.loads(Path(str(o) + ".candor.json").read_text(encoding="utf-8")).get("sha256") == S.sha256_file(o)
+        except (OSError, ValueError, AttributeError):
+            return False
     written = {}
     try:
         for out in args.render:                      # every output is checked before any is written
@@ -731,11 +750,13 @@ def _cite_record(args, S):
             o = Path(out).resolve()
             if o in protected or o.suffix.lower() in (".jsonl", ".head", ".bib", ".bbl", ".aux", ".tex", ".md", ".json", ".yaml",
                                                                      ".yml", ".csl", ".bst", ".sty", ".cls", ".ltx", ".log"):
-                if o in protected or (o.exists() and not Path(str(o) + ".candor.json").exists()):
+                if o in protected or (o.exists() and not sealed(o)):
                     raise S.LedgerError(f"{out} is the ledger, a record, a source or a bibliography file (or an "
                                         "existing file of that kind); --render will not write over it")
             if not o.parent.is_dir():
                 raise S.LedgerError(f"{out}: no such folder")
+            if o.is_dir():
+                raise S.LedgerError(f"{out} is a folder; give a file name")
         for out in args.render:                      # written beside the target, then all moved into place
             tmp = Path(out).resolve().with_name(".candor-render-" + Path(out).name)
             written[out] = (tmp, S.render_record(pandoc_rec[0], tmp, S.check_render_args(args.pandoc_arg, out)))
@@ -744,8 +765,15 @@ def _cite_record(args, S):
             tmp.unlink(missing_ok=True)
         print(f"candor cite: {e}", file=sys.stderr)
         raise SystemExit(2)
+    try:
+        for out, (tmp, h) in written.items():
+            os.replace(tmp, Path(out).resolve())
+    except OSError as e:
+        for tmp, _ in written.values():
+            tmp.unlink(missing_ok=True)
+        print(f"candor cite: {e}; no seal was written (exit 2)", file=sys.stderr)
+        raise SystemExit(2)
     for out, (tmp, h) in written.items():
-        os.replace(tmp, Path(out).resolve())
         seal = {"output": Path(out).name, "sha256": h, "pandoc_args": args.pandoc_arg,
                 "record": os.path.relpath(Path(pandoc_rec[0]).resolve(), Path(out).resolve().parent),
                 "keys": sorted({c.key for c in cites if getattr(c, "key", None)}),

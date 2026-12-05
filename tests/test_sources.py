@@ -1441,6 +1441,16 @@ def test_record_real_tools():
                                                      "\\bibliographystyle")
         code, out, err = latex("inert", {"p.tex": inert, "refs.bib": built})
         check("real R18 M2: \\verb and \\iffalse text holding a key does not count as a citation", code == 0, out + err)
+        for name, extra in (("l6", "\\iffalse x \\else \\cite{ghost2020} \\fi "),
+                            ("l7", "% wrapped in \\iffalse once\n\\cite{ghost2020}\n\\ifdefined\\relax x\\fi "),
+                            ("l8", "% example: \\begin{verbatim}\n\\cite{ghost2020} ")):
+            code, out, err = latex(name, {"p.tex": doc, "refs.bib": built})
+            Path(d, name, "p.tex").write_text(doc.replace("\\bibliographystyle", extra + "\\bibliographystyle"))
+            os.utime(Path(d, name, "p.tex"), (Path(d, name, "p.aux").stat().st_mtime - 5,) * 2)
+            code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, name, "p.aux")), "--file",
+                                   str(Path(d, name, "p.tex"))])
+            check(f"real R19 M2: a citation LaTeX does typeset ({name}: \\else branch, or after a comment naming "
+                  "\\iffalse or verbatim) still counts", code == 1 and "ghost2020" in out, out + err)
         code, out, err = latex("m1", {"p.tex": doc, "refs.bib": built})
         old = Path(d, "m1", "p.pdf").read_bytes()
         subprocess.run(["pdflatex", "-interaction=nonstopmode", "p"], cwd=Path(d, "m1"), env=env, capture_output=True, timeout=180)
@@ -1645,17 +1655,57 @@ def test_record_real_pandoc():
                                    cwd=g, capture_output=True, timeout=120, env={**os.environ, "HOME": d})
                     base = ["cite", "--ledger", L, "--record", str(Path(g, "p.json")), "--file", str(Path(g, "p.md"))]
                     code3, out3, err3 = _cli(base + ["--render", str(Path(g, "o.html"))])
-                    check("real R18 M1/M2: a faithful Pandoc paper with a cited --metadata-file, an HTML comment, code "
-                          "and a code block holding keys passes", code3 == 0, out3 + err3)
-                    code3, out3, err3 = _cli(base + ["--read-arg=--metadata-file=m.yaml", "--render", str(Path(g, "o2.html"))])
+                    check("real R19 M1: a record citing in a metadata field the source does not set asks for the "
+                          "metadata file with --read-arg", code3 == 1 and "--read-arg" in out3, out3 + err3)
+                    base2 = base + ["--read-arg=--metadata-file=" + str(Path(g, "m.yaml"))]
+                    code3, out3, err3 = _cli(base2 + ["--render", str(Path(g, "o2.html"))])
                     check("real R18: with --read-arg the metadata file is read too, and the paper passes", code3 == 0, out3 + err3)
+                    code3, out3, err3 = _cli(base + ["--read-arg=--metadata-file=" + os.path.relpath(Path(g, "m.yaml")),
+                                                     "--render", str(Path(g, "o3.html"))])
+                    check("real R19 C1: a --read-arg metadata file given relative to where the user is, is found",
+                          code3 == 0, out3 + err3)
+                    code3, out3, err3 = _cli(base + ["--read-arg=--metadata-file=m.yaml", "--render", str(Path(g, "o4.html"))]
+                                             if Path("m.yaml").exists() else base + ["--read-arg=-f=markdwn", "--render",
+                                                                                     str(Path(g, "o4.html"))])
+                    check("real R19 C1: a source pandoc cannot read (a misspelled format) stops the check (exit 2)",
+                          code3 == 2 and not Path(g, "o4.html").exists(), out3 + err3)
+                    code3, out3, err3 = _cli(base + ["--read-arg=--metadata-file=" + str(Path(g, "m.yaml")),
+                                                     "--render", str(Path(g, "m.yaml")), "--pandoc-arg=-t=plain"])
+                    check("real R19 m2: --render will not write over the --read-arg metadata file", code3 == 2, out3 + err3)
+                    Path(g, "adir").mkdir()
+                    code3, out3, err3 = _cli(base + ["--read-arg=--metadata-file=" + str(Path(g, "m.yaml")),
+                                                     "--render", str(Path(g, "a9.html")), "--render", str(Path(g, "adir"))])
+                    check("real R19 m3: a folder as an output is refused before anything is written",
+                          code3 == 2 and not Path(g, "a9.html").exists(), out3 + err3)
+                    Path(g, "chap.tex").write_text("keep\n")
+                    Path(g, "chap.tex.candor.json").write_text("{}")
+                    code3, out3, err3 = _cli(base + ["--read-arg=--metadata-file=" + str(Path(g, "m.yaml")),
+                                                     "--render", str(Path(g, "chap.tex"))])
+                    check("real R19: a seal that does not match the file does not let --render write over a .tex",
+                          code3 == 2 and Path(g, "chap.tex").read_text() == "keep\n", out3 + err3)
+                    h = Path(d, "r19")
+                    h.mkdir()
+                    shutil.copy(Path(f, "refs.json"), h)
+                    for what, before, after in (
+                            ("an abstract removed", "---\nbibliography: refs.json\nabstract: See [@vorland2012].\n---\nT [@vorland2012].\n",
+                             "---\nbibliography: refs.json\n---\nT [@vorland2012].\n"),
+                            ("nocite removed", "---\nbibliography: refs.json\nnocite: '@vorland2012'\n---\nT [@vorland2012].\n",
+                             "---\nbibliography: refs.json\n---\nT [@vorland2012].\n")):
+                        Path(h, "p.md").write_text(before)
+                        subprocess.run(["pandoc", "p.md", "--citeproc", "-t", "json", "-o", "p.json"], cwd=h,
+                                       capture_output=True, timeout=120, env={**os.environ, "HOME": d})
+                        Path(h, "p.md").write_text(after)
+                        os.utime(Path(h, "p.md"), (Path(h, "p.json").stat().st_mtime - 5,) * 2)
+                        code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(h, "p.json")), "--file",
+                                                  str(Path(h, "p.md")), "--render", str(Path(h, "o.html"))])
+                        check(f"real R19 m1: {what} from the source since the record is caught", code3 == 1, out3 + err3)
                     for target in (L, L + ".head", str(Path(g, "p.md")), str(Path(g, "refs.json"))):
                         before = Path(target).read_bytes() if Path(target).exists() else None
-                        code3, out3, err3 = _cli(base + ["--render", target, "--pandoc-arg=-t=plain"])
+                        code3, out3, err3 = _cli(base2 + ["--render", target, "--pandoc-arg=-t=plain"])
                         check(f"real R18 M3: --render will not write over {Path(target).name}",
                               code3 == 2 and (Path(target).read_bytes() if Path(target).exists() else None) == before,
                               out3 + err3)
-                    code3, out3, err3 = _cli(base + ["--render", str(Path(g, "a.html")), "--render", str(Path(g, "nodir", "b.html"))])
+                    code3, out3, err3 = _cli(base2 + ["--render", str(Path(g, "a.html")), "--render", str(Path(g, "nodir", "b.html"))])
                     check("real R18 m3: when one output cannot be written, none is",
                           code3 == 2 and not Path(g, "a.html").exists() and not Path(g, "a.html.candor.json").exists(),
                           out3 + err3)
