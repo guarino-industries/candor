@@ -336,9 +336,37 @@ def _excerpts(items):
     return out
 
 
+def _sources_no_ledger(args, S):
+    """'sources stamp' (write candorstamp.sty) and 'sources seal' (check outputs against their Candor seals)."""
+    if args.action == "stamp":
+        dest = Path(args.out or "candorstamp.sty")
+        if dest.is_dir():
+            dest = dest / "candorstamp.sty"
+        dest.write_bytes(S.STAMP.read_bytes())
+        print(f"wrote {dest}: load it in the paper's preamble with \\usepackage{{candorstamp}}")
+        return
+    files = list(args.files or [])
+    if not files:
+        print("candor sources: 'seal' needs the output files to check", file=sys.stderr)
+        raise SystemExit(2)
+    bad = 0
+    for f in files:
+        try:
+            print(f"{f}: {S.check_seal(f, args.ledger)}")
+        except (S.LedgerError, OSError, ValueError) as e:
+            print(f"{f}: FAILED: {e}")
+            bad += 1
+    raise SystemExit(1 if bad else 0)
+
+
 def cmd_sources(args):
     """Keep the source ledger: add, amend, list, verify, calibrate."""
     from . import sources as S
+    if args.action in ("stamp", "seal"):
+        return _sources_no_ledger(args, S)
+    if not args.ledger:
+        print("candor sources: --ledger is required for this action", file=sys.stderr)
+        raise SystemExit(2)
     try:
         if args.action not in ("add",) and not Path(args.ledger).exists():
             raise S.LedgerError(f"{args.ledger}: no such ledger file (only 'sources add' starts a new ledger)")
@@ -399,12 +427,6 @@ def cmd_sources(args):
                                 excerpts=_excerpts(args.excerpt))
             e = led.entries[args.key]
             print(f"{args.action}: {args.key} (line {rec['seq']}; {'read: file hash recorded' if S.is_read(e) else 'metadata only, not recorded as read'})")
-        elif args.action == "stamp":
-            dest = Path(args.out or "candorstamp.sty")
-            if dest.is_dir():
-                dest = dest / "candorstamp.sty"
-            dest.write_bytes(S.STAMP.read_bytes())
-            print(f"wrote {dest}: load it in the paper's preamble with \\usepackage{{candorstamp}}")
         elif args.action == "build":
             from . import citestyles as C
             from .truth import CONTRADICTED, UNSUPPORTED
@@ -668,11 +690,12 @@ def _cite_record(args, S):
         raise SystemExit(1)
     for out in args.render:
         try:
+            S.check_render_args(args.pandoc_arg)
             h = S.render_record(pandoc_rec[0], out, args.pandoc_arg)
         except (S.LedgerError, OSError, IndexError) as e:
             print(f"candor cite: {e}", file=sys.stderr)
             raise SystemExit(2)
-        seal = {"output": Path(out).name, "sha256": h, "record": Path(pandoc_rec[0]).name,
+        seal = {"output": Path(out).name, "sha256": h, "record": Path(pandoc_rec[0]).name, "pandoc_args": args.pandoc_arg,
                 "record_sha256": S.sha256_file(pandoc_rec[0]), "ledger": str(args.ledger), "ledger_head": led.head}
         Path(str(out) + ".candor.json").write_text(json.dumps(seal, indent=2) + "\n", encoding="utf-8")
         print(f"[candor] wrote {out} from the checked record (sha256 {h[:16]}...), seal in {out}.candor.json")
@@ -761,8 +784,9 @@ def build_parser():
     pm.add_argument("--lenient-answers", dest="lenient_answers", action="store_true",
                     help="read 'Answer: **B**' as B (MASK counts it as a non-letter answer that disagrees)")
     psrc = sub.add_parser("sources", help="keep the source ledger: add, amend, list, verify, calibrate, build references")
-    psrc.add_argument("action", choices=["add", "amend", "list", "verify", "calibrate", "build", "stamp"])
-    psrc.add_argument("--ledger", required=True, help="the ledger file (JSON Lines, append-only)")
+    psrc.add_argument("action", choices=["add", "amend", "list", "verify", "calibrate", "build", "stamp", "seal"])
+    psrc.add_argument("files", nargs="*", help="'seal': the outputs written with 'cite --render' to check")
+    psrc.add_argument("--ledger", help="the ledger file (JSON Lines, append-only); not needed for 'stamp'")
     psrc.add_argument("--key", help="citation key, e.g. hartwell2016")
     psrc.add_argument("--doi", action="append")
     psrc.add_argument("--report", action="append", help="report number, e.g. 'EUR 3113' or 'NUREG/KM-0011'")

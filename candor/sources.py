@@ -1866,13 +1866,13 @@ def _find_bib(name, base, bibs, bibtex=True):
 _TRIPWIRES = [
     (re.compile(r"\\begin\s*\{filecontents\*?\}"), "writes a file while it compiles (filecontents)"),
     (re.compile(r"\\(?:(?:re|provide)?newcommand\*?|def|gdef|edef|xdef|let|renewenvironment|newenvironment|"
-                r"DeclareRobustCommand\*?|(?:Re|New|Provide|Declare)(?:Expandable)?DocumentCommand|RenewCommandCopy|"
+                r"DeclareRobustCommand\*?|(?:Renew|New|Provide|Declare)(?:Expandable)?DocumentCommand|RenewCommandCopy|"
                 r"NewCommandCopy|renewrobustcmd\*?|newrobustcmd\*?|robustify|cs_(?:g?set|new)(?:_protected)?(?:_nopar)?:\w+|"
                 r"g@addto@macro|addto)\s*\{?\s*"
                 r"\\?(?:newblock|bibitem|@bibitem|@lbibitem|@biblabel|bibliography|bibliographystyle|thebibliography|"
-                r"bibcite|@cite|citation|BR@\w*|bibpreamble|"
+                r"bibcite|@cite|@citex|b@cite|cite[pt]?|citename|NAT@\w*|citation|BR@\w*|bibpreamble|"
                 r"@openbib@code|@bibsetup|@mkbibitem)\b"), "redefines how the bibliography or citations print"),
-    (re.compile(r"\\(?:cs(?:g?def|let|edef|xdef|gappto|appto|preto))\s*\{\s*@?(?:newblock|bibitem|lbibitem|biblabel|"
+    (re.compile(r"\\(?:cs(?:g?def|let|edef|xdef|gappto|appto|preto)|csletcs|cslet)\s*\{\s*@?(?:newblock|bibitem|lbibitem|biblabel|"
                 r"thebibliography|endthebibliography|bibcite|cite)\s*\}"), "redefines the bibliography's macros (etoolbox \\cs...)"),
     (re.compile(r"\\(?:x?patchcmd|x?apptocmd|x?pretocmd|appto|preto|gappto|gpreto|eappto|epreto)\s*\{?\s*\\"
                 r"(?:@?(?:end)?thebibliography|@?bibitem|@lbibitem|newblock|@biblabel|bibliography|@cite)|"
@@ -2122,6 +2122,47 @@ def _rerun_citeproc(led, record, source):
             return None, f"pandoc wrote no readable JSON ({e})"
 
 
+_RENDER_REFUSED = ("--citeproc", "-C", "--bibliography", "--csl", "--citation-abbreviations", "-M", "--metadata",
+                   "--metadata-file", "--filter", "-F", "--lua-filter", "-L", "-d", "--defaults", "--natbib",
+                   "--biblatex", "--include-in-header", "-H", "--include-before-body", "-B", "--include-after-body",
+                   "-A", "--resource-path", "--data-dir", "-f", "--from", "-r", "--read", "-o", "--output", "--file-scope")
+
+
+def check_render_args(args):
+    """Refuse pandoc options that would make --render write something other than the checked record: a second
+    citeproc run, another bibliography or style, metadata, filters, defaults files, included files or another
+    input. Layout options (--standalone, --toc, -t, --template and the like) are allowed."""
+    for a in args or ():
+        name = a.split("=", 1)[0]
+        short = name[:2] if name.startswith("-") and not name.startswith("--") else name
+        if name in _RENDER_REFUSED or short in _RENDER_REFUSED:
+            raise LedgerError(f"--pandoc-arg {a} is not allowed with --render: the output must be the checked record "
+                              "as it is (no second citeproc run, bibliography, style, metadata, filter, defaults "
+                              "file, included file or other input)")
+        if not name.startswith("-"):
+            raise LedgerError(f"--pandoc-arg {a} is not an option; give options as --name=value")
+
+
+def check_seal(output, ledger=None):
+    """Check an output written by 'cite --render' against its seal: the output and the record must have the
+    hashes the seal holds, and (with a ledger) the ledger must still contain the head it was checked at."""
+    seal = Path(str(output) + ".candor.json")
+    if not seal.exists():
+        raise LedgerError(f"no seal {seal.name}: this output was not written by 'candor cite --render'")
+    d = json.loads(seal.read_text(encoding="utf-8"))
+    if sha256_file(output) != d.get("sha256"):
+        raise LedgerError("the output was changed after Candor wrote it")
+    rec = Path(output).resolve().parent / d.get("record", "")
+    if rec.is_file() and sha256_file(rec) != d.get("record_sha256"):
+        raise LedgerError(f"{rec.name} has changed since the output was written from it")
+    if ledger:
+        Ledger.load(ledger)                                            # verifies the chain
+        heads = {_line_hash(x) for x in Path(ledger).read_text(encoding="utf-8").splitlines() if x.strip()}
+        if d.get("ledger_head") not in heads:
+            raise LedgerError("the ledger does not hold the head this output was checked at")
+    return f"matches its seal (record {d.get('record')}, ledger head {str(d.get('ledger_head'))[:12]})"
+
+
 def render_record(record, output, extra_args=()):
     """Write the reader's output from the checked record itself (pandoc -f json), so the output is the record
     that passed. Returns the output's SHA-256."""
@@ -2192,7 +2233,8 @@ def check_record(led, records, bibs=(), source=None, sources=(), outputs=()):
             if log.stat().st_mtime < r.stat().st_mtime:
                 raise LedgerError(f"{log.name} is older than {r.name}: compile again")
             flat = lt.replace("\n", "")
-            stamp = re.search(r"Candor stamp: (candor-stamp bbl=(?:[0-9A-Fa-f]{32})? aux=(?:[0-9A-Fa-f]{32})?)", flat)
+            stamp = re.search(r"Candor stamp: (candor-stamp bbl=(?:[0-9A-Fa-f]{32})? aux=(?:[0-9A-Fa-f]{32})? "
+                              r"run=\[D:\d{14}[^\]\s]*\])", flat)
             pdfs = [Path(o) for o in outputs] or [r.with_suffix(".pdf")]
             if not stamp:
                 findings.append(Citation(r.name, "build", 0, NOT_CHECKED,
@@ -2203,7 +2245,7 @@ def check_record(led, records, bibs=(), source=None, sources=(), outputs=()):
                 want = f"CANDOR-STAMP BBL={_md5(r.with_suffix('.bbl'))} AUX={_md5(r)}"
                 if not r.with_suffix(".bbl").exists():
                     want = re.sub(r"BBL=[0-9A-F]*", "BBL=" + re.search(r"BBL=([0-9A-F]*)", st).group(1), want)
-                if st != want:
+                if st.rsplit(" RUN=", 1)[0] != want:
                     raise LedgerError(f"{log.name}: the last run typeset from a .bbl or .aux other than the ones here (a "
                                       "rerun of bibtex or LaTeX since); run LaTeX again")
                 for pdf in pdfs:
@@ -2215,11 +2257,12 @@ def check_record(led, records, bibs=(), source=None, sources=(), outputs=()):
                                                  f"{pdf.name} was not made by this build (its Candor stamp is "
                                                  f"{'missing' if got is None else 'another'}): it may print an older "
                                                  "bibliography; make it again"))
-                local = r.parent / "candorstamp.sty"
-                if local.exists() and local.read_bytes() != STAMP.read_bytes():
-                    findings.append(Citation(local.name, "build", 0, CONTRADICTED,
-                                             "candorstamp.sty beside the paper is not Candor's; write it again with "
-                                             "'candor sources stamp'"))
+                locals_ = {r.parent / "candorstamp.sty"} | ({Path(source).parent / "candorstamp.sty"} if source else set())
+                for local in sorted(locals_):
+                    if local.exists() and local.read_bytes() != STAMP.read_bytes():
+                        findings.append(Citation(local.name, "build", 0, CONTRADICTED,
+                                                 "candorstamp.sty beside the paper is not Candor's; write it again with "
+                                                 "'candor sources stamp'"))
             wrote = re.findall(r"Output written on (.+?) \((\d+) pages?, (\d+) bytes\)", lt.replace("\n", ""))
             if wrote:
                 name, _, size = wrote[-1]

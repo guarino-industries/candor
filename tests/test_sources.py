@@ -1077,7 +1077,7 @@ def test_compiled_record():
         def restamp(f):                 # what candorstamp.sty writes: the .log line and the PDF's info entry
             import hashlib
             md5 = lambda n: hashlib.md5(Path(f, n).read_bytes()).hexdigest().upper() if Path(f, n).exists() else ""
-            st = f"candor-stamp bbl={md5('p.bbl')} aux={md5('p.aux')}"
+            st = f"candor-stamp bbl={md5('p.bbl')} aux={md5('p.aux')} run=[D:20261204120000-05'00'123]"
             lt = Path(f, "p.log").read_text()
             lt = re.sub(r"Candor stamp: [^\n]*\n", "", lt)
             t = Path(f, "p.log").stat().st_mtime
@@ -1435,6 +1435,25 @@ def test_record_real_tools():
         code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, "ok", "p.aux")), "--file", str(Path(d, "ok", "p.tex"))])
         check("real R12 C4: a key in the source that the record does not hold is contradicted",
               code == 1 and "ghost2020" in out and "does not hold" in out, out + err)
+        code, out, err = latex("m1", {"p.tex": doc, "refs.bib": built})
+        old = Path(d, "m1", "p.pdf").read_bytes()
+        subprocess.run(["pdflatex", "-interaction=nonstopmode", "p"], cwd=Path(d, "m1"), env=env, capture_output=True, timeout=180)
+        Path(d, "m1", "final.pdf").write_bytes(old)                 # an earlier run's PDF, copied in after the last run
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, "m1", "p.aux")), "--file", str(Path(d, "m1", "p.tex")),
+                               "--output", str(Path(d, "m1", "final.pdf"))])
+        check("real R13 M1: a PDF copied from an earlier run of the same build is refused (each run stamps its own)",
+              code == 1 and "not made by this build" in out, out + err)
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, "m1", "p.aux")), "--file", str(Path(d, "m1", "p.tex"))])
+        check("real R13 M1: the PDF of the last run passes", code == 0, out + err)
+        sty = Path(d, "sty", "candorstamp.sty").read_bytes()
+        Path(d, "od").mkdir()
+        Path(d, "od", "candorstamp.sty").write_bytes(sty + b"% edited\n")
+        code, out, err = latex("od", {"p.tex": doc, "refs.bib": built}, outdir="out")
+        check("real R13 m1: an edited candorstamp.sty in the source folder is found on an -output-directory build",
+              code == 1 and "not Candor's" in out, out + err)
+        code, out, err = _cli(["sources", "stamp", "--out", str(Path(d, "od"))])
+        check("real R13 m3: 'sources stamp' needs no ledger", code == 0 and Path(d, "od", "candorstamp.sty").read_bytes() == sty,
+              out + err)
         code, out, err = latex("inc", {"p.tex": "\\documentclass{article}\\usepackage{candorstamp}\\begin{document}\\include{body}\\include{back}"
                                                 "\\end{document}\n", "body.tex": "A \\cite{vorland2012}.\n",
                                        "back.tex": "\\bibliographystyle{plain}\\bibliography{refs}\n", "refs.bib": fake})
@@ -1500,7 +1519,17 @@ def test_record_real_tools():
                 run(*c)
             code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.aux")), "--file", str(Path(f, "p.tex"))])
             check("real R10 M3: a faithful chapterbib paper (a .bbl per chapter) passes", code == 0, out + err)
-    if shutil.which("pandoc"):
+
+
+def test_record_real_pandoc():
+    """The Pandoc record check with the real pandoc, when this machine has it (TeX is not needed)."""
+    import shutil
+    import subprocess
+    from candor import citestyles as C
+    if not shutil.which("pandoc"):
+        print("SKIP record with real pandoc: pandoc is not installed")
+        return
+    if True:
         with tempfile.TemporaryDirectory() as d:
             L = _round3_ledger(d)
             led = S.Ledger.load(L)
@@ -1524,6 +1553,24 @@ def test_record_real_tools():
                     code2, out2, err2 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
                                               str(Path(f, "p.md"))])
                     check("real R12 C3: a Pandoc record without --render does not pass", code2 == 1 and "--render" in out2, out2)
+                    Path(f, "mine.bib").write_text("@article{vorland2012, author={Vorland, Ada and Zembla, Rudo}, "
+                                                   "title={Made up}, year={2013}, journal={X}}\n")
+                    code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
+                                              str(Path(f, "p.md")), "--render", str(Path(f, "p2.html")),
+                                              "--pandoc-arg=--citeproc", "--pandoc-arg=--bibliography=mine.bib"])
+                    check("real R13 C1: --pandoc-arg with --citeproc or --bibliography is refused, and nothing is written",
+                          code3 == 2 and "not allowed with --render" in err3 and not Path(f, "p2.html").exists(), out3 + err3)
+                    code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
+                                              str(Path(f, "p.md")), "--render", str(Path(f, "p3.html")), "--pandoc-arg=-s"])
+                    check("real R13: a layout option (-s) is allowed with --render", code3 == 0 and Path(f, "p3.html").exists(),
+                          out3 + err3)
+                    code3, out3, err3 = _cli(["sources", "seal", str(Path(f, "p.html")), "--ledger", L])
+                    check("real R13 m2: 'sources seal' confirms an output written by --render", code3 == 0 and "matches" in out3,
+                          out3 + err3)
+                    Path(f, "p.html").write_text(Path(f, "p.html").read_text() + "<p>added later</p>")
+                    code3, out3, err3 = _cli(["sources", "seal", str(Path(f, "p.html"))])
+                    check("real R13 m2: 'sources seal' refuses an output edited after Candor wrote it",
+                          code3 == 1 and "changed after" in out3, out3 + err3)
             f = Path(d, "ok")
             Path(f, "ch2.md").write_text("More [@vorland2012].\n")
             for name, inputs, opts in (("-M lang=de", ["p.md"], ["-M", "lang=de"]), ("two input files", ["p.md", "ch2.md"], [])):
@@ -1569,7 +1616,7 @@ TESTS = [test_identifiers, test_ledger_chain, test_references, test_body, test_l
          test_resolve_and_cli, test_calibration, test_authors, test_real_formats, test_build_styles, test_build_cli, test_sanity_round1,
          test_sanity_round2, test_document_calibration,
          test_sanity_round3, test_compiled_record,
-         test_record_real_tools]
+         test_record_real_tools, test_record_real_pandoc]
 
 if __name__ == "__main__":
     for t in TESTS:
