@@ -520,9 +520,32 @@ def cmd_cite(args):
         raise SystemExit(1)
 
 
+def _sources_of(tex):
+    """A .tex file and every file it \\input's or \\include's, and the .bib files it names (for the age check)."""
+    out, todo = [], [Path(tex)]
+    while todo:
+        f = todo.pop()
+        if f in out or not f.exists():
+            continue
+        out.append(f)
+        try:
+            t = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for m in re.finditer(r"\\(?:input|include|subfile)\s*\{([^{}]+)\}", t):
+            q = f.parent / m.group(1)
+            todo.append(q if q.suffix else q.with_suffix(".tex"))
+        for m in re.finditer(r"\\(?:bibliography|addbibresource)\s*\{([^{}]+)\}", t):
+            for b in m.group(1).split(","):
+                q = f.parent / b.strip()
+                out.append(q if q.suffix else q.with_suffix(".bib"))
+    return [f for f in out if f.exists()]
+
+
 def _cite_record(args, S):
-    """The guaranteed check: every key in the compiled record (LaTeX .aux or biber .bcf, Pandoc JSON) against
-    the ledger. The source text, if given, is also read, best effort, and its findings are listed."""
+    """The guaranteed check: every key in the compiled record (LaTeX .aux or biber .bcf, Pandoc JSON), every
+    typeset bibliography entry, and the bibliography data behind each key, against the ledger. The source
+    text, if given, is also read, best effort; what it finds wrong in a reference list blocks."""
     if args.text:
         print("candor cite: --record checks a compiled record; give the source as --file, not --text", file=sys.stderr)
         raise SystemExit(2)
@@ -530,21 +553,26 @@ def _cite_record(args, S):
         if not Path(args.ledger).exists():
             raise S.LedgerError(f"{args.ledger}: no such ledger file")
         led = S.Ledger.load(args.ledger)
-        keys = []
-        for r in args.record:
+        for r in args.record + args.bib:
             if not Path(r).exists():
                 raise S.LedgerError(f"{r}: no such file")
-            if args.file and Path(r).stat().st_mtime < Path(args.file).stat().st_mtime:
-                raise S.LedgerError(f"{r} is older than {args.file}: compile again so the record matches the text")
-            keys += S.keys_from_record(r)
+        if args.file:
+            srcs = _sources_of(args.file) if Path(args.file).suffix.lower() == ".tex" else [Path(args.file)]
+            for r in args.record:
+                newer = [f for f in srcs if Path(r).stat().st_mtime < f.stat().st_mtime]
+                if newer:
+                    raise S.LedgerError(f"{r} is older than {', '.join(str(f) for f in newer)}: compile again so the "
+                                        "record matches the text")
+        cites, notes, hand = S.check_record(led, args.record, args.bib)
     except (S.LedgerError, OSError, UnicodeDecodeError, ValueError) as e:
         print(f"candor cite: {e}", file=sys.stderr)
         raise SystemExit(2)
-    cites = S.check_keys(led, keys)
     print(f"[candor] compiled record ({', '.join(args.record)}) against {args.ledger} ({len(led.entries)} source(s), "
           f"head {led.head[:12]}): " + S.summary(cites))
     for c in cites:
-        print(f"  {c.label.upper()} (key) {c.text}  -- {c.reason}")
+        print(f"  {c.label.upper()} ({'key' if c.kind == 'cite-key' else c.kind}) {c.text}  -- {c.reason}")
+    for n in notes:
+        print(f"[candor] note: {n}")
     side = []
     if args.file:
         try:
@@ -555,17 +583,21 @@ def _cite_record(args, S):
         latex = True if args.latex else ((Path(args.file).suffix.lower() == ".tex") or None)
         side = [c for c in S.check_text(led, text, latex=latex, keys_only=args.keys_only) if c.kind != "cite-key"]
         if side:
-            print(f"[candor] the source text, read best effort ({'blocks' if args.strict or args.keys_only else 'listed only'}):")
+            print("[candor] the source text, read best effort (contradicted or unsupported blocks; not checked blocks "
+                  "with --strict):")
             for c in side:
                 print(f"  {c.label.upper()} ({c.kind}, line {c.line}) {c.text}  -- {c.reason}")
     if args.json:
         Path(args.json).write_text(json.dumps([vars(c) for c in cites + side], indent=2, ensure_ascii=False), encoding="utf-8")
-    if not cites:
+    if not any(c.kind == "cite-key" for c in cites):
         print("[candor] the compiled record holds no citation key: nothing was checked (exit 1)")
         raise SystemExit(1)
+    if hand and not args.file:
+        print("[candor] the bibliography was written by hand and its text is not in the record: give the source "
+              "with --file (exit 1)")
+        raise SystemExit(1)
     bad = S.blocking(cites, require_read=args.require_read)
-    bad += S.blocking(side, require_read=args.require_read, strict=args.strict or args.keys_only) \
-        if (args.strict or args.keys_only) else []
+    bad += S.blocking(side, require_read=args.require_read, strict=args.strict or args.keys_only)
     if bad:
         raise SystemExit(1)
 
@@ -710,6 +742,9 @@ def build_parser():
                        help="the guaranteed check: a compiled record of the citations (LaTeX .aux, biber .bcf, or "
                             "Pandoc JSON from 'pandoc -t json'); every key in it is checked against the ledger. "
                             "Repeatable. With --file, the source must not be newer than the record")
+    pcite.add_argument("--bib", action="append", default=[],
+                       help="with --record: a bibliography file (.bib or CSL-JSON) whose entries must agree with the "
+                            "ledger; the .bib files an .aux names, and a Pandoc document's own, are read without it")
     pcite.add_argument("--keys-only", dest="keys_only", action="store_true",
                        help="trust only keyed citations (\\cite{key}, [@key]): anything else the reader recognises as "
                             "citation-like (a bracket with a year, a numbered citation, a reference list, a DOI) blocks; "

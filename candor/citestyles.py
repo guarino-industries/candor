@@ -470,7 +470,7 @@ def _esc(s, fmt):
     if fmt == "html":
         return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     if fmt == "markdown":
-        return re.sub(r"([*_\[\]\\`<>])", r"\\\1", s)
+        return re.sub(r"([*_\[\]\\`<>$])", r"\\\1", s)
     return s
 
 

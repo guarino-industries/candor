@@ -1450,7 +1450,7 @@ _PANDOC_INTEXT = re.compile(r"(?<![\w.@\[\\])@(?:\{([^{}]+)\}|(\w(?:[\w:.#$%&+?<
 def _comment_spans(text):
     """Spans of LaTeX comments: from an unescaped % to the end of its line, but not inside \\url{} or
     \\href{}, where % is a literal character."""
-    masked = re.sub(r"\\(?:url|href|path|nolinkurl)\{(?:[^{}]|\{[^{}]*\})*\}|\\(?:verb|lstinline|mintinline\{[^{}]*\})\*?"
+    masked = re.sub(r"\\(?:url|href|path|nolinkurl)\{(?:[^{}]|\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\})*\}|\\(?:verb|lstinline|mintinline\{[^{}]*\})\*?"
                     r"(?:([^\w\s{])(?:(?!\1)[^\n])*\1|\{[^{}\n]*\})", lambda m: "x" * len(m.group(0)), text)
     return [(m.start(), m.end()) for m in re.finditer(r"(?<!\\)%[^\n]*", masked)]
 
@@ -1550,59 +1550,153 @@ _NOT_AUTHORS = {fold(w) for w in ("figure", "fig", "figs", "table", "tables", "c
 
 
 # ---------------------------------------------------------------- the compiled record (the guaranteed check)
-_AUX_CITE = re.compile(r"\\(?:citation|abx@aux@cite)(?:\{[^{}]*\})?\{([^{}]*)\}")
+def _braced(s, i):
+    """(content, end) of the balanced {...} that starts at s[i] == '{'; (None, i) if it does not close."""
+    depth, j = 0, i
+    while j < len(s):
+        ch = s[j]
+        if ch == "\\":
+            j += 2
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return s[i + 1:j], j + 1
+        j += 1
+    return None, i
+
+
+_AUX_CMD = re.compile(r"\\(citation|abx@aux@cite|bibcite|@input|bibdata)(?=\{)")
+
+
+def _aux_items(path):
+    """(command, argument, line) for every \\citation, \\abx@aux@cite, \\bibcite, \\@input and \\bibdata
+    of one .aux file, read with balanced braces ('\\citation{fa{ke}2020}' gives 'fa{ke}2020')."""
+    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    out = []
+    for m in _AUX_CMD.finditer(text):
+        line = text.count("\n", 0, m.start()) + 1
+        arg, end = _braced(text, m.end())
+        if arg is None:
+            continue
+        if m.group(1) == "abx@aux@cite" and end < len(text) and text[end] == "{":      # \abx@aux@cite{0}{key}
+            arg2, _ = _braced(text, end)
+            if arg2 is not None:
+                arg = arg2
+        out.append((m.group(1), arg, line))
+    return out
 
 
 def keys_from_aux(path, _seen=None):
     """[(key, where)] from a LaTeX .aux file: every key LaTeX itself recorded as cited, whatever command,
     macro, included file or preamble it came from (BibTeX's \\citation{a,b} and biblatex's
-    \\abx@aux@cite{..}{key}), following \\@input{} into the .aux files of \\include'd chapters."""
-    from pathlib import Path as _P
-    p = _P(path)
+    \\abx@aux@cite{..}{key}), and every entry LaTeX typeset in the bibliography (\\bibcite{key}, from a .bbl
+    or a thebibliography written by hand), following \\@input{} into the .aux files of \\include'd parts."""
+    p = Path(path)
     _seen = _seen if _seen is not None else set()
     if p.resolve() in _seen:
         return []
     _seen.add(p.resolve())
-    text = p.read_text(encoding="utf-8", errors="replace")
     out = []
-    for n, line in enumerate(text.split("\n"), 1):
-        for m in _AUX_CITE.finditer(line):
-            out += [(k.strip(), f"{p.name}:{n}") for k in m.group(1).split(",") if k.strip()]
-        for m in re.finditer(r"\\@input\{([^{}]+)\}", line):
-            sub = p.parent / m.group(1)
-            if sub.exists():
-                out += keys_from_aux(sub, _seen)
+    for cmd, arg, n in _aux_items(p):
+        if cmd in ("citation", "abx@aux@cite"):
+            out += [(k.strip(), f"{p.name}:{n}") for k in arg.split(",") if k.strip()]
+        elif cmd == "bibcite":
+            out.append((arg.strip(), f"{p.name}:{n}, a bibliography entry"))
+        elif cmd == "@input":
+            sub = p.parent / arg
+            if not sub.exists():
+                raise LedgerError(f"{p.name}:{n} reads {arg}, which is not there: compile again")
+            out += keys_from_aux(sub, _seen)
     return out
+
+
+def aux_family(path):
+    """The .aux files to read for one paper: the one given, the ones it \\@inputs, and every other .aux
+    beside it that holds a citation or bibliography entry (packages such as multibib and bibunits write
+    their citations to .aux files of their own)."""
+    p = Path(path)
+    seen = set()
+    keys_from_aux(p, seen)
+    extra = []
+    for q in sorted(p.parent.glob("*.aux")):
+        if q.resolve() not in seen and any(c in ("citation", "abx@aux@cite", "bibcite") for c, _, _ in _aux_items(q)):
+            extra.append(q)
+    return extra
 
 
 def keys_from_bcf(path):
     """[(key, where)] from biber's control file (.bcf): every <bcf:citekey>, '*' for \\nocite{*}."""
     import xml.etree.ElementTree as ET
-    root = ET.parse(path).getroot()
+    try:
+        root = ET.parse(path).getroot()
+    except ET.ParseError as e:
+        raise LedgerError(f"{path}: not a readable .bcf ({e})") from None
     return [((el.text or "").strip(), f"{Path(path).name} citekey {i}") for i, el in
-            enumerate(e for e in root.iter() if str(e.tag).endswith("citekey")) if (el.text or "").strip()]
+            enumerate((e for e in root.iter() if str(e.tag).endswith("citekey")), 1) if (el.text or "").strip()]
+
+
+def _pandoc_text(x):
+    """The plain text of a Pandoc metadata value."""
+    if isinstance(x, str):
+        return x
+    if isinstance(x, list):
+        return "".join(_pandoc_text(v) for v in x)
+    if isinstance(x, dict):
+        t, c = x.get("t"), x.get("c")
+        if t == "Space" or t == "SoftBreak" or t == "LineBreak":
+            return " "
+        if t in ("Str", "MetaString"):
+            return c if isinstance(c, str) else ""
+        return _pandoc_text(c) if c is not None else ""
+    return ""
+
+
+def _pandoc_meta(x):
+    """A Pandoc metadata value as plain Python (maps, lists, text)."""
+    if isinstance(x, dict) and x.get("t") == "MetaMap":
+        return {k: _pandoc_meta(v) for k, v in (x.get("c") or {}).items()}
+    if isinstance(x, dict) and x.get("t") == "MetaList":
+        return [_pandoc_meta(v) for v in x.get("c") or []]
+    return _pandoc_text(x).strip()
 
 
 def keys_from_pandoc_json(path):
     """[(key, where)] from Pandoc's JSON document (pandoc -t json): every citation id of every Cite element,
     in the body and in the metadata (nocite)."""
-    with open(path, encoding="utf-8-sig") as f:
-        doc = json.load(f)
-    out = []
+    return _read_pandoc(path)[0]
+
+
+def _read_pandoc(path):
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            doc = json.load(f)
+    except ValueError as e:
+        raise LedgerError(f"{path}: not Pandoc JSON ({e})") from None
+    keys, raw = [], []
 
     def walk(x, where):
         if isinstance(x, dict):
             if x.get("t") == "Cite" and isinstance(x.get("c"), list) and x["c"]:
                 for c in x["c"][0] if isinstance(x["c"][0], list) else []:
                     if isinstance(c, dict) and c.get("citationId"):
-                        out.append((str(c["citationId"]), where))
+                        keys.append((str(c["citationId"]), where))
+            if x.get("t") in ("RawInline", "RawBlock") and isinstance(x.get("c"), list) and len(x["c"]) == 2:
+                fmt, body = x["c"]
+                if str(fmt).lower() in ("latex", "tex", "context", "html", "html5", "typst") and \
+                        re.search(r"\\[A-Za-z]*cite|\\bibitem|thebibliography|\\nocite|\\bibliography|<cite\b|#cite|#bibliography",
+                                  str(body), re.I):
+                    raw.append((str(body)[:120], where))
             for k, v in x.items():
                 walk(v, "metadata" if k == "meta" else where)
         elif isinstance(x, list):
             for v in x:
                 walk(v, where)
     walk(doc, "body")
-    return out
+    meta = {k: _pandoc_meta(v) for k, v in (doc.get("meta") or {}).items()} if isinstance(doc, dict) else {}
+    return keys, raw, meta
 
 
 def keys_from_record(path):
@@ -1615,6 +1709,124 @@ def keys_from_record(path):
     if suf == ".json":
         return keys_from_pandoc_json(path)
     raise LedgerError(f"{path}: a compiled record is a .aux, .bcf or Pandoc .json file")
+
+
+# ---- the bibliography data behind the keys (.bib, CSL-JSON, Pandoc 'references:')
+def _detex_field(v):
+    v = re.sub(r"\\[A-Za-z]+\s*", " ", v)
+    return " ".join(v.replace("{", "").replace("}", "").replace("~", " ").split())
+
+
+def read_bib(path):
+    """{key: {field: value}} from a BibTeX file, with balanced braces; @string, @preamble and @comment skipped."""
+    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    out = {}
+    for m in re.finditer(r"@\s*(\w+)\s*([{(])", text):
+        kind = m.group(1).lower()
+        if kind in ("string", "preamble", "comment"):
+            continue
+        if m.group(2) == "{":
+            body, _ = _braced(text, m.end() - 1)
+        else:
+            close = text.find(")\n", m.end())
+            body = text[m.end():close if close > 0 else len(text)]
+        if body is None or "," not in body:
+            continue
+        key, rest = body.split(",", 1)
+        fields, i = {}, 0
+        while i < len(rest):
+            fm = re.compile(r"\s*([\w\-:.]+)\s*=\s*").match(rest, i)
+            if not fm:
+                break
+            name, i = fm.group(1).lower(), fm.end()
+            if i < len(rest) and rest[i] == "{":
+                val, i = _braced(rest, i)
+                val = val or ""
+            elif i < len(rest) and rest[i] == '"':
+                j = i + 1
+                depth = 0
+                while j < len(rest) and not (rest[j] == '"' and depth == 0):
+                    depth += rest[j] == "{"
+                    depth -= rest[j] == "}"
+                    j += 1
+                val, i = rest[i + 1:j], j + 1
+            else:
+                vm = re.compile(r"[^,]*").match(rest, i)
+                val, i = vm.group(0).strip(), vm.end()
+            fields[name] = val
+            cm = re.compile(r"\s*(?:#[^,]*)?,?").match(rest, i)
+            i = cm.end() if cm else i + 1
+        out[key.strip()] = {"_type": kind, **fields}
+    return out
+
+
+def _bib_families(authors):
+    out = []
+    for a in re.split(r"\s+and\s+", authors.strip()):
+        a = a.strip()
+        if not a:
+            continue
+        if a.startswith("{") and a.endswith("}"):
+            out.append(_detex_field(a))
+        elif "," in a:
+            out.append(_detex_field(a.split(",")[0]))
+        else:
+            out.append(_detex_field(a).split()[-1] if _detex_field(a).split() else "")
+    return out
+
+
+def _from_csl(d):
+    au = []
+    for a in d.get("author") or []:
+        if isinstance(a, dict):
+            au.append(str(a.get("family") or a.get("literal") or ""))
+    yr = ""
+    iss = d.get("issued")
+    if isinstance(iss, dict) and iss.get("date-parts"):
+        try:
+            yr = str(iss["date-parts"][0][0])
+        except (IndexError, TypeError, KeyError):
+            yr = ""
+    elif isinstance(iss, (str, int)):
+        yr = str(iss)[:4]
+    return {"title": str(d.get("title") or ""), "year": yr, "families": au,
+            "container": str(d.get("container-title") or ""), "crossref": ""}
+
+
+def _from_bib(f):
+    yr = re.search(r"\d{4}", f.get("year", "") or f.get("date", ""))
+    return {"title": _detex_field(f.get("title", "")), "year": yr.group(0) if yr else "",
+            "families": _bib_families(f.get("author", "") or f.get("editor", "")),
+            "container": _detex_field(f.get("journal", "") or f.get("journaltitle", "") or f.get("booktitle", "")),
+            "crossref": (f.get("crossref", "") or f.get("xdata", "")).strip()}
+
+
+def _words(s):
+    return re.findall(r"[a-z0-9]+", fold(s))
+
+
+def compare_entry(led, key, data, where):
+    """The bibliography data for a recorded key against the ledger: title, year and author family names
+    must agree (word for word, case and accents aside), and a crossref must lead to a recorded key. The
+    journal is not compared, because abbreviated and full journal names both stand for one work."""
+    e = led.entries[key]
+    m = e.get("meta", {})
+    bad = []
+    if data.get("crossref") and data["crossref"] not in led.entries:
+        bad.append(f"it takes fields from {data['crossref']} by crossref, which is not in the ledger")
+    if m.get("title") and data.get("title") and _words(data["title"]) != _words(m["title"]):
+        bad.append(f"title {data['title']!r}, ledger has {m['title']!r}")
+    if m.get("title") and not data.get("title"):
+        bad.append("no title")
+    if m.get("year") and data.get("year") and data["year"] != m["year"]:
+        bad.append(f"year {data['year']}, ledger has {m['year']}")
+    rec = [fold(a["family"]) for a in m.get("authors") or []]
+    got = [fold(x) for x in data.get("families") or [] if x]
+    if rec and got and (got != rec if not m.get("authors_partial") else got[:len(rec)] != rec[:len(got)]):
+        bad.append(f"authors {', '.join(data['families'])}, ledger has {', '.join(a['family'] for a in m['authors'])}")
+    if bad:
+        return Citation(key, "bibliography data", 0, CONTRADICTED, f"{key} in {where}: " + "; ".join(bad))
+    return None
 
 
 def check_keys(led, keys):
@@ -1637,6 +1849,112 @@ def check_keys(led, keys):
             c.reason += f" ({where})"
         out.append(c)
     return out
+
+
+def check_record(led, records, bibs=()):
+    """The whole guaranteed check for compiled records: (findings, notes).
+    Every key cited and every bibliography entry typeset (\\bibcite) must be a recorded key; the
+    bibliography data behind each key (the .bib files the .aux names, any given with bibs, a Pandoc
+    document's 'references:' and 'bibliography:') must agree with the ledger; raw LaTeX or HTML in a
+    Pandoc document that cites or lists sources, which the record cannot see, is contradicted; a
+    bibliography written by hand (\\bibcite with no \\bibdata) is reported, because its text is not in
+    the record. Raises LedgerError on an input that cannot be read."""
+    keys, notes, data, findings = [], [], {}, []
+    hand = False
+    for r in records:
+        r = Path(r)
+        suf = r.suffix.lower()
+        if suf == ".aux":
+            fam = [r] + aux_family(r)
+            for a in fam[1:]:
+                notes.append(f"also read {a.name}: it holds citations of its own (multibib, bibunits and the like)")
+            any_bibdata = any_bibcite = False
+            bibfiles = []
+            for a in fam:
+                ks = keys_from_aux(a)
+                keys += ks
+                for cmd, arg, n in _aux_items(a):
+                    if cmd == "bibcite":
+                        any_bibcite = True
+                    if cmd == "bibdata":
+                        any_bibdata = True
+                        for b in (x.strip() for x in arg.split(",") if x.strip()):
+                            bp = (a.parent / b).with_suffix(".bib") if not b.endswith(".bib") else a.parent / b
+                            if not bp.exists():
+                                raise LedgerError(f"{a.name}:{n} names the bibliography file {bp.name}, which is not "
+                                                  "beside it; give it with --bib")
+                            bibfiles.append(bp)
+                            for k, f in read_bib(bp).items():
+                                data.setdefault(k, (_from_bib(f), bp.name))
+                bbl = a.with_suffix(".bbl")
+                if bbl.exists() and any(bbl.stat().st_mtime < bp.stat().st_mtime for bp in bibfiles):
+                    raise LedgerError(f"{bbl.name} is older than {', '.join(bp.name for bp in bibfiles)}: the typeset "
+                                      "bibliography may not be what the .bib holds; run bibtex and LaTeX again")
+            if any_bibcite and not any_bibdata:
+                hand = True
+        elif suf == ".bcf":
+            keys += keys_from_bcf(r)
+        elif suf == ".json":
+            ks, raw, meta = _read_pandoc(r)
+            keys += ks
+            for body, where in raw:
+                findings.append(Citation(body, "raw markup", 0, CONTRADICTED,
+                                         f"raw LaTeX or HTML in the {where} cites or lists sources, which the Pandoc "
+                                         "record cannot see; write the citation as [@key]"))
+            refs = meta.get("references")
+            if isinstance(refs, list):
+                for d in refs:
+                    if isinstance(d, dict) and d.get("id"):
+                        au = d.get("author") if isinstance(d.get("author"), list) else []
+                        iss = d.get("issued")
+                        yr = ""
+                        if isinstance(iss, dict):
+                            dp = iss.get("date-parts") or iss.get("year")
+                            yr = re.search(r"\d{4}", json.dumps(dp)).group(0) if dp and re.search(r"\d{4}", json.dumps(dp)) else ""
+                        elif isinstance(iss, (str, list)):
+                            mm = re.search(r"\d{4}", json.dumps(iss))
+                            yr = mm.group(0) if mm else ""
+                        data[d["id"]] = ({"title": str(d.get("title") or ""), "year": yr,
+                                          "families": [str(a.get("family") or a.get("literal") or "") for a in au
+                                                       if isinstance(a, dict)],
+                                          "container": str(d.get("container-title") or ""), "crossref": ""},
+                                         f"{r.name} references:")
+            bib = meta.get("bibliography")
+            for b in ([bib] if isinstance(bib, str) else bib if isinstance(bib, list) else []):
+                bp = (r.parent / b) if not Path(b).is_absolute() else Path(b)
+                if not bp.exists():
+                    raise LedgerError(f"{r.name} names the bibliography file {b}, which is not beside it; give it with --bib")
+                bibs = list(bibs) + [str(bp)]
+        else:
+            raise LedgerError(f"{r}: a compiled record is a .aux, .bcf or Pandoc .json file")
+    for b in bibs:
+        bp = Path(b)
+        if bp.suffix.lower() == ".bib":
+            for k, f in read_bib(bp).items():
+                data[k] = (_from_bib(f), bp.name)
+        elif bp.suffix.lower() in (".json", ".yaml", ".yml"):
+            if bp.suffix.lower() != ".json":
+                raise LedgerError(f"{bp}: give CSL-JSON (.json) or BibTeX (.bib); YAML is not read")
+            try:
+                items = json.loads(bp.read_text(encoding="utf-8-sig"))
+            except ValueError as e:
+                raise LedgerError(f"{bp}: not CSL-JSON ({e})") from None
+            for d in items if isinstance(items, list) else []:
+                if isinstance(d, dict) and d.get("id"):
+                    data[str(d["id"])] = (_from_csl(d), bp.name)
+        else:
+            raise LedgerError(f"{bp}: give a .bib or CSL-JSON .json bibliography file")
+    findings = check_keys(led, keys) + findings
+    for k in dict.fromkeys(k for k, _ in keys):
+        if k in led.entries and k in data:
+            c = compare_entry(led, k, *data[k])
+            if c:
+                findings.append(c)
+    if hand:
+        notes.append("the bibliography was written by hand (\\bibitem with no .bib): its keys are checked, but its text "
+                     "is not in the record; give the source with --file so each entry is read, or build it with "
+                     "'sources build --style bibtex'")
+    return findings, notes, hand
 
 
 def check_text(led, text, latex=None, require_read=False, keys_only=False):
