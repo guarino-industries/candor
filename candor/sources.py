@@ -376,6 +376,9 @@ class Ledger:
         e = clean_entry(entry)
         if e["key"] in self.entries:
             raise LedgerError(f"key {e['key']!r} is already in the ledger; use amend")
+        same = [k for k in self.entries if k.lower() == e["key"].lower()]
+        if same:
+            raise LedgerError(f"key {e['key']!r} differs from {same[0]!r} only in capitals; BibTeX treats them as one key")
         self._dup(e["key"], e["ids"])
         return self._append({"op": "add", "entry": e})
 
@@ -1479,6 +1482,8 @@ def _prepare_latex(text, comments):
         for a, b in reversed(spans):
             out = out[:a] + out[b:]
     out = re.sub(r"(\\begin\{thebibliography\}(?:\{[^{}]*\})?)[ \t]*(?=\S)", r"\1\n", out)
+    out = re.sub(r"(?<=\S)[ \t]*(\\item\b|\\end\{(?:itemize|enumerate|description)\})", r"\n\1", out)
+    out = re.sub(r"(\\(?:sub)*section\*?\{[^{}]*\}|\\begin\{(?:itemize|enumerate|description)\})[ \t]*(?=\S)", r"\1\n", out)
     out = re.sub(r"(?<=\S)[ \t]*(\\bibitem\b|\\end\{thebibliography\})", r"\n\1", out)
     return out
 
@@ -1501,6 +1506,32 @@ def _prepare_markup(text):
     text = re.sub(r"(?m)^[ \t]*(?:>[ \t]?)+", "", text)           # block quotes
     text = re.sub(r"(?<![\w*\\])(\*{1,2}|_{1,2})(?=[^\s*_])([^\n]*?[^\s\\])\1(?![\w*])", r"\2", text)
     return re.sub(r"\\([*_\[\]`<>#])", r"\1", text)
+
+
+def _lift_notes(text):
+    """Footnotes (\\footnote{...}, \\endnote{...}, Pandoc's ^[...]) read as paragraphs of their own, so a
+    reference written in one is read as a reference. Their text is moved to the end; the lines before stay put."""
+    notes = []
+    out, i = [], 0
+    for m in re.finditer(r"\\(?:footnote|endnote|footnotetext)\*?(?:\[[^\]]*\])?(?=\{)|\^\[", text):
+        if m.start() < i:
+            continue
+        if m.group(0) == "^[":
+            depth, j = 1, m.end()
+            while j < len(text) and depth:
+                depth += text[j] == "["
+                depth -= text[j] == "]"
+                j += 1
+            body, end = (text[m.end():j - 1], j) if depth == 0 else (None, m.end())
+        else:
+            body, end = _braced(text, m.end())
+        if body is None:
+            continue
+        out.append(text[i:m.start()] + " " + "\n" * body.count("\n"))
+        notes.append(" ".join(body.split()))
+        i = end
+    out.append(text[i:])
+    return "".join(out) + "".join("\n\n" + n for n in notes if n) + ("\n" if notes else "")
 
 
 def _is_latex_doc(text):
@@ -1834,7 +1865,8 @@ _TRIPWIRES = [
                 r"\\?(?:newblock|bibitem|@bibitem|@lbibitem|@biblabel|bibliography|bibliographystyle|thebibliography|"
                 r"bibcite|@cite|citation|BR@\w*|bibpreamble|"
                 r"@openbib@code|@bibsetup|@mkbibitem)\b"), "redefines how the bibliography or citations print"),
-    (re.compile(r"\\AtEndDocument\b"), "adds text at the end of the document (\\AtEndDocument)"),
+    (re.compile(r"\\AtEndDocument\b|\\AtEndEnvironment\b|\\AtBeginEnvironment\b|\\(?:pre|ap)to\s*\{?\s*\\"
+                r"(?:thebibliography|bibitem|endthebibliography|newblock)"), "adds text through a document or environment hook"),
     (re.compile(r"\\(?:immediate\s*)?\\?(?:openout|write18)\b"), "writes files or runs commands while it compiles"),
 ]
 
@@ -1875,6 +1907,15 @@ def check_record(led, records, bibs=()):
         r = Path(r)
         suf = r.suffix.lower()
         if suf == ".aux":
+            log = r.with_suffix(".log")
+            if not log.exists():
+                raise LedgerError(f"{log.name} is missing: compile again")
+            lt = log.read_text(encoding="utf-8", errors="replace")
+            if "Fatal error occurred" in lt or "Emergency stop" in lt or not re.search(r"Output written on|No pages of output", lt):
+                raise LedgerError(f"{log.name} shows the last LaTeX run did not finish, so {r.name} and the PDF may be from "
+                                  "different runs; fix the error and compile again")
+            if log.stat().st_mtime < r.stat().st_mtime:
+                raise LedgerError(f"{log.name} is older than {r.name}: compile again")
             fam = [r] + aux_family(r)
             for a in fam[1:]:
                 notes.append(f"also read {a.name}: it holds citations of its own (multibib, bibunits and the like)")
@@ -1915,7 +1956,13 @@ def check_record(led, records, bibs=()):
                     if bibcites:
                         if not blg.exists():
                             raise LedgerError(f"{blg.name} is missing: run bibtex again (its log names the files it read)")
-                        read = re.findall(r"Database file #\d+: (.+)", blg.read_text(encoding="utf-8", errors="replace"))
+                        blgtext = blg.read_text(encoding="utf-8", errors="replace")
+                        errs = re.search(r"\(There (?:were (\d+) error messages|was 1 error message)\)", blgtext)
+                        if errs:
+                            findings.append(Citation(blg.name, "bibliography data", 0, CONTRADICTED,
+                                                     f"{blg.name}: BibTeX reported {errs.group(1) or 1} error(s), so what it "
+                                                     "printed may not be what the .bib holds; fix them and run bibtex again"))
+                        read = re.findall(r"Database file #\d+: (.+)", blgtext)
                         for name in read:
                             if name.strip() not in {f.name for f in files}:
                                 findings.append(Citation(name.strip(), "bibliography data", 0, CONTRADICTED,
@@ -1929,6 +1976,9 @@ def check_record(led, records, bibs=()):
                         if not log.exists():
                             raise LedgerError(f"{log.name} is missing: compile again (the log shows whether {bbl.name} "
                                               "was typeset)")
+                        if bbl.exists() and (a.stat().st_mtime < bbl.stat().st_mtime or log.stat().st_mtime < bbl.stat().st_mtime):
+                            raise LedgerError(f"{bbl.name} is newer than {a.name} or {log.name}: the paper was typeset "
+                                              "from an older bibliography; run LaTeX again")
                         if not re.search(r"\(\S*" + re.escape(bbl.name), log.read_text(encoding="utf-8", errors="replace")):
                             findings.append(Citation(bbl.name, "bibliography data", 0, CONTRADICTED,
                                                      f"{log.name} shows that {bbl.name} was not read, so the typeset "
@@ -1971,9 +2021,17 @@ def check_record(led, records, bibs=()):
             bib = meta.get("bibliography")
             pfiles = []
             for b in ([bib] if isinstance(bib, str) else bib if isinstance(bib, list) else []):
-                bp = _find_bib(str(b), r.parent, bibs, bibtex=False)
+                if Path(str(b)).is_absolute():
+                    bp = Path(str(b)) if Path(str(b)).exists() else None
+                else:                         # pandoc reads it from the folder pandoc ran in, which the record does not say
+                    bp = next((Path(x) for x in bibs if Path(x).name == Path(str(b)).name), None)
+                    if bp is None:
+                        findings.append(Citation(str(b), "bibliography data", 0, NOT_CHECKED,
+                                                 f"{r.name} names {b} by a relative path, which pandoc reads from the folder "
+                                                 "it ran in; give the file pandoc read with --bib"))
+                        continue
                 if bp is None:
-                    raise LedgerError(f"{r.name} names the bibliography file {b}, which is not beside it; give it with --bib")
+                    raise LedgerError(f"{r.name} names the bibliography file {b}, which does not exist")
                 pfiles.append(bp)
             bibfiles += pfiles
             if ks and not pfiles and not bibs:
@@ -1983,6 +2041,9 @@ def check_record(led, records, bibs=()):
         else:
             raise LedgerError(f"{r}: a compiled record is a .aux, .bcf or Pandoc .json file")
     for f in dict.fromkeys([Path(b) for b in bibfiles] + [Path(b) for b in bibs]):
+        for r in records:
+            if Path(r).suffix.lower() == ".json" and Path(r).stat().st_mtime < f.stat().st_mtime:
+                raise LedgerError(f"{f.name} is newer than {Path(r).name}: run pandoc again, for the record and the output")
         findings += check_bibliography_file(led, f)
     return check_keys(led, keys) + findings, notes
 
@@ -2008,6 +2069,7 @@ def check_text(led, text, latex=None, require_read=False, keys_only=False):
         text = _prepare_latex(text, comments=False)
     if not real_latex:
         text = _prepare_markup(text)
+    text = _lift_notes(text)
     body, refs = split_references(text)
     out = [check_reference(led, r, n, require_read) for n, r in refs]
     prefixes = set(report_series()) | led.report_prefixes()
@@ -2042,6 +2104,15 @@ def check_text(led, text, latex=None, require_read=False, keys_only=False):
                 blines[x] = ""
             i = j
             continue
+        if para_start and para:                # a reference written after a sentence in the same paragraph
+            joined = " ".join(para)
+            for bm in re.finditer(r"(?<=[.!?\]\)])\s+(?=[^\W\d_a-z])", joined):
+                rest = joined[bm.end():]
+                if _body_ref(rest) or _loose_ref(rest):
+                    c = check_reference(led, rest, i + 1, require_read)
+                    c.in_references = False
+                    out.append(c)
+                    break
         i += 1
     body = "\n".join(blines)
     for n, s in _sentences(body):

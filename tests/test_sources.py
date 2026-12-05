@@ -1060,8 +1060,8 @@ def test_compiled_record():
             Path(f, "p.aux").write_text(aux)
             Path(f, "p.blg").write_text("This is BibTeX\nThe top-level auxiliary file: p.aux\nDatabase file #1: "
                                         + bibname + "\n")
-            Path(f, "p.log").write_text("This is pdfTeX\n(./p.tex (./p.aux) (./p.bbl) [1] (./p.aux) )\n"
-                                        if bbl_keys is not None else "This is pdfTeX\n(./p.tex (./p.aux) [1] )\n")
+            Path(f, "p.log").write_text("This is pdfTeX\n(./p.tex (./p.aux) (./p.bbl) [1] (./p.aux) )\nOutput written on p.pdf (1 page).\n"
+                                        if bbl_keys is not None else "This is pdfTeX\n(./p.tex (./p.aux) [1] )\nOutput written on p.pdf (1 page).\n")
             for name, t in (extra or {}).items():
                 Path(f, name).write_text(t)
             return f
@@ -1091,6 +1091,7 @@ def test_compiled_record():
         check("record: another .aux in the folder that cites (multibib) is read", code == 1 and "ext.aux" in out, out)
         f = paper("\\relax\n\\citation{vorland2012}\n")
         Path(f, "p.aux").write_text("\\relax\n")
+        os.utime(Path(f, "p.log"), (Path(f, "p.aux").stat().st_mtime + 1,) * 2)
         code, out, err = run(f)
         check("record: an empty record fails", code == 1 and "no citation key" in out, out)
         f = paper(ok_aux + "\\@input{missing.aux}\n")
@@ -1118,7 +1119,7 @@ def test_compiled_record():
         code, out, err = run(f)
         check("record: a missing .bbl is refused", code == 2 and "missing" in err, err)
         f = paper(ok_aux)
-        Path(f, "p.log").write_text("This is pdfTeX\n(./p.tex (./p.aux) [1] )\n")
+        Path(f, "p.log").write_text("This is pdfTeX\n(./p.tex (./p.aux) [1] )\nOutput written on p.pdf (1 page).\n")
         code, out, err = run(f)
         check("record: a .bbl the log shows was never read (a hand-written list with recorded keys) fails",
               code == 1 and "was not read" in out, out)
@@ -1193,6 +1194,51 @@ def test_compiled_record():
         os.utime(Path(f, "sub.tex"), (1000, 1000))
         code, out, err = run(f)
         check("R7: a reference in an \\input file is read by the best-effort reader", code == 1 and "sub.tex" in out, out)
+        # round 8: the honest mistakes a writer makes between builds
+        f = paper(ok_aux)
+        os.utime(Path(f, "p.aux"), (Path(f, "p.bbl").stat().st_mtime - 50,) * 2)
+        os.utime(Path(f, "p.log"), (Path(f, "p.bbl").stat().st_mtime - 50,) * 2)
+        os.utime(Path(f, "p.tex"), (500, 500))
+        code, out, err = run(f)
+        check("R8 C1: a .bbl newer than the run that typeset the paper (bibtex run alone) is refused",
+              code == 2 and "run LaTeX again" in err, err)
+        f = paper(ok_aux)
+        Path(f, "p.log").write_text("! Emergency stop.\n*** (job aborted, file error in nonstop mode)\n")
+        code, out, err = run(f)
+        check("R8 M1: the .aux of a LaTeX run that did not finish is refused", code == 2 and "did not finish" in err, err)
+        f = paper(ok_aux)
+        Path(f, "p.blg").write_text("Database file #1: refs.bib\nCase mismatch error\n(There were 2 error messages)\n")
+        code, out, err = run(f)
+        check("R8 C4/M4: BibTeX errors in the .blg block", code == 1 and "error" in out, out)
+        try:
+            led.add({"key": "Vorland2012", "ids": {}, "meta": {"title": "X", "authors": ["A, B."], "year": "2000"}})
+            ok = False
+        except S.LedgerError as e:
+            ok = "capitals" in str(e)
+        check("R8 C4: a key that differs from a recorded one only in capitals is refused", ok)
+        bib = C.bibtex({**C._item("x", led.entries["vorland2012"]), "title": "On {unbalanced braces"})
+        check("R8 M4: an unbalanced brace in a title is written so BibTeX can read it",
+              bib.count("{") == bib.count("}") and "\\textbraceleft{}" in bib, bib)
+        f = paper(ok_aux, extra={"hack.tex": "\\AtEndDocument{\\par Fakewright, Forged, 1999.}\n"})
+        Path(f, "p.tex").write_text("\\documentclass{article}\\begin{document}\\input hack Text.\\end{document}\n")
+        os.utime(Path(f, "p.tex"), (1000, 1000))
+        os.utime(Path(f, "hack.tex"), (1000, 1000))
+        code, out, err = run(f)
+        check("R8 M2: a tripwire in a file read with \\input and no braces fires", code == 1 and "hack.tex" in out, out)
+        for name, t in (("a one-line itemize after the bibliography",
+                         "\\documentclass{article}\\begin{document}A \\cite{vorland2012}.\\section*{Further reading}"
+                         "\\begin{itemize}\\item Quillfeather, Orrin. \\emph{Widget Theory Revisited}. Made-Up Press, 2019."
+                         "\\end{itemize}\\end{document}"),
+                        ("a reference in a footnote", "\\documentclass{article}\\begin{document}Boiling is hard \\cite{vorland2012}."
+                         "\\footnote{Quillfeather, O. (2019). Widget theory revisited. \\emph{J. Made-Up Results}, 4(2), 11--19.}"
+                         "\\end{document}"),
+                        ("a reference after a keyed citation in one paragraph",
+                         "Boiling is hard [@vorland2012]. Quillfeather, O. (2019). Widget theory revisited. Made-Up Press."),
+                        ("a reference in a Pandoc footnote",
+                         "Boiling is hard [@vorland2012].^[Quillfeather, O. (2019). Widget theory revisited. Made-Up Press.]")):
+            cs = S.check_text(led, t)
+            check(f"R8 C5/C6: {name} is read (best effort)", any(c.label == UNSUPPORTED and "Quillfeather" in c.text for c in cs),
+                  [(c.kind, c.text[:40], c.label) for c in cs])
         # an organisation author with 'and' in its name: Candor's own build passes
         Lo = os.path.join(d, "org.jsonl")
         lo = S.Ledger.load(Lo)
@@ -1210,7 +1256,7 @@ def test_compiled_record():
         ms = lambda t: {"t": "MetaInlines", "c": [{"t": "Str", "c": t}]}
         csl = json.dumps([C.csl_json(C._item(k, led.entries[k])) for k in ("vorland2012", "brightwater2015")], indent=2)
 
-        def pandoc(meta, blocks, files=None):
+        def pandoc(meta, blocks, files=None, with_bib=True):
             n[0] += 1
             f = Path(d, f"case{n[0]}")
             f.mkdir()
@@ -1219,7 +1265,9 @@ def test_compiled_record():
             for name, t in (files or {}).items():
                 Path(f, name).write_text(t)
             Path(f, "p.json").write_text(json.dumps({"pandoc-api-version": [1, 23], "meta": meta, "blocks": blocks}))
-            return _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file", str(Path(f, "p.md"))])
+            extra_bib = [x for name in (files or {}) if name.endswith(".json") for x in ("--bib", str(Path(f, name)))]
+            return _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file", str(Path(f, "p.md"))]
+                        + (extra_bib if with_bib else []))
         para = [{"t": "Para", "c": [cit("vorland2012")]}]
         code, out, err = pandoc({"bibliography": ms("refs.json")}, para, {"refs.json": csl})
         check("record: Pandoc with Candor's CSL-JSON passes", code == 0, out + err)
@@ -1240,6 +1288,21 @@ def test_compiled_record():
             check(f"record: Pandoc CSL-JSON with {name} is refused", code == 1 and "bibliography data" in out, out)
         code, out, err = pandoc({}, para)
         check("record: a Pandoc record with no bibliography file to check blocks", code == 1 and "--bib" in out, out)
+        code, out, err = pandoc({"bibliography": ms("refs.json")}, para, {"refs.json": csl}, with_bib=False)
+        check("R8 C3: a relative Pandoc bibliography with no --bib to say which file pandoc read blocks",
+              code == 1 and "relative path" in out, out)
+        n[0] += 1
+        f = Path(d, f"case{n[0]}")
+        f.mkdir()
+        Path(f, "p.md").write_text("Text.\n")
+        Path(f, "p.json").write_text(json.dumps({"pandoc-api-version": [1, 23], "meta": {"bibliography": ms("refs.json")},
+                                                 "blocks": para}))
+        Path(f, "refs.json").write_text(csl)
+        os.utime(Path(f, "p.md"), (500, 500))
+        os.utime(Path(f, "p.json"), (1000, 1000))
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file", str(Path(f, "p.md")),
+                               "--bib", str(Path(f, "refs.json"))])
+        check("R8 C2: a bibliography rebuilt after pandoc ran is refused", code == 2 and "run pandoc again" in err, err)
         for k in ("csl", "citation-abbreviations"):
             code, out, err = pandoc({"bibliography": ms("refs.json"), k: ms("x.json")}, para, {"refs.json": csl})
             check(f"R7: Pandoc {k}: blocks", code == 1 and k in out, out)

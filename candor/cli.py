@@ -534,9 +534,15 @@ def _sources_of(tex):
             t = f.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        for m in re.finditer(r"\\(?:input|include|subfile)\s*\{([^{}]+)\}", t):
-            q = f.parent / m.group(1)
+        for m in re.finditer(r"\\(?:input|include|subfile)\s*(?:\{([^{}]+)\}|([^\s{}\\]+))", t):
+            q = f.parent / (m.group(1) or m.group(2))
             todo.append(q if q.suffix else q.with_suffix(".tex"))
+        for m in re.finditer(r"\\(?:usepackage|RequirePackage|documentclass)\s*(?:\[[^\]]*\])?\s*\{([^{}]+)\}", t):
+            for name in m.group(1).split(","):           # a style file kept in the paper's folder is part of its source
+                for ext in (".sty", ".cls"):
+                    q = f.parent / (name.strip() + ext)
+                    if q.exists():
+                        todo.append(q)
         for m in re.finditer(r"\\(?:bibliography|addbibresource)\s*\{([^{}]+)\}", t):
             for b in m.group(1).split(","):
                 q = f.parent / b.strip()

@@ -498,7 +498,7 @@ def _bibval(s):
     """Escape a value for BibTeX: braces first, then the characters LaTeX treats as commands."""
     out = []
     for ch in str(s):
-        out.append({"\\": r"\textbackslash{}", "{": r"\{", "}": r"\}", "&": r"\&", "%": r"\%", "$": r"\$",
+        out.append({"\\": r"\textbackslash{}", "{": r"\textbraceleft{}", "}": r"\textbraceright{}", "&": r"\&", "%": r"\%", "$": r"\$",
                     "#": r"\#", "_": r"\_", "~": r"\~{}", "^": r"\^{}"}.get(ch, ch))
     return "".join(out)
 
