@@ -661,6 +661,15 @@ def _preprint_container(c):
                              r"(?: arxiv)?(?: \d[\d ]*\d(?: ?v\d+)?| [a-z]+(?: [a-z]+)? \d{7}(?: ?v\d+)?)?", fold(raw)))
 
 
+def _is_preprint(meta):
+    """The record is the arXiv preprint itself: its journal field is arXiv's name or an arXiv id (the same forms
+    the importer reads an id from), or DBLP's CoRR with an abs/ID volume."""
+    from .importers import arxiv_journal_id
+    c = meta.get("container") or ""
+    return bool(_preprint_container(c) or arxiv_journal_id(c)
+                or (fold(c) == "corr" and re.fullmatch(r"\s*abs/\S+\s*", str(meta.get("volume") or ""))))
+
+
 def arxiv_names_agree(mine, theirs):
     """Export names (split) against arXiv's (one string each, split here only by guess): each export name, given
     and family together, must be the arXiv name, or the export's family name must end the arXiv name and its
@@ -772,8 +781,8 @@ def _given_covered(mine, theirs):
     'John Q.' are not covered by 'John'). Run-together initials ('JQ') are read letter by letter."""
     m = [w for w in re.split(r"[\s.\-]+", fold(mine)) if w]
     t = [w for w in re.split(r"[\s.\-]+", fold(theirs)) if w]
-    if "".join(m) == "".join(t):        # 'Xiao-Ming' and 'Xiaoming', 'LEE' and 'Lee'
-        return True
+    if "".join(m) == "".join(t) and all(len(w) > 1 for w in m + t):
+        return True                     # 'Xiao-Ming' and 'Xiaoming', 'LEE' and 'Lee'; never initials ('J. A.', 'Ja')
     run = re.sub(r"[\s.]", "", mine)
     if len(m) == 1 and len(t) > 1 and 1 < len(run) <= 4 and run.isalpha() and run.isupper():
         m = list(fold(run).replace(" ", ""))      # run-together initials: 'JQ' for 'John Quincy'
@@ -942,7 +951,7 @@ def import_entries(led, cands, fmt=None, resolve=False, fetch_doi=None, fetch_ar
                     else:
                         reg, pub = resolve_arxiv(ids["arxiv"][0], fetch=fetch_arxiv)
                         where = "arxiv.org"
-                        if meta.get("container") and not _preprint_container(meta["container"]):
+                        if meta.get("container") and not _is_preprint(meta):
                             notes.append("checked against its arXiv preprint for title and authors only; the journal, "
                                          f"year ({meta.get('year') or 'none'}; the preprint's is {reg.get('year')}), "
                                          "volume and pages are the export's and were not checked")

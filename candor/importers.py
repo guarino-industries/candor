@@ -257,7 +257,7 @@ def _split_names(s):
     return names, partial
 
 
-_HOMONYM = re.compile(r"^([^,]*?\S)\s+(0\d{3})\s*(,.*)?$", re.S)   # DBLP pads to four digits: 0001, 0002, ...
+_HOMONYM = re.compile(r"^([^,]*?\S)\s+(0(?!000)\d{3})\s*(,.*)?$", re.S)   # DBLP pads to four digits: 0001, 0002
 
 
 def drop_homonym(raw):
@@ -265,8 +265,8 @@ def drop_homonym(raw):
     'Renn 0002, Tobias'). It is no part of the name: (name without it, the number or ''). A year ('Horizon 2020',
     'Vision 2030') does not begin with 0 and is kept."""
     m = _HOMONYM.match(raw.strip())
-    if not m or m.group(1).lstrip().startswith("{"):
-        return raw, ""
+    if not m or m.group(1).lstrip().startswith("{") or (not m.group(3) and len(m.group(1).split()) < 2):
+        return raw, ""                  # 'Studio 0451': without a comma a person's name has given and family
     return m.group(1) + (m.group(3) or ""), m.group(2)
 
 
@@ -367,16 +367,26 @@ def _year(s):
     return (m.group(1) or m.group(2)) if m else ""
 
 
+_ARXIV_JOURNAL = re.compile(r"\s*(?:arxiv\s+preprint\s+)?arxiv:?\s*(\d{4}\.\d{4,5}(?:v\d+)?|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})"
+                            r"\s*(?:\[[^\]]*\])?\s*", re.I)
+
+
+def arxiv_journal_id(journal):
+    """The arXiv id of a journal field that is one ('arXiv:ID', 'arXiv:ID [cs]', 'arXiv preprint arXiv:ID'),
+    else ''. Such a field marks the record as the preprint itself."""
+    m = _ARXIV_JOURNAL.fullmatch(journal or "")
+    return m.group(1) if m else ""
+
+
 def _arxiv_of(fields):
     """An arXiv identifier from eprint/archivePrefix, an arXiv journal field, a URL or a DOI 10.48550."""
     ep, pre = fields.get("eprint", ""), (fields.get("archiveprefix") or fields.get("eprinttype") or "").lower()
     if ep and (pre in ("arxiv", "") and re.match(r"^\s*(?:arxiv:)?\s*(\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})",
                                                      ep, re.I)):
         return re.sub(r"^\s*arxiv:\s*", "", ep.strip(), flags=re.I)
-    m = re.fullmatch(r"\s*(?:arxiv\s+preprint\s+)?arxiv:?\s*(\d{4}\.\d{4,5}(?:v\d+)?|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})"
-                     r"\s*(?:\[[^\]]*\])?\s*", fields.get("journal", "") or "", re.I)
-    if m:              # Zotero writes a preprint's journal as 'arXiv:ID', Google Scholar as 'arXiv preprint arXiv:ID'
-        return m.group(1)
+    jid = arxiv_journal_id(fields.get("journal", ""))
+    if jid:            # Zotero writes a preprint's journal as 'arXiv:ID', Google Scholar as 'arXiv preprint arXiv:ID'
+        return jid
     m = re.fullmatch(r"\s*abs/(\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})\s*", fields.get("volume", "") or "")
     if m and (fields.get("journal") or "").strip().lower() == "corr":
         return m.group(1)                                       # DBLP: journal CoRR, volume abs/ID

@@ -394,7 +394,7 @@ def cmd_sources(args):
                 except Exception as e:                       # network or registry failure: nothing is written
                     raise S.LedgerError(f"could not resolve {(args.doi or args.arxiv)[0]}: {' '.join(str(e).split())[:160]}")
                 reg_main = reg.pop("_main_title", "")
-                journal = not args.doi and meta.get("container") and not S._preprint_container(meta["container"])
+                journal = not args.doi and meta.get("container") and not S._is_preprint(meta)
                 if journal:           # a published article with its preprint's id: arXiv checks title and authors only
                     reg = {k: v for k, v in reg.items() if k in ("title", "authors")}
                 skip = ("authors", "alt_titles", "type", "title") + (("container", "publisher") if not args.doi else ())

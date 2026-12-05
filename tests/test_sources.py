@@ -2622,6 +2622,30 @@ def test_import():
                 "TY  - JOUR\nAU  - Lund, Eric Jr.\nTI  - Wet Rooms\nT2  - Invented Letters\nVL  - 3\nSP  - 1\nEP  - 9\n"
                 "PY  - 2011\nER  - \n"), "ris")
             check("import R9 minor: RIS 'Lund, Eric Jr.' is the same person as 'Lund, Jr., Eric'", res[0][1] == "duplicate", res)
+            for n_, jf in enumerate(("journal={arXiv:1602.00001 [cs]}", "journal={arXiv:1602.00001 [cs.LG]}",
+                                     "journal={arXiv preprint arXiv:1602.00001 [cs.LG]}",
+                                     "journal={corr}, volume={abs/1602.00001}")):
+                rec = I.bibtex_to_entries("@article{p10, title={Loop}, author={Hartwell, Ada}, year={2019}, " + jf + "}")
+                res = S.import_entries(S.Ledger.load(os.path.join(d, f"l48_{n_}.jsonl")), rec, "bibtex", resolve=True,
+                                       fetch_arxiv=lambda a: atom)
+                check(f"import --resolve R10 C1: {jf!r} is the preprint and its year is checked (2019 vs 2016)",
+                      res[0][1] == "refused" and "year" in res[0][2], res)
+            S._fetch_arxiv = lambda a, timeout=20: atom
+            code, out, err = _cli(["sources", "add", "--ledger", os.path.join(d, "l49.jsonl"), "--key", "h10",
+                                   "--arxiv", "1602.00001", "--resolve", "--author", "Hartwell, Ada",
+                                   "--container", "arXiv:1602.00001 [cs]", "--year", "2019"])
+            check("add --arxiv --resolve R10 C1: a typed 'arXiv:ID [cs]' container has its year checked",
+                  code == 2 and "year" in err and not Path(d, "l49.jsonl").exists(), out + err)
+            for first, again in (("Ng, Jo", "Ng, J. O."), ("Ng, J. O.", "Ng, Jo"), ("Ng, Ed", "Ng, E. D."),
+                                 ("Ng, Li", "Ng, L. I.")):
+                Lz = os.path.join(d, f"l50_{abs(hash((first, again))) % 10**8}.jsonl")
+                S.import_entries(S.Ledger.load(Lz), I.bibtex_to_entries(base9 % first), "bibtex")
+                res = S.import_entries(S.Ledger.load(Lz), I.bibtex_to_entries((base9 % again).replace("{z9,", "{z9b,")), "bibtex")
+                check(f"import R10 minor: entry {first!r}, re-import {again!r} is refused (initials are not joined)",
+                      res[0][1] == "refused" and "authors" in res[0][2], res)
+            check("import R10 minor: 'Studio 0451' and 'Ann Vale 0000' keep their numbers; DBLP forms still lose theirs",
+                  I.drop_homonym("Studio 0451")[1] == "" and I.drop_homonym("Ann Vale 0000")[1] == ""
+                  and I.drop_homonym("Renn 0002, Tobias")[1] == "0002" and I.drop_homonym("Tobias Renn 0012")[1] == "0012")
             code, out, err = _cli(["sources", "add", "--ledger", os.path.join(d, "l8.jsonl"), "--key", "hart16",
                                    "--arxiv", "1602.00001", "--resolve"])
             e = S.Ledger.load(os.path.join(d, "l8.jsonl")).entries.get("hart16", {})
