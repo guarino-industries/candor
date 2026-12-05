@@ -2655,11 +2655,141 @@ def test_import():
             S._fetch_csl, S._fetch_arxiv, urllib.request.urlopen = orig
 
 
+def test_keys():
+    """Signing keys made, rotated and used by Candor itself (candor/keys.py), and the ledger's
+    signatures by more than one signer (candor/signing.py). Names and titles are invented."""
+    try:
+        import cryptography  # noqa: F401
+    except ImportError:
+        print("cryptography not installed: skipping the signing-key tests")
+        return
+    import datetime as _dt
+    from candor import keys as K, signing as G
+    with tempfile.TemporaryDirectory() as d:
+        bb, cd = os.path.join(d, "bb"), os.path.join(d, "cd")
+        os.mkdir(bb, 0o700); os.mkdir(cd, 0o700)
+        K.init(bb, "blindbroker"); K.init(cd, "candor")
+        check("keys: init makes a keyring and one private key, both private to the owner",
+              sorted(os.listdir(bb)) == ["current.key", "keyring.json"]
+              and (os.stat(os.path.join(bb, "current.key")).st_mode & 0o777) == 0o600)
+        open_dir = os.path.join(d, "open")
+        os.mkdir(open_dir, 0o755)
+        try:
+            K.init(open_dir, "x"); ok = False
+        except K.KeyError_ as e:
+            ok = "chmod 700" in str(e)
+        check("keys: a key folder other accounts can reach is refused", ok)
+        try:
+            K.init(bb, "blindbroker"); ok = False
+        except K.KeyError_:
+            ok = True
+        check("keys: init will not overwrite an existing key", ok)
+        L = os.path.join(d, "l.jsonl")
+        led = S.Ledger.load(L)
+        led.add(S.clean_entry({"key": "vale01", "meta": {"title": "Invented Paper", "authors": [{"family": "Vale"}],
+                                                          "year": "2001"}}))
+        run = lambda dd: [sys.executable, "-c", "import sys,json; from candor import keys as K; "
+                          f"print(json.dumps(K.sign({dd!r}, sys.stdin.read().split())))"]
+        G.sign_ledger(S.Ledger.load(L), [run(bb), run(cd)])
+        rings = {"blindbroker": K.load_keyring(os.path.join(bb, "keyring.json")),
+                 "candor": K.load_keyring(os.path.join(cd, "keyring.json"))}
+        signed, probs = G.check_signatures(S.Ledger.load(L), rings)
+        check("signing: a ledger signed by both signers verifies through its last line", signed == 1 and not probs,
+              (signed, probs))
+        led = S.Ledger.load(L)
+        led.add(S.clean_entry({"key": "vale02", "meta": {"title": "Second Invented", "authors": [{"family": "Vale"}],
+                                                          "year": "2002"}}))
+        signed, probs = G.check_signatures(S.Ledger.load(L), rings)
+        check("signing: a line added after signing is not signed", signed == 1 and S.Ledger.load(L).lines == 2)
+        G.sign_ledger(S.Ledger.load(L), [run(bb)])
+        signed, probs = G.check_signatures(S.Ledger.load(L), rings)
+        check("signing: one signer alone does not sign a line when both are required", signed == 1, signed)
+        signed1, _ = G.check_signatures(S.Ledger.load(L), {"blindbroker": rings["blindbroker"]})
+        check("signing: with one signer required, that signer's signature is enough", signed1 == 2, signed1)
+        # rotation
+        rec = K.rotate(bb)
+        others = [x for x in os.listdir(bb) if x.endswith(".key") and x != "current.key"]
+        ring2 = K.load_keyring(os.path.join(bb, "keyring.json"))
+        check("keys: rotation adds key 2, retires key 1, and leaves one private key", rec["kid"] == 2 and not others
+              and ring2["keys"][0].get("retired") and len(ring2["keys"]) == 2)
+        rings["blindbroker"] = ring2
+        signed, probs = G.check_signatures(S.Ledger.load(L), rings)
+        check("keys: signatures by a retired key still verify with the keyring", not probs, probs)
+        G.sign_ledger(S.Ledger.load(L), [run(bb), run(cd)])
+        signed, probs = G.check_signatures(S.Ledger.load(L), rings)
+        check("keys: after rotation both signers sign the whole ledger", signed == 2 and not probs, (signed, probs))
+        check("keys: rotate --if-older-than skips a young key", K.rotate(bb, if_older_than_days=30) is None)
+        # a keyring whose key is swapped, or whose hand-over is forged, is refused
+        import json as _j
+        rp = os.path.join(d, "ring_bad.json")
+        bad = _j.loads(open(os.path.join(bb, "keyring.json")).read())
+        bad["keys"][1]["pub"] = bad["keys"][0]["pub"]
+        open(rp, "w").write(_j.dumps(bad))
+        try:
+            K.load_keyring(rp); ok = False
+        except K.KeyError_ as e:
+            ok = "hand-over" in str(e)
+        check("keys: a keyring with a swapped public key is refused", ok)
+        # a signature by a key that is not the signer's
+        stranger = os.path.join(d, "st"); os.mkdir(stranger, 0o700); K.init(stranger, "blindbroker")
+        G.sign_ledger(S.Ledger.load(L), [run(stranger)])
+        signed, probs = G.check_signatures(S.Ledger.load(L), rings)
+        check("signing: a signature by another key in the signer's name is reported", any("does not verify" in p
+              for p in probs), probs)
+        # a signed line changed afterwards
+        L2 = os.path.join(d, "l2.jsonl")
+        led = S.Ledger.load(L2)
+        led.add(S.clean_entry({"key": "a1", "meta": {"title": "Invented A", "authors": [{"family": "Ark"}], "year": "1999"}}))
+        led.add(S.clean_entry({"key": "a2", "meta": {"title": "Invented B", "authors": [{"family": "Ark"}], "year": "1998"}}))
+        G.sign_ledger(S.Ledger.load(L2), [run(cd)])
+        txt = open(L2).read().replace("Invented A", "Invented Z")
+        open(L2, "w").write(txt)
+        led2 = S.Ledger.load(L2, strict=False)
+        signed, probs = G.check_signatures(led2, {"candor": rings["candor"]})
+        check("signing: a signed ledger changed afterwards is reported", probs and signed < 2, (signed, probs))
+        try:
+            G.sign_ledger(led2, [run(cd)]); ok = False
+        except K.KeyError_:
+            ok = True
+        check("signing: a ledger with problems is not signed", ok)
+        # sign accepts digests only
+        for junk in (["not hex"], ["A" * 64], [], ["ab" * 31]):
+            try:
+                K.sign(cd, junk); ok = False
+            except K.KeyError_:
+                ok = True
+            check(f"keys: sign refuses {junk!r}", ok)
+        # rotation when due, by sign itself
+        real_now = K._now
+        try:
+            K._now = lambda: real_now() + _dt.timedelta(days=31)
+            out = K.sign(cd, ["ab" * 32])
+        finally:
+            K._now = real_now
+        check("keys: sign rotates first when the key is older than max_age_days", out[0]["kid"] == 2
+              and K.status(cd)["current_kid"] == 2)
+        # a rotation cut off before the keyring named the new key: the stray new key is destroyed
+        from cryptography.hazmat.primitives.asymmetric import ed25519
+        stray = os.path.join(cd, "next.key")
+        with open(stray, "wb") as fh:
+            fh.write(K._priv_bytes(ed25519.Ed25519PrivateKey.generate()))
+        out = K.sign(cd, ["cd" * 32])
+        check("keys: a stray next.key from a cut-off rotation is destroyed and the current key kept",
+              not os.path.exists(stray) and out[0]["kid"] == 2)
+        # CLI
+        code, o, e = _cli(["keys", "status", "--dir", bb])
+        check("keys CLI: status prints the current key", code == 0 and '"current_kid": 2' in o, o + e)
+        code, o, e = _cli(["sources", "verify", "--ledger", L, "--keyring", os.path.join(bb, "keyring.json"),
+                           "--keyring", os.path.join(cd, "keyring.json"), "--require-signed"])
+        check("sources verify --keyring: reports the stranger's signature and fails", code != 0
+              and "does not verify" in o, o + e)
+
+
 TESTS = [test_identifiers, test_ledger_chain, test_references, test_body, test_latex_and_reflist,
          test_resolve_and_cli, test_calibration, test_authors, test_real_formats, test_build_styles, test_build_cli, test_sanity_round1,
          test_sanity_round2, test_document_calibration,
          test_sanity_round3, test_compiled_record,
-         test_record_real_tools, test_record_real_pandoc, test_import]
+         test_record_real_tools, test_record_real_pandoc, test_import, test_keys]
 
 if __name__ == "__main__":
     for t in TESTS:

@@ -219,6 +219,7 @@ class Ledger:
     lines: int = 0
     head: str = ZERO
     problems: list = field(default_factory=list)       # chain or format problems found on load
+    heads: list = field(default_factory=list)          # heads[n-1]: the chain head after line n (signatures)
     _idx: dict = field(default_factory=dict, repr=False, compare=False)   # (kind, normalised id) -> keys
     _low: dict = field(default_factory=dict, repr=False, compare=False)   # lower-case key -> key
 
@@ -283,6 +284,7 @@ class Ledger:
                 led.problems.append(f"line {n}: a field has the wrong type ({type(e).__name__}: {e})")
             prev = _line_hash(line)
             led.lines = n
+            led.heads.append(prev)
         led.head = prev
         # The chain shows an edit to any line but the last; the head file, written after every addition,
         # shows an edit, removal or addition at the end. A rewrite of both is not detectable from inside:
@@ -399,6 +401,7 @@ class Ledger:
             f.write(line + "\n")
         self.lines += 1
         self.head = _line_hash(line)
+        self.heads.append(self.head)
         hp = Path(self.path + ".head")
         tmp = hp.with_name(hp.name + ".tmp")
         tmp.write_text(json.dumps({"lines": self.lines, "head": self.head}) + "\n", encoding="utf-8")

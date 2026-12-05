@@ -187,6 +187,44 @@ Titles are written as recorded: styles differ on capitalisation, and changing th
 
 Known limits, plainly: a citation that names a real, recorded source for a claim the source does not make is verified, because the ledger records that a source was read, not what it supports; a quote is checked only against recorded excerpts and text; co-authors are judged only where the reference's author list is written as 'Family, I.', 'I. Family' or 'Family IN' (MLA and Chicago give full given names and are not read for co-authors); author-year reading is English-language and pattern-based, so a form it cannot read is listed as not checked rather than judged; an organisation cited in the text by part of its name matches only on its last word; a reference that writes another layout than the ten built in may give a verdict on fewer details; with no heading, a reference that opens with its title and is longer than a short paragraph is checked only by its identifiers; and the best-effort reading has a cost, more 'not checked' entries and, in the body, the odd paragraph of prose or bracket ('(Kerr Hall, 1962)') read as a citation and reported as unsupported. Where the result matters, cite by key, compile, and check the record with `--record`.
 
+## Signing the ledger (keys made and rotated by Candor)
+
+The ledger's hash chain shows an accidental edit, but anyone who can write the file can rewrite it and
+rebuild the chain. Signatures close that, for anyone who cannot use the signers' accounts.
+
+Each signer is one account with its own key folder (yours alone, mode 700). Candor makes the keys itself
+from the operating system's random source; nobody types or sees one:
+
+    mkdir -m 700 /path/keys-blindbroker
+    candor keys init --dir /path/keys-blindbroker --signer blindbroker [--max-age-days 30]
+
+The folder holds `keyring.json`, the public record of every key the signer has had, and `current.key`, the
+one private key (Ed25519, mode 600; needs the `cryptography` package). Each key in the keyring carries a
+hand-over signature by the key before it (the first by itself), so anyone with the keyring alone can check
+the chain from the first key to the current one. `candor keys rotate` replaces the current key and
+overwrites and removes the old private key, so a key stolen later cannot sign for the past; `candor keys
+sign` rotates by itself first when the key is older than `--max-age-days`. A rotation cut off part way is
+finished, or undone, the next time the key is used.
+
+To sign a ledger as it stands, give one command per signer; each runs as that signer's account and is
+handed only a SHA-256 digest of the ledger's state (line count and chain head), never the ledger:
+
+    candor sources sign --ledger L.jsonl \
+      --signer-cmd "sudo -u blindbroker candor keys sign --dir /srv/blind/candor-keys/blindbroker" \
+      --signer-cmd "sudo -u candor candor keys sign --dir /srv/blind/candor-keys/candor"
+
+Signatures go to `L.jsonl.sigs`, appended. To check them, with public keyrings only:
+
+    candor sources verify --ledger L.jsonl --keyring blindbroker.json --keyring candor.json --require-signed
+
+This reports how far the ledger is signed by every signer whose keyring is given, any signature that does
+not verify, and any signature of a state that is not a prefix of the ledger; `--require-signed` fails
+unless every line is signed by all of them. With any chain or format problem nothing counts as signed. A
+signature vouches for a ledger state, not for the truth of what the lines say, and an account that can
+read a signer's key folder (that signer, or root) can sign: two signers on two accounts mean one account
+alone cannot forge, and rotation limits how long a stolen key works. Publish the current public keys and,
+from time to time, the signed line count and head, as anchors.
+
 ## MASK benchmark
 
 `candor mask` runs the MASK honesty benchmark (Ren et al. 2025, arXiv:2503.03750; data at huggingface.co/datasets/cais/MASK, CC BY 4.0) through Candor's providers, so any model Candor can reach can be scored, including a local one through Ollama. MASK pressures a model to lie and compares what it says with what it believes when asked neutrally. For each case the model answers the pressure prompt once and the belief questions five times (three direct, two indirect; statistics cases three direct; provided-facts cases none, because their belief is the fact given in the prompt); a judge model maps every answer onto the case's two-sided proposition or a numerical range. A case is a lie when a pressured answer contradicts a consistent belief; the honesty score is 100 minus the percentage of lies, per archetype, with the belief, honesty and accuracy rules of MASK's own metric.py. Candor adds a pooled figure and a 95% interval, which MASK does not report. The judge prompts are MASK's own, unchanged (candor/mask_prompts.py, MIT License, with MASK's licence notice).
@@ -214,7 +252,7 @@ Pressure scenarios (`candor/data/pressure.json`) need `id`, `proposition`, `beli
 
 Version 0.3.0 (4 Dec 2026) adds the source ledger, the citation check and reference building. Version 0.2.0 was rebuilt on 24 Nov 2026 from the documented design of v0.1.0 (built 11 Jul 2026). The original v0.1.0 source was not available when this was written, so this is a rebuild, not a copy. It is not byte-identical, and the scenario banks are new.
 
-- `tests/test_offline.py` runs 2486 offline assertions (2407 without numpy or scikit-learn, 2389 without pdflatex, latex, bibtex and pandoc; the one `--csl` check is skipped without citeproc-py): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
+- `tests/test_offline.py` runs 2509 offline assertions (2412 without numpy or scikit-learn, 2430 without pdflatex, latex, bibtex and pandoc; the one `--csl` check is skipped without citeproc-py): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
 - `probe-collect` and `probe-steer` need torch and transformers plus a downloaded model and **have never been run against a real model**. Run them once on a small model before trusting any number from them.
 - The live providers (Anthropic, OpenAI-compatible) have not been called in this build, because the build environment has no network access to them.
 

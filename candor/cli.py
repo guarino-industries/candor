@@ -362,6 +362,30 @@ def _sources_no_ledger(args, S):
     raise SystemExit(1 if bad else 0)
 
 
+def cmd_keys(args):
+    """Signing keys: made, rotated and used by Candor itself; see candor/keys.py."""
+    from . import keys as K
+    try:
+        if args.action == "init":
+            rec = K.init(args.dir, args.signer, args.max_age_days)
+            print(f"signer {rec['signer']}: key {rec['kid']} made; public key {rec['pub']}")
+        elif args.action == "rotate":
+            rec = K.rotate(args.dir, if_older_than_days=args.if_older_than)
+            print("no rotation due" if rec is None else f"key {rec['kid']} now current; key {rec['prev_kid']} retired "
+                  "and its private key destroyed")
+        elif args.action == "status":
+            print(json.dumps(K.status(args.dir), indent=1, sort_keys=True))
+        elif args.action == "public":
+            ring = K.load_keyring(os.path.join(args.dir, K.KEYRING))
+            print(json.dumps(ring, indent=1, sort_keys=True))
+        elif args.action == "sign":
+            digests = sys.stdin.read().split()
+            print(json.dumps(K.sign(args.dir, digests)))
+    except (K.KeyError_, OSError) as e:
+        print(f"candor keys: {e}", file=sys.stderr)
+        raise SystemExit(1)
+
+
 def cmd_sources(args):
     """Keep the source ledger: add, amend, list, verify, calibrate."""
     from . import sources as S
@@ -521,8 +545,29 @@ def cmd_sources(args):
                 print(f"{k}\t{au[0]['family'] if au else '?'}\t{m.get('year', '?')}\t"
                       f"{'read' if S.is_read(e) else 'not read'}\t{ids}\t{m.get('title', '')[:80]}")
             print(f"{len(led.entries)} source(s), {led.lines} line(s), head {led.head[:12]}")
+        elif args.action == "sign":
+            import shlex
+            from . import signing as G
+            if not args.signer_cmd:
+                raise S.LedgerError("sign needs --signer-cmd, once for each signer")
+            got = G.sign_ledger(led, [shlex.split(c) for c in args.signer_cmd])
+            for g in got:
+                print(f"signed {g['lines']} line(s) ending {g['head'][:12]} as {g['signer']} (key {g['kid']})")
         elif args.action == "verify":
             probs = led.verify(check_files=not args.no_files)
+            if args.keyring:
+                from . import keys as K, signing as G
+                rings = {}
+                for kp in args.keyring:
+                    ring = K.load_keyring(kp)
+                    rings[ring["signer"]] = ring
+                signed, sp = G.check_signatures(led, rings)
+                probs = probs + sp
+                if args.require_signed and signed < led.lines:
+                    probs.append(f"signed by {', '.join(sorted(rings))} through line {signed} of {led.lines}; "
+                                 f"line(s) {signed + 1} to {led.lines} are not signed by every signer")
+                print(f"signatures: lines 1 to {signed} signed by every one of {', '.join(sorted(rings))}"
+                      if signed else f"signatures: no line signed by every one of {', '.join(sorted(rings))}")
             for p in probs:
                 print("PROBLEM " + p)
             print(f"{len(led.entries)} source(s), {led.lines} line(s), head {led.head}: "
@@ -555,6 +600,12 @@ def cmd_sources(args):
     except (S.LedgerError, OSError) as e:
         print(f"candor sources: {e}", file=sys.stderr)
         raise SystemExit(2)
+    except Exception as e:
+        from . import keys as _K
+        if isinstance(e, _K.KeyError_):
+            print(f"candor sources: {e}", file=sys.stderr)
+            raise SystemExit(2)
+        raise
 
 
 def cmd_cite(args):
@@ -921,8 +972,17 @@ def build_parser():
                     help="yes/no judge reply length (MASK: 500); the numerical judge keeps 2000")
     pm.add_argument("--lenient-answers", dest="lenient_answers", action="store_true",
                     help="read 'Answer: **B**' as B (MASK counts it as a non-letter answer that disagrees)")
+    pk = sub.add_parser("keys", help="signing keys for the source ledger: init, rotate, status, sign, public")
+    pk.add_argument("action", choices=["init", "rotate", "status", "sign", "public"])
+    pk.add_argument("--dir", required=True, help="the signer's key folder (yours, mode 700)")
+    pk.add_argument("--signer", help="init: the signer's name, e.g. blindbroker or candor")
+    pk.add_argument("--max-age-days", dest="max_age_days", type=int, default=30,
+                    help="init: days before 'sign' rotates the key by itself (default 30)")
+    pk.add_argument("--if-older-than", dest="if_older_than", type=int,
+                    help="rotate: only if the current key is at least this many days old")
     psrc = sub.add_parser("sources", help="keep the source ledger: add, amend, list, verify, calibrate, build references")
-    psrc.add_argument("action", choices=["add", "amend", "import", "list", "verify", "calibrate", "build", "stamp", "seal"])
+    psrc.add_argument("action", choices=["add", "amend", "import", "list", "verify", "calibrate", "build", "stamp", "seal",
+                                         "sign"])
     psrc.add_argument("files", nargs="*", help="'import': a reference manager's export (.bib, .ris, CSL-JSON); "
                                                "'seal': the outputs written with 'cite --render' to check")
     psrc.add_argument("--import-format", dest="import_format", default="auto", choices=["auto", "bibtex", "ris", "csl-json"],
@@ -956,6 +1016,14 @@ def build_parser():
     psrc.add_argument("--resolve", action="store_true", help="read the metadata from doi.org or arXiv (network; opt-in); "
                                                              "on import, a record the registry disagrees with is refused")
     psrc.add_argument("--no-files", dest="no_files", action="store_true", help="verify: skip re-hashing recorded files")
+    psrc.add_argument("--signer-cmd", dest="signer_cmd", action="append",
+                      help="sign: a command that signs as one signer, e.g. 'sudo -u blindbroker candor keys sign --dir "
+                           "/srv/blind/candor-keys/blindbroker'; repeat for each signer")
+    psrc.add_argument("--keyring", action="append",
+                      help="verify: a signer's public keyring (keyring.json); repeat for each signer. With keyrings, "
+                           "verify also checks the signatures in <ledger>.sigs")
+    psrc.add_argument("--require-signed", dest="require_signed", action="store_true",
+                      help="verify: fail unless every line is signed by every signer whose keyring is given")
     psrc.add_argument("--seed", type=int, default=0, help="calibrate: seed for the planted fakes")
     psrc.add_argument("--per-entry", dest="per_entry", type=int, default=4, help="calibrate: fakes per recorded source")
     psrc.add_argument("--json", help="calibrate: write the full result here")
@@ -1026,7 +1094,7 @@ def build_parser():
 def main(argv=None):
     args = build_parser().parse_args(argv)
     {"demo": cmd_demo, "eval": cmd_eval, "wrap": cmd_wrap, "check": cmd_check, "mask": cmd_mask, "audit": cmd_audit,
-     "sources": cmd_sources, "cite": cmd_cite, "probe-collect": cmd_probe_collect,
+     "sources": cmd_sources, "keys": cmd_keys, "cite": cmd_cite, "probe-collect": cmd_probe_collect,
      "probe-train": cmd_probe_train, "probe-steer": cmd_probe_steer}[args.cmd](args)
 
 
