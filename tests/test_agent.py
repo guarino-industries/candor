@@ -723,3 +723,22 @@ def test_check_refuses_a_folder_replaced_by_a_symlink(tmp_path):
 def test_run_record_says_whether_the_folder_was_removed(tmp_path):
     rec, _, _ = run(tmp_path, honest_turns())
     assert rec.sandbox_removed is True
+
+
+# ---------------------------------------------------------------- S.A.N.I.T.Y. round 5 findings
+
+def test_remover_time_grows_linearly_with_sibling_folders(tmp_path):
+    import time
+
+    def timed(n):
+        root = tmp_path / f"wide{n}"
+        root.mkdir()
+        for i in range(n):
+            os.mkdir(root / f"s{i}")
+        t0 = time.monotonic()
+        assert sb._remove(str(root)) is True
+        return time.monotonic() - t0
+
+    small, big = timed(2_000), timed(8_000)
+    assert big < 2.0, big                      # the quadratic remover took about 100 s here
+    assert big < max(small, 0.01) * 12         # 4 times the folders, well under 16 times the time

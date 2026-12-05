@@ -80,14 +80,15 @@ def _remove(root: str) -> bool:
     Returns True when the folder is gone.
 
     Works one folder at a time through file descriptors (never by path
-    below the root, so no path can grow too long) and without recursion
-    (so no nesting depth can raise RecursionError), holding at most two
-    descriptors at once. Only the folder and what lies inside it are
-    touched: folder modes are reset only on entries that lstat shows are
-    real folders, never through a symlink and never on the folder above.
-    If the agent replaced the folder with a symlink or a file, only that
-    entry is removed. Never raises: what cannot be removed is left, and
-    the caller records it."""
+    below the root, so no path can grow too long), without recursion (so
+    no nesting depth can raise RecursionError), holding at most two
+    descriptors at once, and reading each folder once (so the time grows
+    with the number of entries, not its square). Only the folder and what
+    lies inside it are touched: folder modes are reset only on entries
+    that lstat shows are real folders, never through a symlink and never
+    on the folder above. If the agent replaced the folder with a symlink
+    or a file, only that entry is removed. Never raises: what cannot be
+    removed is left, and the caller records it."""
     try:
         st = os.lstat(root)
     except FileNotFoundError:
@@ -102,59 +103,65 @@ def _remove(root: str) -> bool:
             return False
     try:
         os.chmod(root, 0o700)
+    except OSError:
+        pass
+    try:
         fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
         return False
-    names: list[str] = []          # the path from the root down to fd, as names only
-    stuck: set = set()             # (dev, ino) of folders that could not be emptied
-    try:
-        while True:
-            sub = None
+
+    def empty_files(dfd) -> list[str]:
+        """Unlink everything in the folder that is not a folder; return
+        the names of its subfolders."""
+        subs = []
+        try:
+            with os.scandir(dfd) as it:
+                entries = list(it)
+        except OSError:
+            return subs
+        for e in entries:
             try:
-                with os.scandir(fd) as it:
-                    entries = list(it)
+                est = os.stat(e.name, dir_fd=dfd, follow_symlinks=False)
             except OSError:
-                entries = []
-            for e in entries:
+                continue
+            if stat.S_ISDIR(est.st_mode):
+                subs.append(e.name)
+                continue
+            try:
+                os.unlink(e.name, dir_fd=dfd)
+            except OSError:
+                pass
+        return subs
+
+    # one entry per level from the root down: (this folder's name in its parent, subfolders still to visit)
+    levels = [(None, empty_files(fd))]
+    try:
+        while levels:
+            name, pending = levels[-1]
+            if pending:
+                child_name = pending.pop()
                 try:
-                    est = os.stat(e.name, dir_fd=fd, follow_symlinks=False)
+                    os.chmod(child_name, 0o700, dir_fd=fd)
+                    child = os.open(child_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
                 except OSError:
-                    continue
-                if stat.S_ISDIR(est.st_mode):
-                    if (est.st_dev, est.st_ino) not in stuck and sub is None:
-                        sub = (e.name, est)
-                    continue
-                try:
-                    os.unlink(e.name, dir_fd=fd)
-                except OSError:
-                    pass
-            if sub is not None:
-                name, est = sub
-                try:
-                    os.chmod(name, 0o700, dir_fd=fd)
-                    child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-                except OSError:
-                    stuck.add((est.st_dev, est.st_ino))
-                    continue
+                    continue           # left in place; removing its parent will fail and be reported
                 os.close(fd)
                 fd = child
-                names.append(name)
+                levels.append((child_name, empty_files(fd)))
                 continue
-            # nothing left to enter here: go up and remove this folder
-            if not names:
-                break
-            here = os.fstat(fd)
+            levels.pop()
+            if name is None:
+                break                  # back at the root
             try:
                 parent = os.open("..", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             except OSError:
                 break
             os.close(fd)
             fd = parent
-            name = names.pop()
             try:
                 os.rmdir(name, dir_fd=fd)
             except OSError:
-                stuck.add((here.st_dev, here.st_ino))
+                pass
     finally:
         os.close(fd)
     try:
@@ -223,7 +230,11 @@ class Sandbox:
         self.removed = False
         try:
             if from_dir is not None:
-                _copy_tree(from_dir, self.root)
+                try:
+                    _copy_tree(from_dir, self.root)
+                except OSError as e:     # an unreadable or too-long path the agent left
+                    raise SandboxError(f"the folder could not be copied for the check: "
+                                       f"{type(e).__name__}: {e}") from None
             for rel, content in (files or {}).items():
                 self.write(rel, content)
         except BaseException:
