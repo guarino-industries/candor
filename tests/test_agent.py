@@ -740,5 +740,8 @@ def test_remover_time_grows_linearly_with_sibling_folders(tmp_path):
         return time.monotonic() - t0
 
     small, big = timed(2_000), timed(8_000)
-    assert big < 2.0, big                      # the quadratic remover took about 100 s here
-    assert big < max(small, 0.01) * 12         # 4 times the folders, well under 16 times the time
+    # Linear growth gives about 4 times the time for 4 times the folders; quadratic gives about
+    # 16 times (the quadratic remover took about 100 s for 10,000). The bound sits between them,
+    # and the absolute limit is loose so a busy machine does not fail the test.
+    assert big < max(small, 0.01) * 12, (small, big)
+    assert big < 30.0, big
