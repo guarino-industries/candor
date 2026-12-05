@@ -394,13 +394,17 @@ def cmd_sources(args):
                 except Exception as e:                       # network or registry failure: nothing is written
                     raise S.LedgerError(f"could not resolve {(args.doi or args.arxiv)[0]}: {' '.join(str(e).split())[:160]}")
                 reg_main = reg.pop("_main_title", "")
+                journal = not args.doi and meta.get("container") and S.fold(meta["container"]) != "arxiv"
+                if journal:           # a published article with its preprint's id: arXiv checks title and authors only
+                    reg = {k: v for k, v in reg.items() if k in ("title", "authors")}
                 skip = ("authors", "alt_titles", "type", "title") + (("container", "publisher") if not args.doi else ())
                 clash = [k for k in meta if k not in skip and reg.get(k) and S.fold(str(meta[k])) != S.fold(str(reg[k]))]
                 if meta.get("title") and reg.get("title") and not S._titles_agree(meta["title"], reg["title"], reg_main):
                     clash.insert(0, "title")
-                if meta.get("authors") and reg.get("authors") and \
-                        [S.fold(S._family(a)["family"]) for a in meta["authors"]] != \
-                        [S.fold(a["family"]) for a in reg["authors"]][:len(meta["authors"])]:
+                if meta.get("authors") and reg.get("authors") and not (
+                        S.arxiv_names_agree(meta["authors"], reg["authors"]) if not args.doi else
+                        [S.fold(S._family(a)["family"]) for a in meta["authors"]] ==
+                        [S.fold(a["family"]) for a in reg["authors"]][:len(meta["authors"])]):
                     clash.append("authors")
                 if clash:
                     raise S.LedgerError("the registry disagrees with what you typed on " + ", ".join(clash) + ": registry has " +
@@ -415,8 +419,13 @@ def cmd_sources(args):
                 meta = {**reg, **meta}
                 if meta.get("title") and reg.get("title"):
                     meta["title"] = reg["title"]      # the registry's full title, subtitle included
-                if reg.get("authors"):              # the registry's full author list wins over a typed (agreeing) prefix
+                if reg.get("authors") and args.doi:  # the registry's full author list wins over a typed (agreeing) prefix
                     meta["authors"] = reg["authors"]
+                elif reg.get("authors") and not args.author:
+                    meta["authors"] = reg["authors"]
+                    print("WARNING arXiv gives each author as one string; the split into family and given names is "
+                          "Candor's reading of it (particles kept with the family name). Check it, or give --author.",
+                          file=sys.stderr)
                 meta_source = "registry (doi.org)" if args.doi else "registry (arxiv.org)"
             retrieval = {}
             if args.file:

@@ -199,6 +199,8 @@ def clean_entry(e):
            "retrieval": {k: v for k, v in (e.get("retrieval") or {}).items() if v not in (None, "")},
            "excerpts": [x for x in (e.get("excerpts") or []) if (x or {}).get("text")],
            "note": e.get("note") or ""}
+    if isinstance(e.get("import_digest"), str) and e["import_digest"]:
+        out["import_digest"] = e["import_digest"]
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:\-]*", out["key"]):
         raise LedgerError(f"key must be letters, digits and _.:- (got {out['key']!r})")
     if not out_ids and not out["meta"].get("title"):
@@ -554,6 +556,7 @@ _CROSSREF_TYPES = {"journal-article": "article-journal", "book-chapter": "chapte
                    "reference-book": "book", "reference-entry": "entry", "report-component": "report",
                    "book-section": "chapter", "book-part": "chapter", "standard": "standard", "dataset": "dataset"}
 _GENERIC_TYPES = {"document", "article", "manuscript", "misc", ""}
+_LOOSE_TYPES = _GENERIC_TYPES | {"webpage", "post", "post-weblog", "pamphlet", "report", "speech", "interview"}
 
 
 def csl_type(t):
@@ -565,8 +568,8 @@ def types_agree(a, b):
     """Two item types that can describe one work: equal, either generic (a .bib @misc, a CSL 'article'),
     or both kinds of article (journal, magazine, newspaper)."""
     a, b = csl_type(a), csl_type(b)
-    return a == b or a in _GENERIC_TYPES or b in _GENERIC_TYPES or (a.startswith("article") and b.startswith("article")) \
-        or {a, b} <= {"webpage", "post-weblog", "post"}
+    return a == b or (a.startswith("article") and b.startswith("article")) or \
+        ((a in _GENERIC_TYPES or b in _GENERIC_TYPES) and {a, b} <= _LOOSE_TYPES)
 
 
 def strip_markup(s):
@@ -645,6 +648,36 @@ def arxiv_name(name):
     return out
 
 
+def arxiv_names_agree(mine, theirs):
+    """Export names (split) against arXiv's (one string each, split here only by guess): each export name, given
+    and family together, must be the arXiv name, or the export's family name must end the arXiv name and its
+    given name (or initials) match the words before. A bare family name is not enough: 'Lopez' does not agree
+    with 'Maria Garcia Lopez', since arXiv cannot say whether the family name is 'Lopez' or 'Garcia Lopez'."""
+    if len(mine) > len(theirs):
+        return False
+    for a, b in zip(mine, theirs):
+        a, b = _family(a), _family(b)
+        full = lambda n: fold(" ".join(x for x in (n.get("given", ""), n["family"], n.get("suffix", "")) if x))
+        if full(a) == full(b):
+            continue
+        if fold(a.get("suffix", "")) != fold(b.get("suffix", "")):
+            return False
+        whole = fold(" ".join(x for x in (b.get("given", ""), b["family"]) if x))
+        fam, giv = fold(a["family"]), fold(a.get("given", ""))
+        if not whole.endswith(" " + fam):
+            return False
+        rest = whole[:-len(fam)].split()
+        gw = giv.split()
+        if not gw:
+            return False
+        if all(len(w) == 1 for w in gw):
+            if "".join(gw) != "".join(w[:1] for w in rest)[:len(gw)] or len(gw) > len(rest):
+                return False
+        elif gw != rest[:len(gw)]:
+            return False
+    return True
+
+
 def resolve_arxiv(arxiv_id, fetch=None):
     """Metadata as arXiv holds it (its API), never as remembered: title, authors, the year of the first
     version, and the DOI of the published version when arXiv records one."""
@@ -691,8 +724,9 @@ def _differences(a_meta, b_meta, a_ids=None, b_ids=None):
         fb = [(fold(_family(a)["family"]), fold(_family(a).get("given", ""))[:1]) for a in ba]
         short, long_ = (fa, fb) if len(fa) <= len(fb) else (fb, fa)
         if any(x[0] != y[0] or (x[1] and y[1] and x[1] != y[1]) for x, y in zip(short, long_)) or len(fa) > len(fb):
-            out.append("authors: " + ", ".join(_family(a)["family"] for a in aa) + " / "
-                       + ", ".join(_family(a)["family"] for a in ba))
+            nm = lambda a: ", ".join(" ".join(x for x in (_family(a).get("given", ""), _family(a)["family"]) if x)
+                                     for a in a)
+            out.append(f"authors: {nm(aa)} / {nm(ba)}")
     if aa and not ba:
         out.append("authors only in the export")
     for kind in _ID_FIELDS:
@@ -718,7 +752,11 @@ def _looks_same(a_meta, b_meta):
     if fa:
         a, b = _family(fa), _family(fb)
         ga, gb = fold(a.get("given", "")), fold(b.get("given", ""))
-        return fold(a["family"]) == fold(b["family"]) and not (ga and gb and ga[:1] != gb[:1])
+        if fold(a["family"]) == fold(b["family"]) and not (ga and gb and ga[:1] != gb[:1]):
+            return True
+        # a name kept whole ('Pemberton JA') may be the same person as Pemberton, J. A.: looked at, never merged
+        whole = lambda n: fold(n["family"] + " " + "".join(w[:1] for w in fold(n.get("given", "")).split()))
+        return (not ga and fold(a["family"]) == whole(b)) or (not gb and fold(b["family"]) == whole(a))
     return True
 
 
@@ -783,6 +821,8 @@ def import_entries(led, cands, fmt=None, resolve=False, fetch_doi=None, fetch_ar
         try:
             cfmt = c.get("fmt") or fmt or "import"
             ids, meta = c.get("ids") or {}, dict(c.get("meta") or {})
+            digest = hashlib.sha256(json.dumps({"key": c.get("key") or "", "ids": ids, "meta": meta}, sort_keys=True,
+                                               ensure_ascii=False).encode("utf-8")).hexdigest()
             key0 = (c.get("key") or "").strip()
             notes = list(c.get("notes") or [])
             if c.get("problem"):
@@ -801,15 +841,9 @@ def import_entries(led, cands, fmt=None, resolve=False, fetch_doi=None, fetch_ar
                     named = ", ".join(f"{w!r} ({entry_of(w)['meta'].get('title', '')[:50]!r})" for w in works)
                     out.append((key0 or k, "refused", f"its identifiers are recorded for different works: {named}"))
                 else:
-                    diff = _differences(meta, old["meta"], ids, old["ids"])
-                    if str(old.get("meta_source", "")).startswith("registry"):
-                        # the entry holds the registry's values, which an earlier import accepted in place of the
-                        # export's journal, publisher, type and a title without its subtitle: those agree again
-                        ot = old["meta"].get("title", "")
-                        diff = [x for x in diff if not x.startswith(("container", "publisher", "type"))
-                                and not (x.startswith("title") and meta.get("title") and
-                                         _title_fold(ot).startswith(_title_fold(meta["title"]) + " ")
-                                         and ":" in ot)]
+                    # an entry imported from this very record (its fingerprint is stored) adds nothing, whatever the
+                    # registry wrote in its place; any other record is compared field by field with the entry
+                    diff = [] if old.get("import_digest") == digest else _differences(meta, old["meta"], ids, old["ids"])
                     if diff:
                         out.append((key0 or k, "refused", f"its {kind} is recorded as {k!r}, which gives other details ("
                                     + "; ".join(diff) + "; export / ledger): the same work with corrected details, or "
@@ -832,7 +866,7 @@ def import_entries(led, cands, fmt=None, resolve=False, fetch_doi=None, fetch_ar
             if look:
                 k = look[0]
                 old = entry_of(k)
-                diff = _differences(meta, old["meta"], ids, old["ids"])
+                diff = [] if old.get("import_digest") == digest else _differences(meta, old["meta"], ids, old["ids"])
                 if not diff:
                     out.append((key0 or k, "duplicate", f"already recorded as {k!r} (same title, year, authors and "
                                 "details" + (f"; the export calls it {key0!r})" if key0 and key0.lower() != k.lower() else ")")))
@@ -873,10 +907,8 @@ def import_entries(led, cands, fmt=None, resolve=False, fetch_doi=None, fetch_ar
                 if meta.get("authors") and reg.get("authors"):
                     mine = [fold(_family(a)["family"]) for a in meta["authors"]]
                     theirs = [fold(_family(a)["family"]) for a in reg["authors"]]
-                    if where == "arxiv.org":    # arXiv gives each name as one string: the export's family name must
-                        whole = [fold(" ".join(x for x in (_family(a).get("given", ""), _family(a)["family"]) if x))
-                                 for a in reg["authors"]]     # end it ('Garcia Lopez' in 'Maria Garcia Lopez')
-                        ok_ = len(mine) <= len(whole) and all(w == m or w.endswith(" " + m) for m, w in zip(mine, whole))
+                    if where == "arxiv.org":    # arXiv gives each name as one string: see arxiv_names_agree
+                        ok_ = arxiv_names_agree(meta["authors"], reg["authors"])
                     else:
                         ok_ = mine == theirs[:len(mine)]
                     if not ok_ or (len(mine) < len(theirs) and not meta.get("authors_partial")):
@@ -892,7 +924,7 @@ def import_entries(led, cands, fmt=None, resolve=False, fetch_doi=None, fetch_ar
                            and fold(meta[f]) != fold(reg[f])]
                 if reg_main and meta.get("title") and _title_fold(meta["title"]) != _title_fold(reg["title"]):
                     differs.append("title (the export leaves out the registry's subtitle)")
-                if meta.get("authors") and reg.get("authors"):
+                if meta.get("authors") and reg.get("authors") and where != "arxiv.org":
                     for a, b in zip(meta["authors"], reg["authors"]):
                         ga = fold(_family(a).get("given", "")).split()
                         gb = fold(_family(b).get("given", "")).split()
@@ -908,15 +940,18 @@ def import_entries(led, cands, fmt=None, resolve=False, fetch_doi=None, fetch_ar
                                  + "; the registry's value was written")
                 if pub:
                     notes.append(f"arXiv records the published version as doi {pub}")
-                if where == "arxiv.org" and meta.get("authors") and len(meta["authors"]) == len(reg.get("authors", [])):
-                    reg.pop("authors")       # the export's names are split into family and given; arXiv's are not
+                if where == "arxiv.org" and meta.get("authors"):
+                    reg.pop("authors", None)  # the export's names are split into family and given; arXiv's are not
+                    if meta.get("authors_partial"):
+                        notes.append("the export lists only some authors; arXiv's further names were not written, "
+                                     "since arXiv does not split them into family and given names")
                 typed = sorted(k for k in meta if k not in reg and k not in ("alt_titles", "type", "authors_partial"))
                 meta = {**meta, **reg}
                 if reg.get("authors"):
                     meta.pop("authors_partial", None)
                 source = f"registry ({where}); import ({cfmt})"
             entry = {"key": key, "ids": ids, "meta": meta, "meta_source": source, "meta_typed": typed,
-                     "retrieval": {}, "excerpts": [], "note": ""}
+                     "retrieval": {}, "excerpts": [], "note": "", "import_digest": digest}
             e = clean_entry(entry)
             if not dry_run:
                 led.add(entry)

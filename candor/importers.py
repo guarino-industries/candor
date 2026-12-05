@@ -210,6 +210,8 @@ def parse_bibtex(text):
                 raise ImportError_(f"{key}: cannot read a field near {text[i:i + 30]!r}")
             und = []
             v, i = _bib_value(text, i + f.end(), strings, und)
+            if f.group(1).lower() in fields:
+                fields.setdefault("\0repeated", []).append(f.group(1).lower())
             fields.setdefault(f.group(1).lower(), v)            # BibTeX uses a field's first value
             if und:
                 fields.setdefault("\0undefined", []).extend(f"{f.group(1).lower()} = {w}" for w in und)
@@ -330,8 +332,8 @@ def _is_org(name):
     """A name that reads as an organisation: an organisation word in a name of three or more words, a
     company form (Inc., Ltd, LLC), or ' and ' joining parts of a name of three or more words."""
     head = name.split(",")[0].split()
-    return bool(re.search(r"\b(?:inc|ltd|llc|gmbh)\b\.?", name, re.I)) or \
-        (len(head) >= 2 and bool(_ORG_RE.search(" ".join(head))))
+    return bool(re.search(r"\b(?:inc|ltd|llc|gmbh|plc|corp|co|ag|sa|nv|bv|spa|srl|pty)\b\.?$", name.strip(), re.I)) or \
+        (len(head) >= 3 and bool(_ORG_RE.search(" ".join(head))))
 
 
 def _year(s):
@@ -350,9 +352,13 @@ def _arxiv_of(fields):
     if ep and (pre in ("arxiv", "") and re.match(r"^\s*(?:arxiv:)?\s*(\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})",
                                                      ep, re.I)):
         return re.sub(r"^\s*arxiv:\s*", "", ep.strip(), flags=re.I)
-    for v in (fields.get("journal", ""), fields.get("note", ""), fields.get("url", ""), fields.get("howpublished", "")):
-        m = re.search(r"arxiv(?:\.org/(?:abs|pdf)/|:\s*|\s+)(\d{4}\.\d{4,5}(?:v\d+)?|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})",
-                      v or "", re.I)
+    m = re.fullmatch(r"\s*arxiv:?\s*(\d{4}\.\d{4,5}(?:v\d+)?|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})\s*(?:\[[^\]]*\])?\s*",
+                     fields.get("journal", "") or "", re.I)       # Zotero writes a preprint's journal as 'arXiv:ID'
+    if m:
+        return m.group(1)
+    for v in (fields.get("url", ""), fields.get("howpublished", "")):      # an arxiv.org link; never a note,
+        m = re.search(r"arxiv\.org/(?:abs|pdf)/(\d{4}\.\d{4,5}(?:v\d+)?|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})",  # which may
+                      v or "", re.I)                                          # name another paper
         if m:
             return m.group(1)
     m = re.match(r"10\.48550/arxiv\.(.+)$", (fields.get("doi") or "").strip(), re.I)
@@ -375,6 +381,7 @@ def bibtex_to_entries(text):
     out = []
     for key, kind, f in parse_bibtex(text):
         undefined = f.pop("\0undefined", [])
+        repeated = f.pop("\0repeated", [])
         d = {k: (raw_value(v) if k in _RAW_FIELDS else delatex(v)) for k, v in f.items() if k not in ("author", "editor")}
         names, partial = _split_names(f.get("author", "")) if f.get("author") else ([], False)
         authors = [bib_name(n) for n in names]
@@ -412,6 +419,8 @@ def bibtex_to_entries(text):
             notes.append(f"its date {d.get('year') or d.get('date')!r} is not plainly a year, so no year was imported")
         if kind == "article" and d.get("issue") and d.get("number") and d["issue"] != d["number"]:
             notes.append(f"it has both issue {d['issue']!r} and number {d['number']!r}; the issue was kept")
+        for r in dict.fromkeys(repeated):
+            notes.append(f"the field {r} is given more than once; its first value was kept, as BibTeX does")
         dropped = sorted(k for k in d if k not in _USED_BIB and not k.startswith("\0"))
         if dropped:
             notes.append("fields the ledger has no place for were not imported: " + ", ".join(dropped))
@@ -495,6 +504,9 @@ def ris_to_entries(text):
         authors, partial, problem = [], False, ""
         for a in (g.get("AU") or g.get("A1") or []):
             a = a.strip()
+            if not a:
+                problem = "an author line is empty, so the author list cannot be read as written"
+                continue
             if re.fullmatch(r"et\.?\s*al\.?|others", a, re.I):
                 partial = True
                 continue
@@ -508,10 +520,9 @@ def ris_to_entries(text):
                 if len(bits) > 2 and bits[2]:
                     name["suffix"] = ", ".join(bits[2:])
             elif a:
-                m = None if org else re.fullmatch(r"([A-Z][a-z][^\s,]*)\s+((?![IVX]+$)[A-Z]{1,3})", a)
-                name = {"family": m.group(1), "given": m.group(2)} if m else {"family": a, "given": ""}
-                # 'Pemberton JA' is a family name and initials; anything else without a comma is kept whole
-                # (an organisation, or a name the export did not split): where a given name ends is not guessed
+                name = {"family": a, "given": ""}
+                # without a comma a name is kept whole ('Pemberton JA', 'Siemens AG', 'US EPA'): whether it is a
+                # person, and where the given name ends, is not guessed
             else:
                 continue
             if not name["family"]:
@@ -527,7 +538,8 @@ def ris_to_entries(text):
                 break
         if doi:
             ids["doi"] = [doi]
-        for sn in (g.get("SN") or []) if ty not in ("CHAP", "ECHAP", "CONF", "CPAPER") else []:
+        part = ty in ("CHAP", "ECHAP", "CPAPER") or (ty == "CONF" and bool(first("T2", "BT")))   # a CONF without a
+        for sn in (g.get("SN") or []) if not part else []:                                 # container is the volume
             for x in isbns_in(sn):
                 if len(re.sub(r"[^0-9Xx]", "", x)) in (10, 13) and not re.fullmatch(r"\d{4}-\d{3}[\dXx]", x.strip()):
                     ids.setdefault("isbn", []).append(x)
@@ -537,9 +549,9 @@ def ris_to_entries(text):
             if len(u.split()) > 1:
                 notes.append(f"the URL field {u!r} holds more than a URL; only the URL was kept")
         ax = ""
-        for v in urls + (g.get("N1") or []) + [doi]:
-            m = re.search(r"arxiv(?:\.org/(?:abs|pdf)/|:\s*|\.)(\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})", v or "",
-                          re.I)
+        for v in urls + [doi]:                 # an arxiv.org link or a 10.48550 DOI; never a note
+            m = re.search(r"(?:arxiv\.org/(?:abs|pdf)/|^10\.48550/arxiv\.)(\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})",
+                          v or "", re.I)
             if m:
                 ax = m.group(1)
                 break
@@ -563,6 +575,15 @@ def ris_to_entries(text):
         ystr = first("PY", "Y1", "DA")
         if ystr and not meta.get("year"):
             notes.append(f"its date {ystr!r} is not plainly a year, so no year was imported")
+        for t in ("TI", "T1", "PY", "Y1", "DO", "T2", "JF", "JO", "VL", "IS", "SP", "EP", "PB", "ID"):
+            if len([v for v in g.get(t, []) if v.strip()]) > 1:
+                notes.append(f"{t} is given {len(g[t])} times; the first value, {g[t][0]!r}, was kept")
+        m3 = [v for v in g.get("M3", []) if v.strip() and not re.match(r"\s*(?:https?://(?:dx\.)?doi\.org/|doi:\s*)?10\.",
+                                                                       v, re.I)]
+        if m3:
+            notes.append(f"M3 {m3[0]!r} has no place in the ledger and was not imported")
+        if part and g.get("SN"):
+            notes.append("its ISBN is the volume's, not the part's own, so it was not imported as its identifier")
         unplaced = sorted(t for t in g if t not in _USED_RIS
                           or (t == "M1" and ty not in ("RPRT", "GOVDOC", "STAND")) or (t == "A1" and g.get("AU")))
         if series_first and first("T2", "T3"):
@@ -646,13 +667,15 @@ def csl_to_entries(text):
         if _txt(it.get("ISBN")):
             ids["isbn"] = isbns_in(_txt(it.get("ISBN")))
         ax = ""
-        for v in (_txt(it.get("URL")), _txt(it.get("note")), _txt(it.get("number")), doi):
-            if re.search(r"arxiv", v, re.I) or (v is doi and v.lower().startswith("10.48550")) or \
-                    (v == _txt(it.get("number")) and _txt(it.get("publisher")).lower().startswith("arxiv")):
-                m = re.search(r"(\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})", v, re.I)
-                if m:
-                    ax = m.group(1)
-                    break
+        for v in (_txt(it.get("URL")), doi):     # an arxiv.org link or a 10.48550 DOI; never a note
+            m = re.search(r"(?:arxiv\.org/(?:abs|pdf)/|^10\.48550/arxiv\.)(\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})",
+                          v, re.I)
+            if m:
+                ax = m.group(1)
+                break
+        if not ax and _txt(it.get("publisher")).lower().startswith("arxiv") and re.fullmatch(
+                r"(?:arxiv:)?\s*(\d{4}\.\d{4,5}(?:v\d+)?)", _txt(it.get("number")), re.I):
+            ax = re.sub(r"^arxiv:\s*", "", _txt(it.get("number")), flags=re.I)
         if ax:
             ids["arxiv"] = [ax]
         if _txt(it.get("URL")):
