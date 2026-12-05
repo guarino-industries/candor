@@ -2734,8 +2734,8 @@ def test_keys():
         stranger = os.path.join(d, "st"); os.mkdir(stranger, 0o700); K.init(stranger, "blindbroker")
         G.sign_ledger(S.Ledger.load(L), [run(stranger)])
         signed, probs = G.check_signatures(S.Ledger.load(L), rings)
-        check("signing: a signature by another key in the signer's name is reported", any("does not verify" in p
-              for p in probs), probs)
+        check("signing: a signature by another key in the signer's name is reported", any(
+              "does not verify" in p or "after it was retired" in p for p in probs), probs)
         # a signed line changed afterwards
         L2 = os.path.join(d, "l2.jsonl")
         led = S.Ledger.load(L2)
@@ -2855,7 +2855,7 @@ def test_keys():
         code, o, e = _cli(["sources", "verify", "--ledger", L, "--keyring", os.path.join(bb, "keyring.json"),
                            "--keyring", os.path.join(cd, "keyring.json"), "--require-signed"])
         check("sources verify --keyring: reports the stranger's signature and fails", code != 0
-              and "does not verify" in o, o + e)
+              and ("does not verify" in o or "after it was retired" in o), o + e)
         bk, ck = os.path.join(bb, "keyring.json"), os.path.join(cd, "keyring.json")
         code, o, e = _cli(["sources", "verify", "--ledger", L, "--require-signed"])
         check("sources verify: --require-signed without --keyring is an error", code != 0 and "--keyring" in o + e, o + e)
@@ -2881,6 +2881,39 @@ def test_keys():
         check("sources verify: an anchor the ledger still holds passes", code == 0, o + e)
         code, o, e = _cli(["sources", "verify", "--ledger", L3, "--keyring", bk, "--keyring", ck, "--anchor", f"3:{h1}"])
         check("sources verify: an anchor beyond the ledger (cut back) is reported", code != 0 and "anchor" in o, o + e)
+        code, o, e = _cli(["sources", "verify", "--ledger", L3, "--keyring", bk, "--anchor", "\u00b2:" + h1])
+        check("sources verify: a non-ASCII digit in --anchor is an error, not a crash", code == 2, o + e)
+        code, o, e = _cli(["sources", "sign", "--ledger", L3, "--signer-cmd", ""])
+        check("sources sign: an empty --signer-cmd is an error, not a crash", code == 2, o + e)
+        code, o, e = _cli(["sources", "sign", "--ledger", L3, "--signer-cmd",
+                           sys.executable + " -c 'import sys;sys.stdout.buffer.write(bytes([255,254]))'"])
+        check("sources sign: a signer printing non-UTF-8 is an error, not a crash", code == 2, o + e)
+        with open(G.sigs_path(L3), "a") as fh:
+            fh.write(_j.dumps({"lines": 1, "head": h1, "signer": ["blindbroker"]}) + "\n")
+        code, o, e = _cli(["sources", "verify", "--ledger", L3, "--keyring", bk, "--keyring", ck])
+        check("sources verify: a .sigs record whose signer is not a name is reported, not a crash",
+              code == 1 and "not a signature record" in o, o + e)
+        deep = os.path.join(d, "deep.json")
+        open(deep, "w").write("[" * 100000 + "]" * 100000)
+        code, o, e = _cli(["sources", "verify", "--ledger", L3, "--keyring", deep])
+        check("sources verify: a deeply nested keyring is an error, not a crash", code == 2, (o + e)[-200:])
+        # a keyring cut back to an old key passes a first-key pin but not a pin of a later key
+        cutp = os.path.join(d, "cut.json")
+        full = _j.loads(open(bk).read())
+        cut = dict(full, keys=full["keys"][:1], max_age_days=full["keys"][0]["max_age_days"])
+        open(cutp, "w").write(_j.dumps(cut))
+        cring = K.load_keyring(cutp)
+        _, pr = G.check_signatures(S.Ledger.load(L3), {"blindbroker": cring}, pins={"blindbroker": [fb]})
+        _, pr2 = G.check_signatures(S.Ledger.load(L3), {"blindbroker": cring},
+                                    pins={"blindbroker": [fb, K.status(bb)["current_pub"]]})
+        check("signing: a cut-back keyring is caught by pinning a later key", any("lacks a pinned later key" in p
+              for p in pr2) and not any("pinned" in p for p in pr), (pr, pr2))
+        # a hard-linked next.key is unlinked, never overwritten
+        hv = os.path.join(d, "victim.txt"); open(hv, "w").write("keep me")
+        os.link(hv, os.path.join(cd, "next.key"))
+        K.sign(cd, ["cd" * 32])
+        check("keys: a hard-linked next.key is removed without overwriting the other name",
+              open(hv).read() == "keep me" and not os.path.exists(os.path.join(cd, "next.key")))
 
 
 TESTS = [test_identifiers, test_ledger_chain, test_references, test_body, test_latex_and_reflist,

@@ -122,7 +122,10 @@ def _locked(d):
     import fcntl
     _check_dir(d)
     p = os.path.join(d, LOCK)
-    fd = os.open(p, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fd = os.open(p, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError as e:
+        raise KeyError_(f"cannot open the lock {p} (a link, or not a plain file?): {e}") from None
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
@@ -160,7 +163,8 @@ def _destroy(path):
     is removed without writing through it."""
     if not os.path.lexists(path):
         return
-    if stat.S_ISREG(os.lstat(path).st_mode):
+    st = os.lstat(path)
+    if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:   # a hard-linked file is unlinked, never overwritten
         fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW)
         try:
             size = os.fstat(fd).st_size
@@ -193,7 +197,7 @@ def load_keyring(path):
     ed25519, ser, Invalid = _ed()
     try:
         ring = json.load(open(path, encoding="ascii"))
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         raise KeyError_(f"cannot read the keyring {path}: {e}") from None
     if not isinstance(ring, dict) or not isinstance(ring.get("keys"), list) or not ring["keys"]:
         raise KeyError_(f"{path}: not a keyring")
@@ -221,7 +225,8 @@ def load_keyring(path):
             raise KeyError_(f"{path}: the hand-over of key {n} is not signed by "
                             + ("the key before it" if prev else "itself")) from None
         prev = k
-    if ring.get("max_age_days") != ring["keys"][-1]["max_age_days"]:
+    top = ring.get("max_age_days")
+    if not isinstance(top, int) or isinstance(top, bool) or top != ring["keys"][-1]["max_age_days"]:
         raise KeyError_(f"{path}: the keyring's max_age_days differs from its current key's (signed) value")
     return ring
 

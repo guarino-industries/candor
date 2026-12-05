@@ -47,7 +47,8 @@ def read_sigs(ledger_path):
         except ValueError:
             problems.append(f"{os.path.basename(p)} line {n}: not JSON")
             continue
-        if not isinstance(r, dict) or not isinstance(r.get("lines"), int) or not isinstance(r.get("head"), str):
+        if (not isinstance(r, dict) or not isinstance(r.get("lines"), int) or isinstance(r.get("lines"), bool)
+                or not isinstance(r.get("head"), str) or not isinstance(r.get("signer"), str)):
             problems.append(f"{os.path.basename(p)} line {n}: not a signature record")
             continue
         out.append(r)
@@ -66,7 +67,9 @@ def sign_ledger(led, signer_cmds, run=subprocess.run):
     digest = ledger_digest(led.lines, led.head)
     got = []
     for cmd in signer_cmds:
-        r = run(cmd, input=digest + "\n", capture_output=True, text=True)
+        r = run(cmd, input=(digest + "\n").encode("ascii"), capture_output=True)
+        r.stdout = r.stdout.decode("utf-8", "replace") if isinstance(r.stdout, bytes) else r.stdout
+        r.stderr = r.stderr.decode("utf-8", "replace") if isinstance(r.stderr, bytes) else r.stderr
         if r.returncode != 0:
             raise K.KeyError_(f"the signer command {cmd[:3]}... failed: {(r.stderr or r.stdout).strip()[:300]}")
         try:
@@ -102,17 +105,27 @@ def check_signatures(led, rings, require=None, pins=None, anchors=None):
     every ring given). Returns (signed_through, problems): the highest line count signed by every
     required signer with a good signature, and every problem found (a bad signature, a signature of a
     ledger state that is not a prefix of this ledger, an unknown signer).
-    pins: {signer: first public key (64 hex)}; a keyring whose first key differs is a problem and its
-    signatures count for nothing. anchors: [(lines, head)] published elsewhere; this ledger must hold each
+    pins: {signer: [first public key, later public keys...]} (64 hex each, or one string for the first
+    alone); a keyring that does not start with the first and hold the later ones in that order is a
+    problem and its signatures count for nothing. A pin of the first key alone does not catch a keyring
+    cut back to an old key (which hides that key's retirement); pin a recent key as well. anchors: [(lines, head)] published elsewhere; this ledger must hold each
     (so a ledger cut back, or rewritten, behind an anchor is found)."""
     require = list(require or rings)
     problems = []
     rings = dict(rings)
-    for s, pub in (pins or {}).items():
+    for s, pubs in (pins or {}).items():
+        pubs = [pubs] if isinstance(pubs, str) else list(pubs)
         if s not in rings:
             problems.append(f"{s}: pinned, but its keyring was not given")
-        elif rings[s]["keys"][0]["pub"] != pub:
+            continue
+        have = [k["pub"] for k in rings[s]["keys"]]
+        pos = [have.index(p) if p in have else -1 for p in pubs]
+        if have[0] != pubs[0]:
             problems.append(f"{s}: the keyring's first key is not the pinned one; its signatures are not counted")
+            del rings[s]
+        elif -1 in pos or pos != sorted(pos):
+            problems.append(f"{s}: the keyring lacks a pinned later key (cut back or forked); its signatures are "
+                            "not counted")
             del rings[s]
     for n, h in anchors or []:
         if not 1 <= n <= led.lines or led.heads[n - 1] != h:

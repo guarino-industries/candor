@@ -550,7 +550,10 @@ def cmd_sources(args):
             from . import signing as G
             if not args.signer_cmd:
                 raise S.LedgerError("sign needs --signer-cmd, once for each signer")
-            got = G.sign_ledger(led, [shlex.split(c) for c in args.signer_cmd])
+            cmds = [shlex.split(c) for c in args.signer_cmd]
+            if not all(cmds):
+                raise S.LedgerError("an empty --signer-cmd; give the command that signs as each signer")
+            got = G.sign_ledger(led, cmds)
             for g in got:
                 print(f"signed {g['lines']} line(s) ending {g['head'][:12]} as {g['signer']} (key {g['kid']})")
         elif args.action == "verify":
@@ -567,14 +570,16 @@ def cmd_sources(args):
                     rings[ring["signer"]] = ring
                 pins = {}
                 for pv in args.pin or []:
-                    name, _, pub = pv.partition("=")
-                    if not K.SIGNER.fullmatch(name) or not K.HEX64.fullmatch(pub) or name in pins:
-                        raise S.LedgerError(f"--pin {pv!r}: give NAME=FIRST_PUBLIC_KEY (64 hex), once per signer")
-                    pins[name] = pub
+                    name, _, pubs = pv.partition("=")
+                    pubs = pubs.split(",")
+                    if not K.SIGNER.fullmatch(name) or not all(K.HEX64.fullmatch(p) for p in pubs) or name in pins:
+                        raise S.LedgerError(f"--pin {pv!r}: give NAME=FIRST_PUB[,LATER_PUB...] (64 hex each), "
+                                            "once per signer")
+                    pins[name] = pubs
                 anchors = []
                 for av in args.anchor or []:
                     n, _, h = av.partition(":")
-                    if not n.isdigit() or not K.HEX64.fullmatch(h):
+                    if not re.fullmatch(r"[0-9]{1,12}", n) or not K.HEX64.fullmatch(h):
                         raise S.LedgerError(f"--anchor {av!r}: give LINES:HEAD (head as 64 hex)")
                     anchors.append((int(n), h))
                 signed, sp = G.check_signatures(led, rings, pins=pins, anchors=anchors)
@@ -615,7 +620,7 @@ def cmd_sources(args):
                 r["documents"] = dr
             if args.json:
                 Path(args.json).write_text(json.dumps(r, indent=2, ensure_ascii=False), encoding="utf-8")
-    except (S.LedgerError, OSError) as e:
+    except (S.LedgerError, OSError, UnicodeError) as e:
         print(f"candor sources: {e}", file=sys.stderr)
         raise SystemExit(2)
     except Exception as e:
@@ -1043,9 +1048,11 @@ def build_parser():
     psrc.add_argument("--require-signed", dest="require_signed", action="store_true",
                       help="verify: fail unless every line is signed by every signer whose keyring is given")
     psrc.add_argument("--pin", action="append",
-                      help="verify: NAME=PUB, the signer's first public key as you got it from a place you "
-                           "trust ('candor keys status' shows first_pub); a keyring that does not start with it "
-                           "counts for nothing")
+                      help="verify: NAME=FIRST_PUB[,LATER_PUB...], the signer's first public key, and any later "
+                           "ones, as you got them from a place you trust ('candor keys status' shows first_pub and "
+                           "current_pub); a keyring that does not start with the first and hold the later ones in "
+                           "order counts for nothing. Pin a recent key too: a keyring cut back to an old key hides "
+                           "that key's retirement")
     psrc.add_argument("--anchor", action="append",
                       help="verify: LINES:HEAD published elsewhere earlier; the ledger must still hold that state")
     psrc.add_argument("--seed", type=int, default=0, help="calibrate: seed for the planted fakes")
