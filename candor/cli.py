@@ -388,8 +388,8 @@ def cmd_sources(args):
                 raise S.LedgerError("--text-file needs --file (the source that was read)")
             elif args.how:
                 retrieval = {"how": args.how}
-            if args.authors_partial:
-                meta["authors_partial"] = True
+            if args.authors_partial and not (args.resolve and meta_source.startswith("registry") and meta.get("authors")):
+                meta["authors_partial"] = True          # the registry's list is the whole list, so it is not partial
             if args.action == "add":
                 rec = led.add({"key": args.key, "ids": ids, "meta": meta, "meta_source": meta_source,
                                "meta_typed": typed if args.resolve else [],
@@ -539,6 +539,9 @@ def _sources_of(tex):
             for base in dict.fromkeys((root, f.parent)):
                 q = base / (m.group(1) or m.group(2))
                 todo.append(q if q.suffix else q.with_suffix(".tex"))
+        for m in re.finditer(r"\\(?:sub)?import\s*\{([^{}]*)\}\s*\{([^{}]+)\}", t):       # the import package
+            q = (f.parent / m.group(1) / m.group(2)) if "sub" in m.group(0)[:5] else (root / m.group(1) / m.group(2))
+            todo.append(q if q.suffix else q.with_suffix(".tex"))
         for m in re.finditer(r"\\(?:usepackage|RequirePackage|documentclass)\s*(?:\[[^\]]*\])?\s*\{([^{}]+)\}", t):
             for name in m.group(1).split(","):           # a style file kept in the paper's folder is part of its source
                 for ext in (".sty", ".cls"):
@@ -568,13 +571,18 @@ def _cite_record(args, S):
             if not Path(r).exists():
                 raise S.LedgerError(f"{r}: no such file")
         if args.file:
-            srcs = _sources_of(args.file) if Path(args.file).suffix.lower() == ".tex" else [Path(args.file)]
+            srcs = []
+            for src in [args.file] + args.also:
+                if not Path(src).exists():
+                    raise S.LedgerError(f"{src}: no such file")
+                srcs += _sources_of(src) if Path(src).suffix.lower() == ".tex" else [Path(src)]
+            srcs = list(dict.fromkeys(srcs))
             for r in args.record:
                 newer = [f for f in srcs if Path(r).stat().st_mtime < f.stat().st_mtime]
                 if newer:
                     raise S.LedgerError(f"{r} is older than {', '.join(str(f) for f in newer)}: compile again so the "
                                         "record matches the text")
-        cites, notes = S.check_record(led, args.record, args.bib, source=args.file)
+        cites, notes = S.check_record(led, args.record, args.bib, source=args.file, sources=srcs, outputs=args.output)
         tex_sources = [f for f in srcs if f.suffix.lower() in (".tex", ".ltx", ".sty", ".cls")]
         cites += S.build_tripwires(tex_sources)
     except (S.LedgerError, OSError, UnicodeDecodeError, ValueError) as e:
@@ -595,6 +603,15 @@ def _cite_record(args, S):
             raise SystemExit(2)
         latex = True if args.latex else ((Path(args.file).suffix.lower() == ".tex") or None)
         side = [c for c in S.check_text(led, text, latex=latex, keys_only=args.keys_only) if c.kind != "cite-key"]
+        for f in [Path(x) for x in args.also if Path(x).suffix.lower() != ".tex"]:   # further Pandoc inputs
+            try:
+                sub = f.read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeDecodeError):
+                continue
+            for c in S.check_text(led, sub, keys_only=args.keys_only):
+                if c.kind != "cite-key":
+                    c.reason = f"{f.name}: " + c.reason
+                    side.append(c)
         for f in tex_sources[1:]:                 # the files the paper \input's are read too
             try:
                 sub = f.read_text(encoding="utf-8-sig")
@@ -760,6 +777,12 @@ def build_parser():
                        help="the guaranteed check: a compiled record of the citations (LaTeX .aux, biber .bcf, or "
                             "Pandoc JSON from 'pandoc -t json'); every key in it is checked against the ledger. "
                             "Repeatable. With --file, the source must not be newer than the record")
+    pcite.add_argument("--also", action="append", default=[],
+                       help="with --record: a further input file of the same document (pandoc a.md b.md); checked for "
+                            "age and read like --file")
+    pcite.add_argument("--output", action="append", default=[],
+                       help="with --record: the output the reader sees (the PDF, or pandoc's HTML, PDF or DOCX); it must "
+                            "come from the same run as the record. Needed for a Pandoc record")
     pcite.add_argument("--bib", action="append", default=[],
                        help="with --record: a bibliography file given to pandoc on its command line (or a .bib the .aux "
                             "names that is not beside it); every bibliography file must be Candor's own build")

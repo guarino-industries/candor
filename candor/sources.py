@@ -1869,6 +1869,10 @@ _TRIPWIRES = [
                 r"\\?(?:newblock|bibitem|@bibitem|@lbibitem|@biblabel|bibliography|bibliographystyle|thebibliography|"
                 r"bibcite|@cite|citation|BR@\w*|bibpreamble|"
                 r"@openbib@code|@bibsetup|@mkbibitem)\b"), "redefines how the bibliography or citations print"),
+    (re.compile(r"\\(?:x?patchcmd|apptocmd|pretocmd|appto|preto|gappto|gpreto|eappto|epreto)\s*\{?\s*\\"
+                r"(?:@?(?:end)?thebibliography|@?bibitem|@lbibitem|newblock|@biblabel|bibliography|@cite)|"
+                r"\\csname\s*@?(?:bibitem|lbibitem|biblabel|newblock|thebibliography|endthebibliography|bibcite|cite)\s*\\endcsname"),
+     "patches the bibliography's macros (etoolbox, xpatch or \\csname)"),
     (re.compile(r"\\AtEndDocument\b|\\AtEndEnvironment\b|\\AtBeginEnvironment\b|\\AddToHook\b|\\(?:pre|ap)to\s*\{?\s*\\"
                 r"(?:thebibliography|bibitem|endthebibliography|newblock)"), "adds text through a document or environment hook"),
     (re.compile(r"\\(?:immediate\s*)?\\?(?:openout|write18)\b"), "writes files or runs commands while it compiles"),
@@ -2098,7 +2102,7 @@ def _refs_div(doc):
     return found[0] if found else None
 
 
-def check_record(led, records, bibs=(), source=None):
+def check_record(led, records, bibs=(), source=None, sources=(), outputs=()):
     """The whole guaranteed check for compiled records: (findings, notes). Every finding blocks.
     - Every key cited and every bibliography entry typeset (\\bibcite) must be a recorded key.
     - LaTeX: every typeset entry must come from BibTeX's .bbl (each \\bibcite key a \\bibitem of the .bbl, typeset
@@ -2133,6 +2137,21 @@ def check_record(led, records, bibs=(), source=None):
                                          "bibtex and LaTeX again, or record the source"))
             if log.stat().st_mtime < r.stat().st_mtime:
                 raise LedgerError(f"{log.name} is older than {r.name}: compile again")
+            wrote = re.findall(r"Output written on (.+?) \((\d+) pages?, (\d+) bytes\)", lt.replace("\n", ""))
+            if wrote:
+                name, _, size = wrote[-1]
+                made = log.parent / Path(name.strip()).name
+                if made.exists() and made.stat().st_size != int(size):
+                    raise LedgerError(f"{made.name} is not the file the last LaTeX run wrote ({size} bytes); compile again")
+                pdf = log.parent / (Path(name.strip()).stem + ".pdf")
+                if made.suffix.lower() != ".pdf" and pdf.exists() and pdf.stat().st_mtime < log.stat().st_mtime:
+                    raise LedgerError(f"{pdf.name} is from an earlier run: the last run wrote {made.name}; make the PDF again")
+                for o in outputs:
+                    o = Path(o)
+                    if o.resolve() == made.resolve():
+                        continue
+                    if not o.exists() or o.stat().st_mtime < (made.stat().st_mtime if made.exists() else log.stat().st_mtime):
+                        raise LedgerError(f"{o} is older than the last LaTeX run ({made.name}): make it again")
             tree = aux_tree(r)
             for c, arg, _ in [(c, arg, n) for a in tree for c, arg, n in _aux_items(a)]:
                 if c == "bibstyle" and Path(r.parent, arg.strip() + ".bst").exists() or \
@@ -2196,16 +2215,40 @@ def check_record(led, records, bibs=(), source=None):
                     notes.append(f"the bibliography in {r.name} is exactly what pandoc writes from the ledger")
             for b in (meta.get("bibliography") if isinstance(meta.get("bibliography"), list)
                       else [meta.get("bibliography")] if meta.get("bibliography") else []):
-                bp = Path(source).parent / str(b) if source and not Path(str(b)).is_absolute() else Path(str(b))
-                if bp.exists():
-                    bibfiles.append(bp)
+                b = str(b)
+                given = [Path(x) for x in bibs if Path(x).name == Path(b).name]
+                if Path(b).is_absolute():
+                    cands = [Path(b)]
+                else:                         # pandoc reads it from the folder it ran in, which the record does not say
+                    cands = given + [d / b for d in dict.fromkeys([Path(source).parent if source else r.parent, r.parent])]
+                found = [c for c in cands if c.exists()]
+                if found:
+                    bibfiles.append(found[0])
+                else:
+                    findings.append(Citation(b, "bibliography data", 0, NOT_CHECKED,
+                                             f"{r.name} names {b}, which is not in the source's or the record's folder (pandoc "
+                                             "ran from another one); give the file with --bib so its age can be checked"))
+            if not outputs:
+                findings.append(Citation(r.name, "build", 0, NOT_CHECKED,
+                                         "give the output the reader sees (HTML, PDF, DOCX) with --output, so the check can "
+                                         "tell it was made after the last change to the inputs and the bibliography"))
         else:
             raise LedgerError(f"{r}: a compiled record is a .aux, .bcf or Pandoc .json file")
-    for f in dict.fromkeys([Path(b) for b in bibfiles] + [Path(b) for b in bibs]):
+    allbibs = list(dict.fromkeys([Path(b) for b in bibfiles] + [Path(b) for b in bibs]))
+    for f in allbibs:
         for r in records:
             if Path(r).suffix.lower() == ".json" and Path(r).stat().st_mtime < f.stat().st_mtime:
                 raise LedgerError(f"{f.name} is newer than {Path(r).name}: run pandoc again, for the record and the output")
         findings += check_bibliography_file(led, f)
+    if any(Path(r).suffix.lower() == ".json" for r in records):
+        inputs = [Path(x) for x in sources] + allbibs
+        for o in outputs:
+            o = Path(o)
+            if not o.exists():
+                raise LedgerError(f"{o}: no such output file")
+            old = [f.name for f in inputs if f.exists() and o.stat().st_mtime < f.stat().st_mtime]
+            if old:
+                raise LedgerError(f"{o.name} is older than {', '.join(old)}: run pandoc again, for the output and the record")
     return check_keys(led, keys) + findings, notes
 
 

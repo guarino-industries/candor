@@ -499,7 +499,7 @@ def _bibval(s):
     out = []
     for ch in str(s):
         out.append({"\\": r"\textbackslash{}", "{": r"\textbraceleft{}", "}": r"\textbraceright{}", "&": r"\&", "%": r"\%", "$": r"\$",
-                    "#": r"\#", "_": r"\_", "~": r"\~{}", "^": r"\^{}"}.get(ch, ch))
+                    "#": r"\#", "_": r"\_", "~": r"\textasciitilde{}", "^": r"\textasciicircum{}"}.get(ch, ch))
     return "".join(out)
 
 

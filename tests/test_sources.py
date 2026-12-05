@@ -726,7 +726,7 @@ def test_sanity_round1():
         check("R1 minor: a DOI in a Markdown link", c.label == VERIFIED, (c.label, c.reason))
         from candor import citestyles as C
         bib = C.bibtex({**C._item("x", led.entries["hartwell2016"]), "title": "A^2 and ~5 \\ x"})
-        check("R1 minor: BibTeX escapes ^, ~ and backslash", "\\^{}" in bib and "\\~{}" in bib and "\\textbackslash{}" in bib
+        check("R1 minor: BibTeX escapes ^, ~ and backslash", "\\textasciicircum{}" in bib and "\\textasciitilde{}" in bib and "\\textbackslash{}" in bib
               and "\\{\\}" not in bib, bib)
     csl = {"title": ["Critical heat flux measurements"], "issued": {"date-parts": [[2016]]}, "volume": "12",
            "author": [{"family": "Hartwell", "given": "B."}], "container-title": "J"}
@@ -1278,8 +1278,9 @@ def test_compiled_record():
             Path(f, "p.json").write_text(json.dumps({"pandoc-api-version": [1, 23], "meta": meta, "blocks": blocks + (
                 [{"t": "Div", "c": [["refs", [], []], []]}] if citeproc else [])}))
             extra_bib = [x for name in (files or {}) if name.endswith(".json") for x in ("--bib", str(Path(f, name)))]
-            return _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file", str(Path(f, "p.md"))]
-                        + (extra_bib if with_bib else []))
+            Path(f, "p.html").write_text("<p>output</p>\n")
+            return _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file", str(Path(f, "p.md")),
+                         "--output", str(Path(f, "p.html"))] + (extra_bib if with_bib else []))
         para = [{"t": "Para", "c": [cit("vorland2012")]}]
         code, out, err = pandoc({"bibliography": ms("refs.json")}, para, {"refs.json": csl})
         check("record: Pandoc with Candor's CSL-JSON passes", code == 0, out + err)
@@ -1415,6 +1416,27 @@ def test_record_real_tools():
         run("pdflatex", "-interaction=nonstopmode", "p")
         code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.aux")), "--file", str(Path(f, "p.tex"))])
         check("real R10 C1: after the last pass it passes", code == 0, out + err)
+        if shutil.which("latex"):
+            import time
+            time.sleep(1.1)
+            for c in (["latex", "-interaction=nonstopmode", "p"], ["bibtex", "p"], ["latex", "-interaction=nonstopmode", "p"],
+                      ["latex", "-interaction=nonstopmode", "p"]):
+                run(*c)
+            code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.aux")), "--file", str(Path(f, "p.tex"))])
+            check("real R11 M2: a PDF older than the last run (which wrote a DVI) is refused", code == 2 and "p.pdf" in err, err)
+        f = Path(d, "imp")
+        (f / "parts").mkdir(parents=True)
+        Path(f, "refs.bib").write_text(built)
+        Path(f, "parts", "intro.tex").write_text("\\usepackage{etoolbox}\n")
+        Path(f, "p.tex").write_text("\\documentclass{article}\\usepackage{import}\\usepackage{etoolbox}"
+                                    "\\appto\\endthebibliography{Zorn 2011 Fake.}\\begin{document}\\import{parts/}{intro}"
+                                    "A \\cite{vorland2012}.\\bibliographystyle{plain}\\bibliography{refs}\\end{document}\n")
+        run = lambda *c: subprocess.run(list(c), cwd=f, env=env, capture_output=True, timeout=180)
+        for c in (["pdflatex", "-interaction=nonstopmode", "p"], ["bibtex", "p"], ["pdflatex", "-interaction=nonstopmode", "p"],
+                  ["pdflatex", "-interaction=nonstopmode", "p"]):
+            run(*c)
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.aux")), "--file", str(Path(f, "p.tex"))])
+        check("real R11 M1: an etoolbox \\appto on the bibliography is a tripwire", code == 1 and "patches" in out, out + err)
         if subprocess.run(["kpsewhich", "chapterbib.sty"], capture_output=True, text=True).stdout.strip():
             f = Path(d, "cb")
             f.mkdir()
@@ -1439,18 +1461,51 @@ def test_record_real_tools():
                 f.mkdir()
                 Path(f, "refs.json").write_text(bib)
                 Path(f, "p.md").write_text("---\nbibliography: refs.json\n---\nText [@vorland2012].\n")
-                subprocess.run(["pandoc", "p.md", "--citeproc", "-t", "json", "-o", "p.json"], cwd=f, capture_output=True,
-                               timeout=120, env={**os.environ, "HOME": d})
-                code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file", str(Path(f, "p.md"))])
+                for out_args in (["-t", "json", "-o", "p.json"], ["-s", "-o", "p.html"]):
+                    subprocess.run(["pandoc", "p.md", "--citeproc"] + out_args, cwd=f, capture_output=True,
+                                   timeout=120, env={**os.environ, "HOME": d})
+                code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file", str(Path(f, "p.md")),
+                                       "--output", str(Path(f, "p.html"))])
                 want = 0 if name == "ok" else 1
                 check(f"real: Pandoc with {'Candor' if name == 'ok' else 'an edited'} CSL-JSON exits {want}", code == want, out + err)
             f = Path(d, "ok")
             Path(f, "ch2.md").write_text("More [@vorland2012].\n")
-            for name, cmd in (("-M lang=de", ["pandoc", "p.md", "--citeproc", "-M", "lang=de", "-t", "json", "-o", "de.json"]),
-                              ("two input files", ["pandoc", "p.md", "ch2.md", "--citeproc", "-t", "json", "-o", "de.json"])):
-                subprocess.run(cmd, cwd=f, capture_output=True, timeout=120, env={**os.environ, "HOME": d})
-                code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "de.json")), "--file", str(Path(f, "p.md"))])
+            for name, inputs, opts in (("-M lang=de", ["p.md"], ["-M", "lang=de"]), ("two input files", ["p.md", "ch2.md"], [])):
+                for out_args in (["-t", "json", "-o", "de.json"], ["-s", "-o", "de.html"]):
+                    subprocess.run(["pandoc"] + inputs + ["--citeproc"] + opts + out_args, cwd=f, capture_output=True,
+                                   timeout=120, env={**os.environ, "HOME": d})
+                also = ["--also", str(Path(f, "ch2.md"))] if len(inputs) > 1 else []
+                code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "de.json")), "--file", str(Path(f, "p.md")),
+                                       "--output", str(Path(f, "de.html"))] + also)
                 check(f"real R10 M1/M2: a faithful Pandoc record made with {name} passes", code == 0, out + err)
+            import time
+            time.sleep(1.1)
+            Path(f, "ch2.md").write_text("More [@vorland2012] and [@ghost2020].\n")
+            subprocess.run(["pandoc", "p.md", "ch2.md", "--citeproc", "-s", "-o", "de.html"], cwd=f, capture_output=True,
+                           timeout=120, env={**os.environ, "HOME": d})
+            code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "de.json")), "--file", str(Path(f, "p.md")),
+                                   "--also", str(Path(f, "ch2.md")), "--output", str(Path(f, "de.html"))])
+            check("real R11 C2: a second input file edited after the record is refused", code == 2 and "ch2.md" in err, err)
+            # a bibliography found from another folder than the source's
+            g = Path(d, "proj")
+            (g / "paper").mkdir(parents=True)
+            Path(g, "refs.json").write_text(csl)
+            Path(g, "paper", "p.md").write_text("---\nbibliography: refs.json\n---\nText [@vorland2012].\n")
+            for out_args in (["-t", "json", "-o", "paper/p.json"], ["-s", "-o", "paper/p.html"]):
+                subprocess.run(["pandoc", "paper/p.md", "--citeproc"] + out_args, cwd=g, capture_output=True, timeout=120,
+                               env={**os.environ, "HOME": d})
+            code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(g, "paper", "p.json")), "--file",
+                                   str(Path(g, "paper", "p.md")), "--output", str(Path(g, "paper", "p.html"))])
+            check("real R11 C1: a bibliography pandoc found from another folder must be given with --bib",
+                  code == 1 and "--bib" in out, out + err)
+            time.sleep(1.1)
+            Path(g, "refs.json").write_text(csl.replace("Thermal fatigue", "Forged fatigue"))
+            subprocess.run(["pandoc", "paper/p.md", "--citeproc", "-s", "-o", "paper/p.html"], cwd=g, capture_output=True,
+                           timeout=120, env={**os.environ, "HOME": d})
+            code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(g, "paper", "p.json")), "--file",
+                                   str(Path(g, "paper", "p.md")), "--output", str(Path(g, "paper", "p.html")),
+                                   "--bib", str(Path(g, "refs.json"))])
+            check("real R11 C1: with --bib, a bibliography edited after the record is refused", code == 2 and "newer" in err, err)
     else:
         print("SKIP record with real pandoc: pandoc is not installed")
 
