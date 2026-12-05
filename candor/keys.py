@@ -2,28 +2,40 @@
 public keys only.
 
 A signer is one account (for the CHF programme: blindbroker and candor). Each signer keeps a key
-folder, readable by that account only (mode 700), holding:
+folder, reachable by that account only (mode 700), holding:
 
   keyring.json   the public record: every key the signer has had, oldest first. Each key names the
                  one before it and carries a hand-over signature made with that earlier key over the
-                 new key's id, public key and dates, so the chain from the first key to the current one
-                 can be checked by anyone with the keyring alone. The first key signs itself.
-  current.key    the current private key (32 raw bytes, mode 600). Nothing else private is kept: when
-                 a key is replaced, its private key file is overwritten and removed, so a key stolen
-                 later cannot sign for the past.
+                 new key's signer, id, public key, creation time and the signer's maximum key age, so the
+                 chain from the first key to the current one can be checked with the keyring alone. The
+                 first key signs itself. A key's retirement time is the creation time of the key after it,
+                 which that key's hand-over covers.
+  current.key    the current private key (32 raw bytes, mode 600). Nothing else private is kept: when a
+                 key is replaced, its private key file is overwritten and removed.
+  lock           taken for every operation, so two runs at once cannot rotate twice or lose a key.
 
 Keys are Ed25519 (the `cryptography` package), made from the operating system's random source. They
-are never typed, shown or sent. `sign` accepts only SHA-256 digests (64 hex characters) to sign, so
-the signer never parses a ledger and a caller cannot make it sign anything else; it rotates first when
-the current key is older than the keyring's max_age_days.
+are never typed, shown or sent. `sign` accepts only SHA-256 digests (64 hex characters), signs each
+together with the signer's name, the key id and the signer's own clock time, and rotates first when the
+current key is older than the signer's maximum age. A signature dated at or after its key's retirement,
+or before its key was made, does not verify.
 
-What this protects: a ledger signed by every required signer cannot be changed or extended, and an
-unsigned tail cannot pass as signed, by anyone who cannot use those accounts. What it does not: an
-account that can read a signer's key folder (root, or the signer's own user) can sign; rotation limits
-how long a stolen key works, it does not prevent the theft. MIT License, Guarino Industries LLC.
+What this protects, and what it does not:
+- a ledger signed by every required signer cannot be changed, or extended unsigned, by anyone who cannot
+  have those signers sign;
+- an account that can read a signer's key folder (that signer, or root), or that may run the signer's
+  `sign` command (for example through sudo), can obtain that signer's signature on any digest; two
+  signers protect only if no single account can do this for both;
+- a stolen key can no longer sign with a time after its retirement, but it can sign with an earlier
+  time: rotation alone does not stop a thief who backdates. Requiring every signer, and comparing
+  against published anchors (verify --anchor), does;
+- keyrings prove nothing about who owns them: pin each signer's first public key (verify --pin) from a
+  place you trust.
+MIT License, Guarino Industries LLC.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import json
 import os
@@ -33,8 +45,12 @@ import stat
 KEYRING = "keyring.json"
 CURRENT = "current.key"
 NEXT = "next.key"
+LOCK = "lock"
 HEX64 = re.compile(r"[0-9a-f]{64}")
+SIG128 = re.compile(r"[0-9a-f]{128}")
+SIGNER = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 DEFAULT_MAX_AGE_DAYS = 30
+TFMT = "%Y-%m-%dT%H:%M:%SZ"
 
 
 class KeyError_(Exception):
@@ -56,7 +72,14 @@ def _now():
 
 
 def _iso(t):
-    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return t.strftime(TFMT)
+
+
+def _parse(s):
+    try:
+        return _dt.datetime.strptime(s, TFMT).replace(tzinfo=_dt.timezone.utc)
+    except (TypeError, ValueError):
+        return None
 
 
 def _canon(obj):
@@ -64,7 +87,12 @@ def _canon(obj):
 
 
 def _handover_body(rec):
-    return _canon({k: rec[k] for k in ("signer", "kid", "pub", "created", "prev_kid")})
+    return _canon({k: rec.get(k) for k in ("signer", "kid", "pub", "created", "prev_kid", "max_age_days")})
+
+
+def _sig_body(signer, kid, digest, signed_utc):
+    return _canon({"what": "candor-ledger-signature", "signer": signer, "kid": kid, "digest": digest,
+                   "signed_utc": signed_utc})
 
 
 def _pub_hex(priv):
@@ -88,6 +116,33 @@ def _check_dir(d):
         raise KeyError_(f"{d} can be reached by other accounts; run: chmod 700 {d}")
 
 
+@contextlib.contextmanager
+def _locked(d):
+    """Hold the key folder's lock (fcntl), so concurrent runs take turns."""
+    import fcntl
+    _check_dir(d)
+    p = os.path.join(d, LOCK)
+    fd = os.open(p, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def _plain_or_absent(p):
+    """True if p does not exist; False if it is a plain file; raises if it is anything else (a link)."""
+    if not os.path.lexists(p):
+        return True
+    st = os.lstat(p)
+    if not stat.S_ISREG(st.st_mode):
+        raise KeyError_(f"{p} is not a plain file; remove it by hand")
+    return False
+
+
 def _write_private(path, data):
     tmp = path + ".new"
     if os.path.lexists(tmp):
@@ -101,17 +156,19 @@ def _write_private(path, data):
 
 
 def _destroy(path):
-    """Overwrite and remove a private key file (best effort on journaling and copy-on-write disks)."""
+    """Overwrite and remove a private key file (best effort on journaling and copy-on-write disks). A link
+    is removed without writing through it."""
     if not os.path.lexists(path):
         return
-    try:
-        size = os.path.getsize(path)
-        with open(path, "r+b") as fh:
-            fh.write(os.urandom(max(size, 32)))
-            fh.flush()
-            os.fsync(fh.fileno())
-    finally:
-        os.unlink(path)
+    if stat.S_ISREG(os.lstat(path).st_mode):
+        fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW)
+        try:
+            size = os.fstat(fd).st_size
+            os.write(fd, os.urandom(max(size, 32)))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    os.unlink(path)
 
 
 def _write_keyring(d, ring):
@@ -130,8 +187,9 @@ def _write_keyring(d, ring):
 
 def load_keyring(path):
     """Read and check a public keyring (a keyring.json, or a copy of one anywhere). Returns it.
-    Checks: the form, one signer, ids in order, each key's hand-over signature by the key before it
-    (the first by itself), and at most the last key not retired."""
+    Checks: the form, one signer, ids in order, each key's hand-over signature by the key before it (the
+    first by itself), creation times in order. Retirement times are taken from the next key's creation
+    time (signed), never from a stored field."""
     ed25519, ser, Invalid = _ed()
     try:
         ring = json.load(open(path, encoding="ascii"))
@@ -140,16 +198,21 @@ def load_keyring(path):
     if not isinstance(ring, dict) or not isinstance(ring.get("keys"), list) or not ring["keys"]:
         raise KeyError_(f"{path}: not a keyring")
     signer = ring.get("signer")
-    if not isinstance(signer, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", signer):
+    if not isinstance(signer, str) or not SIGNER.fullmatch(signer):
         raise KeyError_(f"{path}: bad signer name")
     prev = None
     for n, k in enumerate(ring["keys"], 1):
         if not isinstance(k, dict) or k.get("signer") != signer or k.get("kid") != n:
             raise KeyError_(f"{path}: key {n} is not in order or names another signer")
-        if not isinstance(k.get("pub"), str) or not re.fullmatch(r"[0-9a-f]{64}", k["pub"]):
+        if not isinstance(k.get("pub"), str) or not HEX64.fullmatch(k["pub"]):
             raise KeyError_(f"{path}: key {n} has no public key")
         if k.get("prev_kid") != (prev["kid"] if prev else None):
             raise KeyError_(f"{path}: key {n} does not name the key before it")
+        mad = k.get("max_age_days")
+        if not isinstance(mad, int) or isinstance(mad, bool) or not 1 <= mad <= 3650:
+            raise KeyError_(f"{path}: key {n} has no valid max_age_days")
+        if _parse(k.get("created")) is None or (prev and _parse(k["created"]) < _parse(prev["created"])):
+            raise KeyError_(f"{path}: key {n} has no valid creation time, or one before the key it replaces")
         by = prev or k
         try:
             ed25519.Ed25519PublicKey.from_public_bytes(bytes.fromhex(by["pub"])).verify(
@@ -157,80 +220,96 @@ def load_keyring(path):
         except (Invalid, ValueError):
             raise KeyError_(f"{path}: the hand-over of key {n} is not signed by "
                             + ("the key before it" if prev else "itself")) from None
-        if n < len(ring["keys"]) and not k.get("retired"):
-            raise KeyError_(f"{path}: key {n} was replaced but is not marked retired")
         prev = k
+    if ring.get("max_age_days") != ring["keys"][-1]["max_age_days"]:
+        raise KeyError_(f"{path}: the keyring's max_age_days differs from its current key's (signed) value")
     return ring
 
 
 def init(d, signer, max_age_days=DEFAULT_MAX_AGE_DAYS):
-    """Make a new signer: its first key, self-signed. The folder must exist, be the caller's own, mode 700,
-    and hold no keyring yet."""
+    """Make a new signer: its first key, self-signed. The folder must exist, be the caller's own, mode
+    700, and hold no keyring yet."""
     ed25519, ser, _ = _ed()
-    if not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", signer or ""):
+    if not isinstance(signer, str) or not SIGNER.fullmatch(signer):
         raise KeyError_("a signer name is lower-case letters, digits, '-' or '_', up to 32")
-    if not isinstance(max_age_days, int) or not 1 <= max_age_days <= 3650:
+    if not isinstance(max_age_days, int) or isinstance(max_age_days, bool) or not 1 <= max_age_days <= 3650:
         raise KeyError_("max_age_days must be a whole number from 1 to 3650")
-    _check_dir(d)
-    if os.path.lexists(os.path.join(d, KEYRING)) or os.path.lexists(os.path.join(d, CURRENT)):
-        raise KeyError_(f"{d} already holds a key; use rotate")
-    priv = ed25519.Ed25519PrivateKey.generate()
-    rec = {"signer": signer, "kid": 1, "pub": _pub_hex(priv), "created": _iso(_now()), "prev_kid": None}
-    rec["handover"] = priv.sign(_handover_body(rec)).hex()
-    _write_private(os.path.join(d, CURRENT), _priv_bytes(priv))
-    _write_keyring(d, {"signer": signer, "max_age_days": max_age_days, "keys": [rec]})
-    return rec
+    with _locked(d):
+        for name in (KEYRING, CURRENT, NEXT):
+            if os.path.lexists(os.path.join(d, name)):
+                raise KeyError_(f"{d} already holds a key; use rotate")
+        priv = ed25519.Ed25519PrivateKey.generate()
+        rec = {"signer": signer, "kid": 1, "pub": _pub_hex(priv), "created": _iso(_now()), "prev_kid": None,
+               "max_age_days": max_age_days}
+        rec["handover"] = priv.sign(_handover_body(rec)).hex()
+        _write_private(os.path.join(d, CURRENT), _priv_bytes(priv))
+        _write_keyring(d, {"signer": signer, "max_age_days": max_age_days, "keys": [rec]})
+        return rec
 
 
 def _current(d):
+    """Under the lock: the checked keyring and the current private key, finishing or undoing a rotation
+    that was cut off."""
     ed25519, ser, _ = _ed()
-    _check_dir(d)
     ring = load_keyring(os.path.join(d, KEYRING))
     nxt = os.path.join(d, NEXT)
-    if os.path.lexists(nxt):     # a rotation was cut off: finish it only if the new key is the keyring's current
-        if _pub_hex(ed25519.Ed25519PrivateKey.from_private_bytes(open(nxt, "rb").read())) == ring["keys"][-1]["pub"]:
+    if not _plain_or_absent(nxt):
+        try:
+            nk = ed25519.Ed25519PrivateKey.from_private_bytes(open(nxt, "rb").read())
+            matches = _pub_hex(nk) == ring["keys"][-1]["pub"]
+        except ValueError:
+            matches = False
+        if matches:
             _finish_rotation(d)
         else:                    # cut off before the keyring named it: the old key is still current
             _destroy(nxt)
     p = os.path.join(d, CURRENT)
-    st = os.lstat(p) if os.path.lexists(p) else None
-    if st is None or not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077:
-        raise KeyError_(f"{p} is missing, not a plain file, or readable by others")
-    priv = ed25519.Ed25519PrivateKey.from_private_bytes(open(p, "rb").read())
+    if _plain_or_absent(p) or os.lstat(p).st_mode & 0o077:
+        raise KeyError_(f"{p} is missing, or readable by others")
+    try:
+        priv = ed25519.Ed25519PrivateKey.from_private_bytes(open(p, "rb").read())
+    except ValueError:
+        raise KeyError_(f"{p} is not a private key") from None
     if _pub_hex(priv) != ring["keys"][-1]["pub"]:
         raise KeyError_(f"{p} is not the private half of the keyring's current key")
     return ring, priv
 
 
-def rotate(d, if_older_than_days=None):
-    """Replace the current key with a new one, signed over by the old; retire and destroy the old private
-    key. With if_older_than_days, rotate only when the current key is at least that old. Returns the new
-    key record, or None when no rotation was due."""
+def _rotate_locked(d, if_older_than_days=None, max_age_days=None):
     ed25519, ser, _ = _ed()
     ring, old = _current(d)
     cur = ring["keys"][-1]
-    if if_older_than_days is not None:
-        age = _now() - _dt.datetime.strptime(cur["created"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=_dt.timezone.utc)
-        if age < _dt.timedelta(days=if_older_than_days):
-            return None
+    if if_older_than_days is not None and _now() - _parse(cur["created"]) < _dt.timedelta(days=if_older_than_days):
+        return None
+    mad = cur["max_age_days"] if max_age_days is None else max_age_days
     new = ed25519.Ed25519PrivateKey.generate()
-    rec = {"signer": ring["signer"], "kid": cur["kid"] + 1, "pub": _pub_hex(new), "created": _iso(_now()),
-           "prev_kid": cur["kid"]}
+    # one second after both the clock and the old key's creation: every signature the old key made (all
+    # under this lock, at or before now) is then dated before its retirement
+    created = max(_now(), _parse(cur["created"])) + _dt.timedelta(seconds=1)
+    rec = {"signer": ring["signer"], "kid": cur["kid"] + 1, "pub": _pub_hex(new), "created": _iso(created),
+           "prev_kid": cur["kid"], "max_age_days": mad}
     rec["handover"] = old.sign(_handover_body(rec)).hex()
-    cur["retired"] = rec["created"]
     ring["keys"].append(rec)
+    ring["max_age_days"] = mad
     # order matters: the new private key is on disk before the keyring names it, and the old one is
-    # destroyed only after the keyring that retires it is written
-    newp = os.path.join(d, NEXT)
-    _write_private(newp, _priv_bytes(new))
+    # destroyed only after the keyring naming the new one is written
+    _plain_or_absent(os.path.join(d, NEXT))
+    _write_private(os.path.join(d, NEXT), _priv_bytes(new))
     _write_keyring(d, ring)
     _finish_rotation(d)
     return rec
 
 
+def rotate(d, if_older_than_days=None):
+    """Replace the current key with a new one, signed over by the old; destroy the old private key. With
+    if_older_than_days, rotate only when the current key is at least that old. Returns the new key
+    record, or None when no rotation was due."""
+    with _locked(d):
+        return _rotate_locked(d, if_older_than_days)
+
+
 def _finish_rotation(d):
-    """Overwrite and remove the old private key, then put the new one in its place. Also run on load,
-    so a rotation cut off at any point completes the next time the key is used."""
+    """Overwrite and remove the old private key, then put the new one in its place."""
     newp, curp = os.path.join(d, NEXT), os.path.join(d, CURRENT)
     if os.path.lexists(newp):
         _destroy(curp)
@@ -239,22 +318,24 @@ def _finish_rotation(d):
 
 def sign(d, digests):
     """Sign SHA-256 digests (64 lower-case hex each) with the current key, rotating first when the key is
-    older than the keyring's max_age_days. Returns [{signer, kid, digest, sig}]."""
+    older than the signer's maximum age. Returns [{signer, kid, digest, signed_utc, sig}]."""
     bad = [x for x in digests if not isinstance(x, str) or not HEX64.fullmatch(x)]
     if bad or not digests:
         raise KeyError_("sign takes one or more SHA-256 digests, 64 lower-case hex characters each")
-    ring = load_keyring(os.path.join(d, KEYRING))
-    rotate(d, if_older_than_days=ring.get("max_age_days", DEFAULT_MAX_AGE_DAYS))
-    ring, priv = _current(d)
-    cur = ring["keys"][-1]
-    return [{"signer": ring["signer"], "kid": cur["kid"], "digest": x, "sig": priv.sign(bytes.fromhex(x)).hex()}
-            for x in digests]
+    with _locked(d):
+        ring, _ = _current(d)
+        _rotate_locked(d, if_older_than_days=ring["keys"][-1]["max_age_days"])
+        ring, priv = _current(d)
+        cur = ring["keys"][-1]
+        t = _iso(max(_now(), _parse(cur["created"])))
+        return [{"signer": ring["signer"], "kid": cur["kid"], "digest": x, "signed_utc": t,
+                 "sig": priv.sign(_sig_body(ring["signer"], cur["kid"], x, t)).hex()} for x in digests]
 
 
 def verify(ring, sig):
-    """Check one signature record against a checked public keyring. Returns None when it is good, else
-    the reason. A signature by a retired key is good only if made before that key's retirement cannot be
-    told from the signature itself; callers that need it compare the ledger's own times."""
+    """Check one signature record against a checked public keyring. Returns None when it is good, else the
+    reason. A signature dated before its key was made, or at or after the key's retirement (the next
+    key's creation time), does not verify."""
     ed25519, ser, Invalid = _ed()
     if not isinstance(sig, dict) or sig.get("signer") != ring["signer"]:
         return "not this signer's signature"
@@ -264,9 +345,18 @@ def verify(ring, sig):
     d = sig.get("digest")
     if not isinstance(d, str) or not HEX64.fullmatch(d):
         return "no digest"
+    t = _parse(sig.get("signed_utc"))
+    k = ring["keys"][kid - 1]
+    if t is None or t < _parse(k["created"]):
+        return "no signing time, or one before the key was made"
+    if kid < len(ring["keys"]) and t >= _parse(ring["keys"][kid]["created"]):
+        return f"signed with key {kid} after it was retired"
+    s = sig.get("sig")
+    if not isinstance(s, str) or not SIG128.fullmatch(s):
+        return "no signature"
     try:
-        ed25519.Ed25519PublicKey.from_public_bytes(bytes.fromhex(ring["keys"][kid - 1]["pub"])).verify(
-            bytes.fromhex(str(sig.get("sig", ""))), bytes.fromhex(d))
+        ed25519.Ed25519PublicKey.from_public_bytes(bytes.fromhex(k["pub"])).verify(
+            bytes.fromhex(s), _sig_body(ring["signer"], kid, d, sig["signed_utc"]))
     except (Invalid, ValueError):
         return "the signature does not verify"
     return None
@@ -276,5 +366,5 @@ def status(d):
     ring = load_keyring(os.path.join(d, KEYRING))
     cur = ring["keys"][-1]
     return {"signer": ring["signer"], "keys": len(ring["keys"]), "current_kid": cur["kid"],
-            "current_created": cur["created"], "max_age_days": ring.get("max_age_days"),
-            "current_pub": cur["pub"]}
+            "current_created": cur["created"], "max_age_days": cur["max_age_days"], "current_pub": cur["pub"],
+            "first_pub": ring["keys"][0]["pub"]}

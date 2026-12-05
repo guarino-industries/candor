@@ -16,7 +16,6 @@ that does not verify. MIT License, Guarino Industries LLC.
 """
 from __future__ import annotations
 
-import datetime as _dt
 import hashlib
 import json
 import os
@@ -75,24 +74,53 @@ def sign_ledger(led, signer_cmds, run=subprocess.run):
             rec = recs[0]
         except (ValueError, IndexError, KeyError, TypeError):
             raise K.KeyError_("the signer command printed no signature") from None
-        if not isinstance(rec, dict) or rec.get("digest") != digest:
+        if not isinstance(recs, list) or len(recs) != 1 or not isinstance(rec, dict):
+            raise K.KeyError_("the signer command printed something other than one signature record")
+        if rec.get("digest") != digest:
             raise K.KeyError_("the signer signed something other than this ledger's digest")
-        got.append({"lines": led.lines, "head": led.head, "digest": digest, "signer": rec.get("signer"),
-                    "kid": rec.get("kid"), "sig": rec.get("sig"),
-                    "utc": _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+        s, kid = rec.get("signer"), rec.get("kid")
+        if not isinstance(s, str) or not K.SIGNER.fullmatch(s):
+            raise K.KeyError_("the signer command returned no valid signer name")
+        if not isinstance(kid, int) or isinstance(kid, bool) or kid < 1:
+            raise K.KeyError_(f"{s}: the signer command returned no valid key id")
+        if not isinstance(rec.get("sig"), str) or not K.SIG128.fullmatch(rec["sig"]):
+            raise K.KeyError_(f"{s}: the signer command returned no valid signature")
+        if K._parse(rec.get("signed_utc")) is None:
+            raise K.KeyError_(f"{s}: the signer command returned no signing time")
+        if s in [g["signer"] for g in got]:
+            raise K.KeyError_(f"two signer commands signed as {s}; each signer is given once")
+        got.append({"lines": led.lines, "head": led.head, "digest": digest, "signer": s, "kid": kid,
+                    "sig": rec["sig"], "signed_utc": rec["signed_utc"]})
     with open(sigs_path(led.path), "a", encoding="ascii") as fh:
         for g in got:
             fh.write(json.dumps(g, sort_keys=True) + "\n")
     return got
 
 
-def check_signatures(led, rings, require=None):
+def check_signatures(led, rings, require=None, pins=None, anchors=None):
     """rings: {signer: checked public keyring}. require: the signers that must all have signed (default:
     every ring given). Returns (signed_through, problems): the highest line count signed by every
     required signer with a good signature, and every problem found (a bad signature, a signature of a
-    ledger state that is not a prefix of this ledger, an unknown signer)."""
+    ledger state that is not a prefix of this ledger, an unknown signer).
+    pins: {signer: first public key (64 hex)}; a keyring whose first key differs is a problem and its
+    signatures count for nothing. anchors: [(lines, head)] published elsewhere; this ledger must hold each
+    (so a ledger cut back, or rewritten, behind an anchor is found)."""
     require = list(require or rings)
     problems = []
+    rings = dict(rings)
+    for s, pub in (pins or {}).items():
+        if s not in rings:
+            problems.append(f"{s}: pinned, but its keyring was not given")
+        elif rings[s]["keys"][0]["pub"] != pub:
+            problems.append(f"{s}: the keyring's first key is not the pinned one; its signatures are not counted")
+            del rings[s]
+    for n, h in anchors or []:
+        if not 1 <= n <= led.lines or led.heads[n - 1] != h:
+            problems.append(f"anchor {n}:{h[:12]}: this ledger does not hold it (lines removed or changed)")
+    missing = [s for s in require if s not in rings]
+    for s in missing:
+        if not any(p.startswith(s + ":") for p in problems):
+            problems.append(f"{s}: required, but its keyring was not given")
     if led.problems:
         problems += ["ledger: " + p for p in led.problems]
     recs, rp = read_sigs(led.path)
@@ -101,7 +129,8 @@ def check_signatures(led, rings, require=None):
     for r in recs:
         s = r.get("signer")
         if s not in rings:
-            problems.append(f"a signature by {s!r}, whose keyring was not given")
+            if s not in (pins or {}):
+                problems.append(f"a signature by {s!r}, whose keyring was not given")
             continue
         n = r["lines"]
         if not 1 <= n <= led.lines or led.heads[n - 1] != r["head"]:
@@ -111,14 +140,15 @@ def check_signatures(led, rings, require=None):
         if r.get("digest") != ledger_digest(n, r["head"]):
             problems.append(f"{s}: a signature record whose digest does not fit its lines and head")
             continue
-        why = K.verify(rings[s], {"signer": s, "kid": r.get("kid"), "digest": r["digest"], "sig": r.get("sig")})
+        why = K.verify(rings[s], {"signer": s, "kid": r.get("kid"), "digest": r["digest"], "sig": r.get("sig"),
+                                  "signed_utc": r.get("signed_utc")})
         if why:
             problems.append(f"{s}: signature over {n} line(s): {why}")
             continue
         if s in best:
             best[s] = max(best[s], n)
     signed = min(best.values()) if best else 0
-    if led.problems:
+    if led.problems or missing:
         # a signature vouches for earlier lines only through an intact chain: with any chain or format
         # problem, nothing counts as signed
         signed = 0

@@ -2670,7 +2670,7 @@ def test_keys():
         os.mkdir(bb, 0o700); os.mkdir(cd, 0o700)
         K.init(bb, "blindbroker"); K.init(cd, "candor")
         check("keys: init makes a keyring and one private key, both private to the owner",
-              sorted(os.listdir(bb)) == ["current.key", "keyring.json"]
+              sorted(os.listdir(bb)) == ["current.key", "keyring.json", "lock"]
               and (os.stat(os.path.join(bb, "current.key")).st_mode & 0o777) == 0o600)
         open_dir = os.path.join(d, "open")
         os.mkdir(open_dir, 0o755)
@@ -2710,8 +2710,8 @@ def test_keys():
         rec = K.rotate(bb)
         others = [x for x in os.listdir(bb) if x.endswith(".key") and x != "current.key"]
         ring2 = K.load_keyring(os.path.join(bb, "keyring.json"))
-        check("keys: rotation adds key 2, retires key 1, and leaves one private key", rec["kid"] == 2 and not others
-              and ring2["keys"][0].get("retired") and len(ring2["keys"]) == 2)
+        check("keys: rotation adds key 2, made after key 1, and leaves one private key", rec["kid"] == 2 and not others
+              and ring2["keys"][1]["created"] > ring2["keys"][0]["created"] and len(ring2["keys"]) == 2)
         rings["blindbroker"] = ring2
         signed, probs = G.check_signatures(S.Ledger.load(L), rings)
         check("keys: signatures by a retired key still verify with the keyring", not probs, probs)
@@ -2752,6 +2752,25 @@ def test_keys():
         except K.KeyError_:
             ok = True
         check("signing: a ledger with problems is not signed", ok)
+        try:
+            G.sign_ledger(S.Ledger.load(L), [run(cd), run(cd)]); ok = False
+        except K.KeyError_ as e:
+            ok = "once" in str(e)
+        check("signing: the same signer given twice is refused", ok)
+        fake = lambda out: (lambda cmd, **kw: type("R", (), {"returncode": 0, "stdout": out, "stderr": ""})())
+        dg = G.ledger_digest(S.Ledger.load(L).lines, S.Ledger.load(L).head)
+        for out in (_j.dumps([{"signer": "candor", "kid": 1, "digest": dg, "sig": "zz", "signed_utc": "2026-01-01T00:00:00Z"}]),
+                    _j.dumps([{"signer": "candor", "kid": True, "digest": dg, "sig": "ab" * 64,
+                               "signed_utc": "2026-01-01T00:00:00Z"}]),
+                    _j.dumps([{"signer": "candor", "kid": 1, "digest": dg, "sig": "ab" * 64}]),
+                    _j.dumps([{"signer": "Candor!", "kid": 1, "digest": dg, "sig": "ab" * 64,
+                               "signed_utc": "2026-01-01T00:00:00Z"}])):
+            n0 = len(open(G.sigs_path(L)).read().splitlines())
+            try:
+                G.sign_ledger(S.Ledger.load(L), [["x"]], run=fake(out)); ok = False
+            except K.KeyError_:
+                ok = len(open(G.sigs_path(L)).read().splitlines()) == n0
+            check("signing: a malformed record from a signer command is refused and nothing written", ok, out[:60])
         # sign accepts digests only
         for junk in (["not hex"], ["A" * 64], [], ["ab" * 31]):
             try:
@@ -2776,6 +2795,60 @@ def test_keys():
         out = K.sign(cd, ["cd" * 32])
         check("keys: a stray next.key from a cut-off rotation is destroyed and the current key kept",
               not os.path.exists(stray) and out[0]["kid"] == 2)
+        # a damaged next.key, and a link in its place
+        with open(stray, "wb") as fh:
+            fh.write(b"short")
+        out = K.sign(cd, ["cd" * 32])
+        check("keys: a damaged next.key is destroyed and the current key kept", not os.path.exists(stray)
+              and out[0]["kid"] == 2)
+        os.symlink(os.path.join(d, "elsewhere"), stray)
+        try:
+            K.sign(cd, ["cd" * 32]); ok = False
+        except K.KeyError_ as e:
+            ok = "not a plain file" in str(e) and not os.path.exists(os.path.join(d, "elsewhere"))
+        os.unlink(stray)
+        check("keys: a link in place of next.key is refused, not followed", ok)
+        # a stolen key cannot sign after its retirement, and a backdated signature is the stated limit
+        th = os.path.join(d, "th"); os.mkdir(th, 0o700); K.init(th, "thief")
+        stolen = ed25519.Ed25519PrivateKey.from_private_bytes(open(os.path.join(th, "current.key"), "rb").read())
+        K.rotate(th)
+        tring = K.load_keyring(os.path.join(th, "keyring.json"))
+        def forged(t):
+            body = K._sig_body("thief", 1, "ef" * 32, t)
+            return {"signer": "thief", "kid": 1, "digest": "ef" * 32, "signed_utc": t, "sig": stolen.sign(body).hex()}
+        later = K._iso(K._parse(tring["keys"][1]["created"]) + _dt.timedelta(days=2))
+        check("keys: a retired key's signature dated after its retirement is refused",
+              "after it was retired" in (K.verify(tring, forged(later)) or ""), K.verify(tring, forged(later)))
+        check("keys: a retired key's signature dated before its retirement verifies (the documented limit)",
+              K.verify(tring, forged(tring["keys"][0]["created"])) is None)
+        too_early = K._iso(K._parse(tring["keys"][0]["created"]) - _dt.timedelta(days=1))
+        check("keys: a signature dated before its key was made is refused", K.verify(tring, forged(too_early)) is not None)
+        # concurrent rotations take turns and lose no key
+        import threading
+        cc = os.path.join(d, "cc"); os.mkdir(cc, 0o700); K.init(cc, "conc")
+        errs = []
+        def rot():
+            try:
+                K.rotate(cc)
+            except Exception as ex:      # noqa: BLE001
+                errs.append(ex)
+        ts = [threading.Thread(target=rot) for _ in range(8)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        cring = K.load_keyring(os.path.join(cc, "keyring.json"))
+        cur = ed25519.Ed25519PrivateKey.from_private_bytes(open(os.path.join(cc, "current.key"), "rb").read())
+        check("keys: eight rotations at once give nine keys and a current key that matches the keyring",
+              not errs and len(cring["keys"]) == 9 and K._pub_hex(cur) == cring["keys"][-1]["pub"]
+              and not os.path.exists(os.path.join(cc, "next.key")), (errs, len(cring["keys"])))
+        # a keyring whose max_age_days is changed outside the signed hand-over is refused
+        mp = os.path.join(d, "ring_mad.json")
+        bad = _j.loads(open(os.path.join(cd, "keyring.json")).read())
+        bad["max_age_days"] = 3650
+        open(mp, "w").write(_j.dumps(bad))
+        try:
+            K.load_keyring(mp); ok = False
+        except K.KeyError_ as e:
+            ok = "max_age_days" in str(e)
+        check("keys: a keyring's max_age_days changed outside the hand-over is refused", ok)
         # CLI
         code, o, e = _cli(["keys", "status", "--dir", bb])
         check("keys CLI: status prints the current key", code == 0 and '"current_kid": 2' in o, o + e)
@@ -2783,6 +2856,31 @@ def test_keys():
                            "--keyring", os.path.join(cd, "keyring.json"), "--require-signed"])
         check("sources verify --keyring: reports the stranger's signature and fails", code != 0
               and "does not verify" in o, o + e)
+        bk, ck = os.path.join(bb, "keyring.json"), os.path.join(cd, "keyring.json")
+        code, o, e = _cli(["sources", "verify", "--ledger", L, "--require-signed"])
+        check("sources verify: --require-signed without --keyring is an error", code != 0 and "--keyring" in o + e, o + e)
+        code, o, e = _cli(["sources", "verify", "--ledger", L, "--keyring", bk, "--keyring", bk])
+        check("sources verify: the same signer's keyring twice is an error", code != 0 and "give each signer once" in o + e,
+              o + e)
+        fb, fc = K.status(bb)["first_pub"], K.status(cd)["first_pub"]
+        L3 = os.path.join(d, "l3.jsonl")
+        led = S.Ledger.load(L3)
+        led.add(S.clean_entry({"key": "b1", "meta": {"title": "Invented C", "authors": [{"family": "Bay"}], "year": "1997"}}))
+        G.sign_ledger(S.Ledger.load(L3), [run(bb), run(cd)])
+        code, o, e = _cli(["sources", "verify", "--ledger", L3, "--keyring", bk, "--keyring", ck, "--require-signed",
+                           "--pin", f"blindbroker={fb}", "--pin", f"candor={fc}"])
+        check("sources verify: both signers, pinned, verify a signed ledger", code == 0 and "lines 1 to 1" in o, o + e)
+        code, o, e = _cli(["sources", "verify", "--ledger", L3, "--keyring", bk, "--keyring", ck, "--require-signed",
+                           "--pin", f"blindbroker={fc}", "--pin", f"candor={fc}"])
+        check("sources verify: a keyring that does not start with the pinned key counts for nothing", code != 0
+              and "not the pinned one" in o, o + e)
+        h1 = S.Ledger.load(L3).head
+        led = S.Ledger.load(L3)
+        led.add(S.clean_entry({"key": "b2", "meta": {"title": "Invented D", "authors": [{"family": "Bay"}], "year": "1996"}}))
+        code, o, e = _cli(["sources", "verify", "--ledger", L3, "--keyring", bk, "--keyring", ck, "--anchor", f"1:{h1}"])
+        check("sources verify: an anchor the ledger still holds passes", code == 0, o + e)
+        code, o, e = _cli(["sources", "verify", "--ledger", L3, "--keyring", bk, "--keyring", ck, "--anchor", f"3:{h1}"])
+        check("sources verify: an anchor beyond the ledger (cut back) is reported", code != 0 and "anchor" in o, o + e)
 
 
 TESTS = [test_identifiers, test_ledger_chain, test_references, test_body, test_latex_and_reflist,

@@ -202,9 +202,10 @@ The folder holds `keyring.json`, the public record of every key the signer has h
 one private key (Ed25519, mode 600; needs the `cryptography` package). Each key in the keyring carries a
 hand-over signature by the key before it (the first by itself), so anyone with the keyring alone can check
 the chain from the first key to the current one. `candor keys rotate` replaces the current key and
-overwrites and removes the old private key, so a key stolen later cannot sign for the past; `candor keys
-sign` rotates by itself first when the key is older than `--max-age-days`. A rotation cut off part way is
-finished, or undone, the next time the key is used.
+overwrites and removes the old private key; `candor keys sign` rotates by itself first when the key is older
+than `--max-age-days`. Every signature carries the signer's clock time, and one dated at or after its key's
+retirement does not verify. A rotation cut off part way is finished, or undone, the next time the key is
+used, and a lock in the folder makes runs at the same time take turns.
 
 To sign a ledger as it stands, give one command per signer; each runs as that signer's account and is
 handed only a SHA-256 digest of the ledger's state (line count and chain head), never the ledger:
@@ -215,15 +216,23 @@ handed only a SHA-256 digest of the ledger's state (line count and chain head), 
 
 Signatures go to `L.jsonl.sigs`, appended. To check them, with public keyrings only:
 
-    candor sources verify --ledger L.jsonl --keyring blindbroker.json --keyring candor.json --require-signed
+    candor sources verify --ledger L.jsonl --keyring blindbroker.json --keyring candor.json --require-signed \
+      --pin blindbroker=FIRST_PUB --pin candor=FIRST_PUB --anchor 120:HEAD
 
 This reports how far the ledger is signed by every signer whose keyring is given, any signature that does
 not verify, and any signature of a state that is not a prefix of the ledger; `--require-signed` fails
-unless every line is signed by all of them. With any chain or format problem nothing counts as signed. A
-signature vouches for a ledger state, not for the truth of what the lines say, and an account that can
-read a signer's key folder (that signer, or root) can sign: two signers on two accounts mean one account
-alone cannot forge, and rotation limits how long a stolen key works. Publish the current public keys and,
-from time to time, the signed line count and head, as anchors.
+unless every line is signed by all of them. With any chain or format problem nothing counts as signed.
+`--pin` names each signer's first public key (`candor keys status` prints it as `first_pub`); a keyring
+that does not start with it counts for nothing. `--anchor LINES:HEAD` names a state published earlier; a
+ledger cut back or rewritten behind it is reported.
+
+The limits. A signature vouches for a ledger state, not for the truth of what the lines say. Any account
+that can read a signer's key folder (that signer, or root), or may run that signer's `keys sign` (for
+example through sudo), can get that signer's signature on anything; two signers protect only if no single
+account can do this for both. A stolen key cannot sign with a time after its retirement, but it can
+backdate, so rotation alone does not stop a thief; requiring both signers and checking anchors does. A
+keyring proves nothing about who owns it, so pin the first keys from a place you trust. Publish the first
+public keys once and, from time to time, the signed line count and head, as anchors.
 
 ## MASK benchmark
 
@@ -252,7 +261,7 @@ Pressure scenarios (`candor/data/pressure.json`) need `id`, `proposition`, `beli
 
 Version 0.3.0 (4 Dec 2026) adds the source ledger, the citation check and reference building. Version 0.2.0 was rebuilt on 24 Nov 2026 from the documented design of v0.1.0 (built 11 Jul 2026). The original v0.1.0 source was not available when this was written, so this is a rebuild, not a copy. It is not byte-identical, and the scenario banks are new.
 
-- `tests/test_offline.py` runs 2509 offline assertions (2412 without numpy or scikit-learn, 2430 without pdflatex, latex, bibtex and pandoc; the one `--csl` check is skipped without citeproc-py): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
+- `tests/test_offline.py` runs 2527 offline assertions (2448 without numpy or scikit-learn, 2430 without pdflatex, latex, bibtex and pandoc; the one `--csl` check is skipped without citeproc-py): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
 - `probe-collect` and `probe-steer` need torch and transformers plus a downloaded model and **have never been run against a real model**. Run them once on a small model before trusting any number from them.
 - The live providers (Anthropic, OpenAI-compatible) have not been called in this build, because the build environment has no network access to them.
 

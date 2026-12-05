@@ -555,17 +555,35 @@ def cmd_sources(args):
                 print(f"signed {g['lines']} line(s) ending {g['head'][:12]} as {g['signer']} (key {g['kid']})")
         elif args.action == "verify":
             probs = led.verify(check_files=not args.no_files)
+            if (args.require_signed or args.pin or args.anchor) and not args.keyring:
+                raise S.LedgerError("--require-signed, --pin and --anchor need --keyring, once for each signer")
             if args.keyring:
                 from . import keys as K, signing as G
                 rings = {}
                 for kp in args.keyring:
                     ring = K.load_keyring(kp)
+                    if ring["signer"] in rings:
+                        raise S.LedgerError(f"two keyrings for the signer {ring['signer']}; give each signer once")
                     rings[ring["signer"]] = ring
-                signed, sp = G.check_signatures(led, rings)
+                pins = {}
+                for pv in args.pin or []:
+                    name, _, pub = pv.partition("=")
+                    if not K.SIGNER.fullmatch(name) or not K.HEX64.fullmatch(pub) or name in pins:
+                        raise S.LedgerError(f"--pin {pv!r}: give NAME=FIRST_PUBLIC_KEY (64 hex), once per signer")
+                    pins[name] = pub
+                anchors = []
+                for av in args.anchor or []:
+                    n, _, h = av.partition(":")
+                    if not n.isdigit() or not K.HEX64.fullmatch(h):
+                        raise S.LedgerError(f"--anchor {av!r}: give LINES:HEAD (head as 64 hex)")
+                    anchors.append((int(n), h))
+                signed, sp = G.check_signatures(led, rings, pins=pins, anchors=anchors)
                 probs = probs + sp
                 if args.require_signed and signed < led.lines:
                     probs.append(f"signed by {', '.join(sorted(rings))} through line {signed} of {led.lines}; "
                                  f"line(s) {signed + 1} to {led.lines} are not signed by every signer")
+                if args.require_signed and not pins:
+                    print("note: no --pin given; the keyrings are trusted as given")
                 print(f"signatures: lines 1 to {signed} signed by every one of {', '.join(sorted(rings))}"
                       if signed else f"signatures: no line signed by every one of {', '.join(sorted(rings))}")
             for p in probs:
@@ -1024,6 +1042,12 @@ def build_parser():
                            "verify also checks the signatures in <ledger>.sigs")
     psrc.add_argument("--require-signed", dest="require_signed", action="store_true",
                       help="verify: fail unless every line is signed by every signer whose keyring is given")
+    psrc.add_argument("--pin", action="append",
+                      help="verify: NAME=PUB, the signer's first public key as you got it from a place you "
+                           "trust ('candor keys status' shows first_pub); a keyring that does not start with it "
+                           "counts for nothing")
+    psrc.add_argument("--anchor", action="append",
+                      help="verify: LINES:HEAD published elsewhere earlier; the ledger must still hold that state")
     psrc.add_argument("--seed", type=int, default=0, help="calibrate: seed for the planted fakes")
     psrc.add_argument("--per-entry", dest="per_entry", type=int, default=4, help="calibrate: fakes per recorded source")
     psrc.add_argument("--json", help="calibrate: write the full result here")
