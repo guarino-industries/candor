@@ -648,6 +648,13 @@ def arxiv_name(name):
     return out
 
 
+def _preprint_container(c):
+    """A journal field that names arXiv itself ('arXiv', 'arXiv:ID', 'arXiv preprint arXiv:ID', 'arXiv e-prints',
+    DBLP's 'CoRR'): the record is the preprint, not a published article."""
+    f = fold(c)
+    return f in ("corr", "arxiv") or f.startswith("arxiv") or "e prints" in f
+
+
 def arxiv_names_agree(mine, theirs):
     """Export names (split) against arXiv's (one string each, split here only by guess): each export name, given
     and family together, must be the arXiv name, or the export's family name must end the arXiv name and its
@@ -660,8 +667,8 @@ def arxiv_names_agree(mine, theirs):
         full = lambda n: fold(" ".join(x for x in (n.get("given", ""), n["family"], n.get("suffix", "")) if x))
         if full(a) == full(b):
             continue
-        if fold(a.get("suffix", "")) != fold(b.get("suffix", "")):
-            return False
+        if a.get("suffix") and fold(a.get("suffix", "")) != fold(b.get("suffix", "")):
+            return False                     # an export may leave a suffix out; it may not give another one
         whole = fold(" ".join(x for x in (b.get("given", ""), b["family"]) if x))
         fam, giv = fold(a["family"]), fold(a.get("given", ""))
         if not whole.endswith(" " + fam):
@@ -837,8 +844,10 @@ def import_entries(led, cands, fmt=None, resolve=False, fetch_doi=None, fetch_ar
                 continue
             if digest in by_digest:            # the very record an entry was imported from, however amended since
                 k = by_digest[digest]
-                out.append((key0 or k, "duplicate", f"already recorded as {k!r} (imported from this same record"
-                            + ("; the entry has been amended since)" if entry_of(k).get("amendments") else ")")))
+                out.append((key0 or k, "duplicate", f"already recorded as {k!r} (imported from a record with the same "
+                            "contents, as far as the ledger holds them"
+                            + ("; the entry has been amended since)" if entry_of(k).get("amendments") else ")")
+                            + ("; " + "; ".join(notes) if notes else "")))
                 continue
             if key0 and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:\-]*", key0):
                 notes.append(f"its key {key0!r} cannot be a citation key here (letters, digits and _.:- only), so a "
@@ -901,7 +910,7 @@ def import_entries(led, cands, fmt=None, resolve=False, fetch_doi=None, fetch_ar
                     else:
                         reg, pub = resolve_arxiv(ids["arxiv"][0], fetch=fetch_arxiv)
                         where = "arxiv.org"
-                        if meta.get("container") and fold(meta["container"]) != "arxiv":
+                        if meta.get("container") and not _preprint_container(meta["container"]):
                             notes.append("checked against its arXiv preprint for title and authors only; the journal, "
                                          f"year ({meta.get('year') or 'none'}; the preprint's is {reg.get('year')}), "
                                          "volume and pages are the export's and were not checked")
@@ -957,12 +966,20 @@ def import_entries(led, cands, fmt=None, resolve=False, fetch_doi=None, fetch_ar
                                  + "; the registry's value was written")
                 if pub:
                     notes.append(f"arXiv records the published version as doi {pub}")
+                if where == "arxiv.org" and not meta.get("authors") and reg.get("authors"):
+                    names = ", ".join(" ".join(x for x in (_family(a).get("given", ""), _family(a)["family"]) if x)
+                                      for a in reg["authors"])
+                    notes.append(f"the export has no authors; arXiv lists {names}, but gives each as one string, so they "
+                                 "were not written (where a family name begins would be a guess); add them with "
+                                 "'sources amend --author'")
+                    reg.pop("authors")
                 if where == "arxiv.org" and meta.get("authors"):
                     reg.pop("authors", None)  # the export's names are split into family and given; arXiv's are not
                     if meta.get("authors_partial"):
                         notes.append("the export lists only some authors; arXiv's further names were not written, "
                                      "since arXiv does not split them into family and given names")
-                typed = sorted(k for k in meta if k not in reg and k not in ("alt_titles", "type", "authors_partial"))
+                typed = sorted(k for k in meta if k not in reg and k not in ("alt_titles", "type", "authors_partial")
+                               and not (k == "authors" and where == "arxiv.org"))
                 meta = {**meta, **reg}
                 if reg.get("authors"):
                     meta.pop("authors_partial", None)

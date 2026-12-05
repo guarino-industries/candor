@@ -412,7 +412,8 @@ def cmd_sources(args):
                                         (json.dumps({k: reg.get(k) for k in clash if k != "authors"}, ensure_ascii=False)
                                          if set(clash) - {"authors"} else "") +
                                         ((" and " if set(clash) - {"authors"} else "") +
-                                         f"authors {[a['family'] for a in reg.get('authors', [])]}" if "authors" in clash else "")
+                                         f"authors {[' '.join(x for x in (a.get('given', ''), a['family']) if x) for a in reg.get('authors', [])]}"
+                                         if "authors" in clash else "")
                                         + "; nothing written")
                 typed = sorted(k for k in meta if k not in reg and k not in ("alt_titles", "type"))
                 if not args.doi:          # arXiv holds the preprint: a typed journal and publisher stay typed

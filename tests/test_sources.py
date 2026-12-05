@@ -2499,6 +2499,23 @@ def test_import():
                   S.arxiv_names_agree([{"family": "Garcia Lopez", "given": "Maria"}, {"family": "Vale", "given": "Ori"}],
                                       [S.arxiv_name("M. Garcia Lopez"), S.arxiv_name("Ori Vale")])
                   and not S.arxiv_names_agree([{"family": "Garcia Lopez", "given": "Ana"}], [S.arxiv_name("M. Garcia Lopez")]))
+            for n_, jf in enumerate(("journal={arXiv preprint arXiv:1602.00001}", "journal={arXiv:1602.00001}",
+                                     "journal={CoRR}, volume={abs/1602.00001}", "journal={arXiv e-prints}, eprint={1602.00001}")):
+                rec = I.bibtex_to_entries("@article{p7, title={Loop}, author={Hartwell, Ada}, year={2019}, " + jf + "}")
+                res = S.import_entries(S.Ledger.load(os.path.join(d, f"l37_{n_}.jsonl")), rec, "bibtex", resolve=True,
+                                       fetch_arxiv=lambda a: atom)
+                check(f"import --resolve R7 C1: a preprint written as {jf.split(',')[0]!r} has its year checked (2019 vs 2016)",
+                      res[0][1] == "refused" and "year" in res[0][2], res)
+            rec = I.bibtex_to_entries("@misc{na, title={Loop}, year={2016}, eprint={1602.00001}, archivePrefix={arXiv}}")
+            L38 = os.path.join(d, "l38.jsonl")
+            res = S.import_entries(S.Ledger.load(L38), rec, "bibtex", resolve=True, fetch_arxiv=lambda a: atom4)
+            check("import --resolve R7 C2: a record with no authors does not get arXiv's names split by guess; it says so",
+                  res[0][1] == "added" and not S.Ledger.load(L38).entries["na"]["meta"].get("authors")
+                  and "Maria Garcia Lopez" in res[0][2], res)
+            check("import R7 minor: an export may leave out arXiv's suffix",
+                  S.arxiv_names_agree([{"family": "Smith", "given": "Ann"}], [S.arxiv_name("A. Smith Jr.")])
+                  and not S.arxiv_names_agree([{"family": "Smith", "given": "Ann", "suffix": "Sr."}],
+                                              [S.arxiv_name("A. Smith Jr.")]))
             S._fetch_arxiv = lambda a, timeout=20: atom4
             code, out, err = _cli(["sources", "add", "--ledger", os.path.join(d, "l34.jsonl"), "--key", "gl",
                                    "--arxiv", "1602.00001", "--resolve", "--author", "Garcia Lopez, Maria",

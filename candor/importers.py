@@ -329,8 +329,9 @@ _ORG_RE = re.compile(r"\b(?:organi[sz]ation|commission|academ(?:y|ies)|agency|co
 
 
 def _is_org(name):
-    """A name that reads as an organisation: an organisation word in a name of three or more words, a
-    company form (Inc., Ltd, LLC), or ' and ' joining parts of a name of three or more words."""
+    """A name that reads as an organisation: an organisation word in the part before the first comma when that
+    part has three or more words, or an unmistakable company form (Inc., Ltd, LLC, GmbH, PLC, Corp.) after the
+    last comma. Other comma names are read as Lastname, Firstname."""
     head = name.split(",")[0].split()
     tail = name.split(",")[-1].strip() if "," in name else ""
     # after a comma only an unmistakable company form counts: 'Sa', 'Co' or 'Ag' there may be a given name
