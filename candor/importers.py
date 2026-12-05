@@ -27,6 +27,11 @@ def delatex(s):
     -- and --- to dashes, ~ to a space. Markup it does not know is kept as written."""
     import unicodedata
     t = s
+    for _ in range(3):
+        t = re.sub(r"\\href\s*\{[^{}]*\}\s*\{((?:[^{}]|\{[^{}]*\})*)\}", r"\1", t)
+        t = re.sub(r"\\(?:textsuperscript|textsubscript|mbox|text)\s*\{((?:[^{}]|\{[^{}]*\})*)\}", r"\1", t)
+    t = re.sub(r"\\(LaTeX|TeX|BibTeX)(?![A-Za-z])\s*(?:\{\})?", r"\1", t)
+    t = re.sub(r"\\(?:ldots|dots)(?![A-Za-z])\s*(?:\{\})?", "\u2026", t)
 
     def acc(m):
         base = m.group(2)
@@ -46,6 +51,7 @@ def delatex(s):
     t = re.sub(r"\\(?:emph|textit|textbf|textsc|textrm|textsf|texttt|mathrm|url|nolinkurl)\s*\{", "{", t)
     t = t.replace("---", "\u2014").replace("--", "\u2013").replace("~", " ")
     t = t.replace("``", "\u201c").replace("''", "\u201d")
+    t = re.sub(r"(?<![A-Za-z0-9])`([^`'\n]*)'", "\u2018\\1\u2019", t)
     out, depth = [], 0
     for i, ch in enumerate(t):
         if ch == "{" and (i == 0 or t[i - 1] != "\\"):
@@ -58,12 +64,39 @@ def delatex(s):
     return " ".join("".join(out).split())
 
 
+def raw_value(s):
+    """An identifier field (DOI, URL, eprint, ISBN, file) as written: braces and \\url{} removed and \\_ \\% \\# \\&
+    \\~ unescaped, but ~ and -- kept, since they are characters of a URL or a DOI."""
+    t = re.sub(r"\\(?:url|nolinkurl|path)\s*\{([^{}]*)\}", r"\1", s or "")
+    t = re.sub(r"\\([_%#&~$])", r"\1", t)
+    t = t.replace("\\textasciitilde{}", "~").replace("\\textasciitilde", "~").replace("{", "").replace("}", "")
+    return " ".join(t.split())
+
+
+def isbns_in(s):
+    """ISBNs in a field that may hold several, separated by commas, semicolons or spaces."""
+    out = []
+    for part in re.split(r"[;,|]", s or ""):
+        part = part.strip()
+        if not part:
+            continue
+        if len(re.sub(r"[^0-9Xx]", "", part)) in (10, 13):
+            out.append(part)
+            continue
+        words = part.split()
+        if words and all(len(re.sub(r"[^0-9Xx]", "", w)) in (10, 13) for w in words):
+            out += words
+        else:
+            out.append(part)                 # left for the ledger's own ISBN check to refuse
+    return out
+
+
 # ------------------------------------------------------------------ BibTeX
 class ImportError_(ValueError):
     pass
 
 
-def _bib_value(text, i, strings):
+def _bib_value(text, i, strings, undefined=None):
     """Read one field value at text[i:]: {...}, "...", a number or a @string name, joined by #."""
     parts = []
     while True:
@@ -111,6 +144,8 @@ def _bib_value(text, i, strings):
             if not m:
                 raise ImportError_(f"cannot read a field value near {text[i:i + 30]!r}")
             w = m.group(0)
+            if not w.isdigit() and w.lower() not in strings and undefined is not None:
+                undefined.append(w)
             parts.append(w if w.isdigit() else strings.get(w.lower(), ""))
             i += len(w)
         while i < len(text) and text[i].isspace():
@@ -170,14 +205,22 @@ def parse_bibtex(text):
             f = re.match(r"([A-Za-z][A-Za-z0-9_:\-+]*)\s*=", text[i:])
             if not f:
                 raise ImportError_(f"{key}: cannot read a field near {text[i:i + 30]!r}")
-            v, i = _bib_value(text, i + f.end(), strings)
+            und = []
+            v, i = _bib_value(text, i + f.end(), strings, und)
             fields[f.group(1).lower()] = v
+            if und:
+                fields.setdefault("\0undefined", []).extend(f"{f.group(1).lower()} = {w}" for w in und)
         recs.append((key, kind, fields))
     return recs
 
 
 def split_bib_names(s):
-    """A BibTeX name list ('A and B and {C and D}') as single names."""
+    """A BibTeX name list ('A and B and {C and D}') as single names, without 'others' or 'et al.'."""
+    return _split_names(s)[0]
+
+
+def _split_names(s):
+    """(names, partial): partial when the list ends with 'others' or 'et al.'."""
     out, depth, cur, i = [], 0, "", 0
     while i < len(s):
         c = s[i]
@@ -193,7 +236,18 @@ def split_bib_names(s):
         cur += c
         i += 1
     out.append(cur)
-    return [x.strip() for x in out if x.strip() and x.strip().lower() != "others"]
+    names, partial = [], False
+    for x in (x.strip() for x in out):
+        if not x:
+            continue
+        if re.fullmatch(r"others|et\.?\s*al\.?|\{et al\.?\}", x, re.I):
+            partial = True
+            continue
+        m = re.match(r"^(.*?)[,\s]+et\.?\s*al\.?$", x, re.I)
+        if m:
+            partial, x = True, m.group(1).strip()
+        names.append(x)
+    return names, partial
 
 
 def bib_name(raw):
@@ -207,7 +261,10 @@ def bib_name(raw):
         fam = parts[0]
         giv = parts[-1]
         jr = parts[1] if len(parts) == 3 else ""
-        return {"family": delatex(fam), "given": delatex(giv) + (", " + delatex(jr) if jr else "")}
+        name = {"family": delatex(fam), "given": delatex(giv)}
+        if jr:
+            name["suffix"] = delatex(jr)
+        return name
     words = _split_top(raw, " ")
     if len(words) == 1:
         return {"family": delatex(words[0]), "given": ""}
@@ -256,7 +313,7 @@ _BIB_TYPES = {"article": "article-journal", "book": "book", "inbook": "chapter",
 
 
 def _year(s):
-    m = re.search(r"(?<!\d)(1[5-9]\d\d|20\d\d)(?!\d)", s or "")
+    m = re.search(r"(?<!\d)(1\d\d\d|20\d\d)(?!\d)", str(s or ""))
     return m.group(1) if m else ""
 
 
@@ -275,38 +332,48 @@ def _arxiv_of(fields):
     return m.group(1) if m else ""
 
 
+_RAW_FIELDS = ("doi", "url", "eprint", "isbn", "file", "archiveprefix", "eprinttype")
+
+
 def bibtex_to_entries(text):
-    """A .bib file as candidate ledger entries (dicts ready for Ledger.add, without meta_source)."""
+    """A .bib file as candidate ledger entries (dicts ready for Ledger.add, without meta_source). An entry may
+    carry 'problem' (it cannot be imported as written) and 'notes' (what was left out, and why)."""
     out = []
     for key, kind, f in parse_bibtex(text):
-        d = {k: delatex(v) for k, v in f.items() if k not in ("author", "editor")}
-        names = split_bib_names(f.get("author", "")) if f.get("author") else []
+        undefined = f.pop("\0undefined", [])
+        d = {k: (raw_value(v) if k in _RAW_FIELDS else delatex(v)) for k, v in f.items() if k not in ("author", "editor")}
+        names, partial = _split_names(f.get("author", "")) if f.get("author") else ([], False)
         authors = [bib_name(n) for n in names]
-        if not authors and f.get("editor") and kind in ("book", "proceedings", "collection"):
-            authors = [bib_name(n) for n in split_bib_names(f["editor"])]
-        container = d.get("journal") or d.get("journaltitle") or d.get("booktitle") or d.get("series") \
-            or (d.get("institution") if kind in ("techreport", "report") else "") or ""
+        notes = []
+        if not authors and f.get("editor"):
+            notes.append("editors are not imported as authors (the ledger records authors only)")
+        container = d.get("journal") or d.get("journaltitle") or d.get("booktitle") or ""
         ids = {}
         if d.get("doi"):
-            ids["doi"] = [re.sub(r"^https?://(?:dx\.)?doi\.org/", "", d["doi"].strip(), flags=re.I)]
+            ids["doi"] = [re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", d["doi"].strip(), flags=re.I)]
         ax = _arxiv_of({**d, "doi": d.get("doi", "")})
         if ax:
             ids["arxiv"] = [ax]
         if d.get("isbn"):
-            ids["isbn"] = [x for x in re.split(r"[;,]\s*|\s+(?=97[89])", d["isbn"]) if x.strip()]
-        if d.get("url") and not ax:
+            ids["isbn"] = isbns_in(d["isbn"])
+        if d.get("url"):
             ids["url"] = [d["url"].split()[0]]
         if kind in ("techreport", "report", "standard") and d.get("number"):
             ids["report"] = [d["number"]]
         meta = {"title": d.get("title", ""), "authors": authors, "year": _year(d.get("year") or d.get("date", "")),
-                "container": container, "volume": d.get("volume", ""), "issue": d.get("number", "")
-                if kind == "article" else d.get("issue", ""), "pages": d.get("pages", ""),
-                "publisher": d.get("publisher") or (d.get("school") or d.get("institution") or ""),
+                "container": container, "volume": d.get("volume", ""),
+                "issue": (d.get("issue") or d.get("number", "")) if kind == "article" else d.get("issue", ""),
+                "pages": d.get("pages", ""),
+                "publisher": d.get("publisher") or d.get("school") or d.get("institution") or "",
                 "type": _BIB_TYPES.get(kind, "document")}
-        if names and len(names) != len(re.findall(r"\band\b", f.get("author", ""), re.I)) + 1:
-            meta["authors_partial"] = True                   # 'and others'
-        out.append({"key": key, "ids": ids, "meta": {k: v for k, v in meta.items() if v not in ("", [], None)},
-                    "files": _bib_files(f.get("file", ""))})
+        if partial and authors:
+            meta["authors_partial"] = True                   # 'and others', 'et al.'
+        rec = {"key": key, "ids": ids, "meta": {k: v for k, v in meta.items() if v not in ("", [], None)},
+               "files": _bib_files(f.get("file", "")), "notes": notes}
+        if undefined:
+            rec["problem"] = ("uses a name BibTeX would not know (" + ", ".join(undefined) + "): a @string that is "
+                              "not defined, or a value without braces or quotes")
+        out.append(rec)
     return out
 
 
@@ -369,16 +436,36 @@ def ris_to_entries(text):
             g.setdefault(tag, []).append(val)
         first = lambda *tags: next((g[t][0] for t in tags if g.get(t) and g[t][0]), "")
         ty = first("TY")
-        authors = [{"family": a.split(",", 1)[0].strip(), "given": a.split(",", 1)[1].strip() if "," in a else ""}
-                   for a in (g.get("AU") or g.get("A1") or []) if a.strip()]
+        authors, partial = [], False
+        for a in (g.get("AU") or g.get("A1") or []):
+            a = a.strip()
+            if re.fullmatch(r"et\.?\s*al\.?|others", a, re.I):
+                partial = True
+                continue
+            if "," in a:
+                bits = [x.strip() for x in a.split(",")]
+                name = {"family": bits[0], "given": bits[-1] if len(bits) > 1 else ""}
+                if len(bits) == 3:
+                    name["suffix"] = bits[1]
+            elif a:
+                from .sources import arxiv_name     # 'Given [particles] Family', or a body named whole
+                name = arxiv_name(a)
+            else:
+                continue
+            authors.append(name)
         sp, ep = first("SP"), first("EP")
         ids = {}
-        doi = first("DO", "M3") if re.match(r"\s*(?:https?://(?:dx\.)?doi\.org/)?10\.", first("DO", "M3")) else ""
+        doi = ""
+        for v in (g.get("DO") or []) + (g.get("M3") or []):
+            v = re.sub(r"^\s*(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", v.strip(), flags=re.I)
+            if v.startswith("10."):
+                doi = v
+                break
         if doi:
-            ids["doi"] = [re.sub(r"^https?://(?:dx\.)?doi\.org/", "", doi.strip(), flags=re.I)]
+            ids["doi"] = [doi]
         for sn in g.get("SN") or []:
-            for x in re.split(r"[;,]\s*|\s+", sn):
-                if len(re.sub(r"[^0-9Xx]", "", x)) in (10, 13):
+            for x in isbns_in(sn):
+                if len(re.sub(r"[^0-9Xx]", "", x)) in (10, 13) and not re.fullmatch(r"\d{4}-\d{3}[\dXx]", x.strip()):
                     ids.setdefault("isbn", []).append(x)
         urls = [u for u in (g.get("UR") or []) if u.strip()]
         ax = ""
@@ -390,7 +477,7 @@ def ris_to_entries(text):
                 break
         if ax:
             ids["arxiv"] = [ax]
-        elif urls:
+        if urls:
             ids["url"] = [urls[0].split()[0]]
         if ty in ("RPRT", "GOVDOC", "STAND") and first("IS", "M1"):
             ids["report"] = [first("IS", "M1")]
@@ -399,57 +486,97 @@ def ris_to_entries(text):
                 "issue": first("IS") if ty not in ("RPRT", "GOVDOC", "STAND") else "",
                 "pages": f"{sp}-{ep}" if sp and ep else sp, "publisher": first("PB"),
                 "type": _RIS_TYPES.get(ty, "document")}
+        if partial and authors:
+            meta["authors_partial"] = True
         files = [re.sub(r"^file://", "", v) for v in (g.get("L1") or []) + (g.get("L4") or []) if v.strip()]
         out.append({"key": first("ID"), "ids": ids, "meta": {k: v for k, v in meta.items() if v not in ("", [], None)},
-                    "files": files})
+                    "files": files, "notes": []})
     return out
 
 
 # ------------------------------------------------------------------ CSL-JSON
+def _txt(v):
+    """A CSL value as text: a list gives its first item, a number its digits, null nothing."""
+    if isinstance(v, list):
+        v = v[0] if v else ""
+    if v is None or isinstance(v, (dict, bool)):
+        return ""
+    return " ".join(str(v).split())
+
+
+def csl_name(a):
+    """A CSL name with its particles and suffix: non-dropping particles join the family name, dropping
+    particles the given name, a literal is a whole (organisation) name."""
+    if isinstance(a, str):
+        return {"family": " ".join(a.split()), "given": ""}
+    if not isinstance(a, dict):
+        return None
+    if _txt(a.get("literal")) and not _txt(a.get("family")):
+        return {"family": _txt(a["literal"]), "given": ""}
+    fam = " ".join(x for x in (_txt(a.get("non-dropping-particle")), _txt(a.get("family"))) if x)
+    giv = " ".join(x for x in (_txt(a.get("given")), _txt(a.get("dropping-particle"))) if x)
+    if not fam:
+        return None
+    name = {"family": fam, "given": giv}
+    if _txt(a.get("suffix")):
+        name["suffix"] = _txt(a["suffix"])
+    return name
+
+
+def _csl_year(d):
+    if isinstance(d, dict):
+        parts = d.get("date-parts")
+        if isinstance(parts, list) and parts and isinstance(parts[0], list) and parts[0]:
+            return _year(parts[0][0])
+        return _year(d.get("raw") or d.get("literal") or "")
+    return _year(d)
+
+
 def csl_to_entries(text):
     data = json.loads(text)
     if isinstance(data, dict):
         data = data.get("items") or [data]
+    if not isinstance(data, list):
+        raise ImportError_("CSL-JSON must be a list of items")
     out = []
     for it in data:
         if not isinstance(it, dict):
             raise ImportError_("a CSL-JSON item is not an object")
-        year = ""
-        for k in ("issued", "original-date"):
-            parts = ((it.get(k) or {}).get("date-parts") or [[None]])[0]
-            if parts and parts[0]:
-                year = str(parts[0])
-                break
-            if (it.get(k) or {}).get("raw"):
-                year = _year(it[k]["raw"])
-                break
+        notes = []
         ids = {}
-        if it.get("DOI"):
-            ids["doi"] = [it["DOI"]]
-        if it.get("ISBN"):
-            ids["isbn"] = [x for x in re.split(r"[;,]\s*|\s+(?=97[89])", str(it["ISBN"])) if x.strip()]
+        doi = re.sub(r"^\s*(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", _txt(it.get("DOI")), flags=re.I)
+        if doi:
+            ids["doi"] = [doi]
+        if _txt(it.get("ISBN")):
+            ids["isbn"] = isbns_in(_txt(it.get("ISBN")))
         ax = ""
-        for v in (it.get("URL", ""), it.get("note", ""), it.get("number", "") if it.get("publisher", "").lower()
-                  .startswith("arxiv") else "", it.get("DOI", "")):
-            m = re.search(r"(?:arxiv(?:\.org/(?:abs|pdf)/|:\s*|\.))?(\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})",
-                          str(v or ""), re.I) if re.search(r"arxiv", str(v or ""), re.I) else None
-            if m:
-                ax = m.group(1)
-                break
+        for v in (_txt(it.get("URL")), _txt(it.get("note")), _txt(it.get("number")), doi):
+            if re.search(r"arxiv", v, re.I) or (v is doi and v.lower().startswith("10.48550")) or \
+                    (v == _txt(it.get("number")) and _txt(it.get("publisher")).lower().startswith("arxiv")):
+                m = re.search(r"(\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})", v, re.I)
+                if m:
+                    ax = m.group(1)
+                    break
         if ax:
             ids["arxiv"] = [ax]
-        elif it.get("URL"):
-            ids["url"] = [it["URL"]]
-        if it.get("type") in ("report", "standard") and it.get("number"):
-            ids["report"] = [str(it["number"])]
-        title = it.get("title") or ""
-        cont = it.get("container-title") or it.get("collection-title") or ""
-        meta = {"title": " ".join(str(title).split()), "authors": [a for a in (it.get("author") or [])],
-                "year": year, "container": cont if isinstance(cont, str) else (cont[0] if cont else ""),
-                "volume": str(it.get("volume") or ""), "issue": str(it.get("issue") or ""),
-                "pages": str(it.get("page") or ""), "publisher": it.get("publisher") or "", "type": it.get("type") or ""}
-        out.append({"key": str(it.get("id") or ""), "ids": ids,
-                    "meta": {k: v for k, v in meta.items() if v not in ("", [], None)}, "files": []})
+        if _txt(it.get("URL")):
+            ids["url"] = [_txt(it["URL"])]
+        if it.get("type") in ("report", "standard") and _txt(it.get("number")):
+            ids["report"] = [_txt(it["number"])]
+        authors = [n for n in (csl_name(a) for a in (it.get("author") or [] if isinstance(it.get("author"), list) else []))
+                   if n]
+        if not authors and it.get("editor"):
+            notes.append("editors are not imported as authors (the ledger records authors only)")
+        meta = {"title": _txt(it.get("title")), "authors": authors, "year": _csl_year(it.get("issued")),
+                "container": _txt(it.get("container-title")), "volume": _txt(it.get("volume")),
+                "issue": _txt(it.get("issue")), "pages": _txt(it.get("page")), "publisher": _txt(it.get("publisher")),
+                "type": _txt(it.get("type"))}
+        key = _txt(it.get("id"))
+        if key and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:\-]*", key):
+            notes.append(f"its id {key!r} cannot be a citation key, so a key was made")
+            key = ""
+        out.append({"key": key, "ids": ids, "meta": {k: v for k, v in meta.items() if v not in ("", [], None)},
+                    "files": [], "notes": notes})
     return out
 
 
@@ -465,15 +592,18 @@ def read_export(path, fmt="auto"):
             s = text.lstrip()
             fmt = "csl-json" if s[:1] in "[{" else "ris" if re.match(r"TY  -", s) else "bibtex" if "@" in s else None
         if fmt is None:
-            raise ImportError_(f"{p.name}: cannot tell the format; give --format bibtex, ris or csl-json")
+            raise ImportError_(f"{p.name}: cannot tell the format; give --import-format bibtex, ris or csl-json")
     try:
         conv = {"bibtex": bibtex_to_entries, "ris": ris_to_entries, "csl-json": csl_to_entries}[fmt]
     except KeyError:
         raise ImportError_(f"unknown format {fmt!r}")
     try:
-        return fmt, conv(text)
-    except ValueError as e:
+        recs = conv(text)
+    except (ValueError, TypeError, AttributeError, KeyError) as e:
         raise ImportError_(f"{p.name} is not a readable {fmt} file: {e}")
+    if not recs:
+        raise ImportError_(f"{p.name}: no {fmt} records found (is it the right format?)")
+    return fmt, recs
 
 
 def make_key(entry, taken):
@@ -481,7 +611,8 @@ def make_key(entry, taken):
     import unicodedata
     m = entry.get("meta", {})
     au = m.get("authors") or []
-    fam = au[0]["family"] if au and isinstance(au[0], dict) else (str(au[0]) if au else "")
+    a0 = au[0] if au else ""
+    fam = (a0.get("family") or a0.get("literal") or "") if isinstance(a0, dict) else str(a0)
     fam = fam or (m.get("title") or "anon").split()[0]
     fam = unicodedata.normalize("NFKD", fam).encode("ascii", "ignore").decode().lower()
     base = (re.sub(r"[^a-z0-9]", "", fam) or "anon") + (m.get("year") or "nd")

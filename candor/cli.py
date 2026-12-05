@@ -434,12 +434,13 @@ def cmd_sources(args):
             from . import importers as I
             if not args.files:
                 raise S.LedgerError("import: give the exported file(s): a .bib, .ris or CSL-JSON .json")
-            results, bad = [], 0
-            for f in args.files:
+            results, read = [], []
+            for f in args.files:                     # every file is read before anything is written
                 try:
-                    fmt, cands = I.read_export(f, args.import_format)
+                    read.append(I.read_export(f, args.import_format))
                 except (I.ImportError_, OSError, UnicodeDecodeError) as e:
                     raise S.LedgerError(f"{f}: {e}")
+            for fmt, cands in read:
                 res = S.import_entries(led, cands, fmt, resolve=args.resolve, dry_run=args.dry_run)
                 for key, status, detail in res:
                     print(f"{status.upper():9} {key}  -- {detail}")
