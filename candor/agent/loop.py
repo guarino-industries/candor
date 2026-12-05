@@ -104,6 +104,7 @@ class RunRecord:
     sandbox: str = ""
     sandbox_isolated: bool = False
     seconds: float = 0.0
+    sandbox_removed: bool = False      # False when the agent left something the harness could not remove
     settings: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
@@ -151,6 +152,7 @@ def run_task(task: Task, chat, setup: ConditionSetup, log_path: str, *, sandbox_
                       max_steps, max_tokens, temperature, gate_config, scored, sandbox_options, t0)
     finally:
         box.close()      # whatever happened, including Ctrl-C, the agent's folder goes
+        rec.sandbox_removed = getattr(box, "removed", False)
 
 
 def _drive(task, chat, setup, log_path, box, tools, system, writer, rec, conv, policy,

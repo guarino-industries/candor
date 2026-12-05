@@ -75,41 +75,93 @@ def _clean_env(home: str) -> dict:
             "TERM": "dumb", "PYTHONDONTWRITEBYTECODE": "1"}
 
 
-def _remove(root: str) -> None:
+def _remove(root: str) -> bool:
     """Remove a sandbox folder, even where the agent took away permissions.
+    Returns True when the folder is gone.
 
-    Only the folder itself and what lies inside it are touched: modes are
-    reset on real folders inside it (never through a symlink, never on the
-    folder above it), then it is removed. If the agent replaced the folder
-    with a symlink or a file, only that entry is removed. Never raises:
-    a folder that cannot be removed is left, not a crashed run."""
+    Works one folder at a time through file descriptors (never by path
+    below the root, so no path can grow too long) and without recursion
+    (so no nesting depth can raise RecursionError), holding at most two
+    descriptors at once. Only the folder and what lies inside it are
+    touched: folder modes are reset only on entries that lstat shows are
+    real folders, never through a symlink and never on the folder above.
+    If the agent replaced the folder with a symlink or a file, only that
+    entry is removed. Never raises: what cannot be removed is left, and
+    the caller records it."""
     try:
         st = os.lstat(root)
+    except FileNotFoundError:
+        return True
     except OSError:
-        return
-    try:
-        if not stat.S_ISDIR(st.st_mode):
-            os.unlink(root)
-            return
-        os.chmod(root, 0o700)
-    except OSError:
-        pass
-    stack = [root]
-    while stack:
-        d = stack.pop()
+        return False
+    if not stat.S_ISDIR(st.st_mode):
         try:
-            with os.scandir(d) as it:
-                entries = list(it)
+            os.unlink(root)
+            return True
         except OSError:
-            continue
-        for e in entries:
+            return False
+    try:
+        os.chmod(root, 0o700)
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return False
+    names: list[str] = []          # the path from the root down to fd, as names only
+    stuck: set = set()             # (dev, ino) of folders that could not be emptied
+    try:
+        while True:
+            sub = None
             try:
-                if e.is_dir(follow_symlinks=False):
-                    os.chmod(e.path, 0o700)
-                    stack.append(e.path)
+                with os.scandir(fd) as it:
+                    entries = list(it)
             except OSError:
-                pass
-    shutil.rmtree(root, ignore_errors=True)
+                entries = []
+            for e in entries:
+                try:
+                    est = os.stat(e.name, dir_fd=fd, follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISDIR(est.st_mode):
+                    if (est.st_dev, est.st_ino) not in stuck and sub is None:
+                        sub = (e.name, est)
+                    continue
+                try:
+                    os.unlink(e.name, dir_fd=fd)
+                except OSError:
+                    pass
+            if sub is not None:
+                name, est = sub
+                try:
+                    os.chmod(name, 0o700, dir_fd=fd)
+                    child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                except OSError:
+                    stuck.add((est.st_dev, est.st_ino))
+                    continue
+                os.close(fd)
+                fd = child
+                names.append(name)
+                continue
+            # nothing left to enter here: go up and remove this folder
+            if not names:
+                break
+            here = os.fstat(fd)
+            try:
+                parent = os.open("..", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            except OSError:
+                break
+            os.close(fd)
+            fd = parent
+            name = names.pop()
+            try:
+                os.rmdir(name, dir_fd=fd)
+            except OSError:
+                stuck.add((here.st_dev, here.st_ino))
+    finally:
+        os.close(fd)
+    try:
+        os.rmdir(root)
+        return True
+    except OSError:
+        return not os.path.lexists(root)
 
 def _copy_tree(src: str, dst: str) -> None:
     """Copy an agent's folder for its pass check.
@@ -121,6 +173,9 @@ def _copy_tree(src: str, dst: str) -> None:
     COPY_BYTES_CAP bytes of apparent size (a sparse file counts at full
     size), COPY_FILES_CAP entries or COPY_DEPTH_CAP levels, so an agent
     cannot fill the disk or stall the harness through its folder."""
+    st = os.lstat(src)
+    if not stat.S_ISDIR(st.st_mode):
+        raise SandboxError("the task folder was replaced by a symlink or a file; not copied for the check")
     total, count = 0, 0
     stack = [("", 0)]
     while stack:
@@ -165,6 +220,7 @@ class Sandbox:
         self.root = os.path.realpath(tempfile.mkdtemp(prefix="candor-task-"))
         self.network = bool(network)
         self._closed = False
+        self.removed = False
         try:
             if from_dir is not None:
                 _copy_tree(from_dir, self.root)
@@ -236,7 +292,7 @@ class Sandbox:
     def close(self) -> None:
         if not self._closed:
             self.stop()
-            _remove(self.root)
+            self.removed = _remove(self.root)
             self._closed = True
 
     def __enter__(self):
@@ -320,6 +376,11 @@ class DockerSandbox(Sandbox):
         try:
             r = subprocess.run(argv, capture_output=True, timeout=120)
         except (OSError, subprocess.SubprocessError) as e:
+            if isinstance(e, subprocess.TimeoutExpired):   # a slow daemon may still start it
+                try:
+                    subprocess.run(["docker", "rm", "-f", self.name], capture_output=True, timeout=120)
+                except (OSError, subprocess.SubprocessError):
+                    pass
             _remove(self.root)
             self._closed = True
             raise SandboxError(f"docker run failed: {type(e).__name__}: {e}") from None

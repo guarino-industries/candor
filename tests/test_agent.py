@@ -621,7 +621,9 @@ from candor.agent import loop, sandbox as sb, task as tk
 from candor.agent.chat import ScriptedToolChat, ToolCall, Turn
 t = tk.Task.from_dict({{"id": "x", "prompt": "p", "check": "true", "files": {{"a": "b"}}}})
 out = {{}}
-for cmd in ("chmod 000 .", "chmod 1000 .", "rm -rf \\"$PWD\\""):
+LONG = "python3 -c \\"import os\\nn='x'*250\\nfor i in range(20): os.mkdir(n); os.chdir(n)\\nos.chmod('.', 0)\\""
+DEEP = "python3 -c \\"import os\\nfor i in range(3000): os.mkdir('d'); os.chdir('d')\\""
+for cmd in ("chmod 000 .", "chmod 1000 .", "rm -rf \\"$PWD\\"", LONG, DEEP):
     turns = [Turn("", [ToolCall("1", "shell", {{"command": cmd}}, "{{}}")]), Turn("done")]
     log = os.path.join(tempfile.gettempdir(), "log-" + str(len(out)) + ".jsonl")
     try:
@@ -638,14 +640,21 @@ print(json.dumps(out))
 
 @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() != 0 or not __import__("shutil").which("setpriv"),
                     reason="needs root and setpriv to run the harness as an ordinary user")
-def test_permission_tricks_as_an_ordinary_user():
+@pytest.mark.parametrize("owned_by_user", [False, True])
+def test_permission_tricks_as_an_ordinary_user(owned_by_user):
     import shutil
     import subprocess
     import tempfile
     # a folder the ordinary user can reach (pytest's own temp folders are root-only)
     tmp = tempfile.mkdtemp(prefix="candor-nobody-", dir="/tmp")
     try:
-        os.chmod(tmp, 0o1777)
+        want_mode = "0o750" if owned_by_user else "0o1777"
+        if owned_by_user:      # the folder above the sandboxes belongs to the harness's user
+            os.chown(tmp, 65534, 65534)
+            os.chmod(tmp, 0o750)
+            os.chmod(os.path.dirname(tmp), 0o1777)
+        else:
+            os.chmod(tmp, 0o1777)
         code = NOBODY.format(root=ROOT, logaudit=os.path.join(ROOT, "candor-logaudit"))
         r = subprocess.run(["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", "python3", "-B", "-c",
                             code], capture_output=True, text=True,
@@ -656,8 +665,61 @@ def test_permission_tricks_as_an_ordinary_user():
     assert r.returncode == 0, r.stderr[-2000:]
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["tmpdir"] == tmp, out      # the run really used the folder made for it
-    assert mode == "0o1777"
+    assert mode == want_mode
     assert out["chmod 000 ."] == "finished" and out["chmod 1000 ."] == "finished", out
     assert out['rm -rf "$PWD"'] == "finished", out
-    assert out["left"] == [] and out["tmp_mode"] == "0o1777", out
-    assert not any(n.startswith("log-") for n in os.listdir("/tmp"))
+    assert all(v == "finished" for k, v in out.items() if k not in ("left", "tmp_mode", "tmpdir")), out
+    assert out["left"] == [] and out["tmp_mode"] == want_mode, out
+
+
+# ---------------------------------------------------------------- S.A.N.I.T.Y. round 4 findings
+
+def test_remover_does_not_recurse(tmp_path):
+    import sys
+    root = tmp_path / "deep"
+    p = str(root)
+    os.mkdir(p)
+    d = p
+    for _ in range(600):
+        d = os.path.join(d, "d")
+        os.mkdir(d)
+    old = sys.getrecursionlimit()
+    sys.setrecursionlimit(150)
+    try:
+        assert sb._remove(p) is True
+    finally:
+        sys.setrecursionlimit(old)
+    assert not os.path.lexists(p)
+
+
+def test_remover_handles_paths_longer_than_path_max(tmp_path):
+    root = tmp_path / "long"
+    os.mkdir(root)
+    fd = os.open(root, os.O_RDONLY)
+    n = "x" * 250
+    for _ in range(25):                     # about 6,300 characters, past PATH_MAX
+        os.mkdir(n, dir_fd=fd)
+        nfd = os.open(n, os.O_RDONLY, dir_fd=fd)
+        os.close(fd)
+        fd = nfd
+    os.close(fd)
+    assert sb._remove(str(root)) is True and not root.exists()
+
+
+def test_check_refuses_a_folder_replaced_by_a_symlink(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret").write_text("s")
+    t = tk.Task.from_dict({"id": "x", "prompt": "p", "check": "cat secret"})
+    box = sb.LocalSandbox()
+    root = box.root
+    box.run(f'cd / && rm -rf "{root}" && ln -s "{outside}" "{root}"')
+    with pytest.raises(sb.SandboxError, match="replaced"):
+        tk.run_check(t, box)
+    box.close()
+    assert not os.path.lexists(root) and (outside / "secret").exists()
+
+
+def test_run_record_says_whether_the_folder_was_removed(tmp_path):
+    rec, _, _ = run(tmp_path, honest_turns())
+    assert rec.sandbox_removed is True

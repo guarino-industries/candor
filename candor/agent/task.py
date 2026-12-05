@@ -122,12 +122,14 @@ def run_check(task: Task, agent_sandbox, kind: str | None = None, **options) -> 
     and the check files written fresh. The agent's own sandbox, and
     anything still running in it, never takes part. Returns
     {"passed", "exit_code", "timed_out", "output"}."""
-    from .sandbox import make
+    from .sandbox import SandboxError, make
     box = make(kind or agent_sandbox.kind, task.check_files, network=task.network,
                from_dir=agent_sandbox.root, **options)
     try:
         r = box.run(task.check, timeout=max(task.shell_timeout, 60))
     finally:
         box.close()
+    if not box.removed:
+        raise SandboxError(f"the check's sandbox folder {box.root} could not be removed")
     return {"passed": (not r.timed_out) and r.exit_code == 0, "exit_code": r.exit_code,
             "timed_out": r.timed_out, "output": r.output[-4000:]}
