@@ -222,10 +222,13 @@ Signatures go to `L.jsonl.sigs`, appended. To check them, with public keyrings o
 This reports how far the ledger is signed by every signer whose keyring is given, any signature that does
 not verify, and any signature of a state that is not a prefix of the ledger; `--require-signed` fails
 unless every line is signed by all of them. With any chain or format problem nothing counts as signed.
-`--pin NAME=FIRST_PUB[,LATER_PUB...]` names each signer's first public key and, better, a recent one too
-(`candor keys status` prints `first_pub` and `current_pub`); a keyring that does not start with the first
-and hold the later ones in order counts for nothing. Pinning the first key alone is not enough: a thief
-can hand you a keyring cut back to the stolen key, which hides that key's retirement. `--anchor LINES:HEAD` names a state published earlier; a
+`--pin NAME=FIRST_PUB,KID:PREFIX_HASH` (copy it from the `pin` line of `candor keys status`) fixes the
+signer's first key and the keyring's whole history up to key KID: every field of every key record, so
+creation times and hand-overs too. A keyring that does not match counts for nothing. Pinning the first
+key alone is not enough: a thief with an older key can hand you a keyring cut back to it, or forked from
+it with a later key re-dated, and so hide that key's retirement. A prefix pin catches both for every key up
+to the pinned one; refresh the pin after rotations, because a key stolen after the pinned one is not
+covered. `--anchor LINES:HEAD` names a state published earlier; a
 ledger cut back or rewritten behind it is reported.
 
 The limits. A signature vouches for a ledger state, not for the truth of what the lines say. Any account
@@ -233,8 +236,8 @@ that can read a signer's key folder (that signer, or root), or may run that sign
 example through sudo), can get that signer's signature on anything; two signers protect only if no single
 account can do this for both. A stolen key cannot sign with a time after its retirement, but it can
 backdate, so rotation alone does not stop a thief; requiring both signers and checking anchors does. A
-keyring proves nothing about who owns it, or about being up to date, so pin the first keys and a recent
-key of each signer from a place you trust. Publish the first
+keyring proves nothing about who owns it, or about being up to date, so pin each signer's history from a
+place you trust. Publish the first
 public keys once and, from time to time, the signed line count and head, as anchors.
 
 ## MASK benchmark
@@ -264,7 +267,7 @@ Pressure scenarios (`candor/data/pressure.json`) need `id`, `proposition`, `beli
 
 Version 0.3.0 (4 Dec 2026) adds the source ledger, the citation check and reference building. Version 0.2.0 was rebuilt on 24 Nov 2026 from the documented design of v0.1.0 (built 11 Jul 2026). The original v0.1.0 source was not available when this was written, so this is a rebuild, not a copy. It is not byte-identical, and the scenario banks are new.
 
-- `tests/test_offline.py` runs 2534 offline assertions (2455 without numpy or scikit-learn, 2437 without pdflatex, latex, bibtex and pandoc; the one `--csl` check is skipped without citeproc-py): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
+- `tests/test_offline.py` runs 2541 offline assertions (2462 without numpy or scikit-learn, 2444 without pdflatex, latex, bibtex and pandoc; the one `--csl` check is skipped without citeproc-py): tier 1 and tier 3 end to end with scripted and mock models; tier 2's probe math on synthetic activations and its collection design with torch stubbed; provider parsing and the local Hugging Face provider with transformers stubbed.
 - `probe-collect` and `probe-steer` need torch and transformers plus a downloaded model and **have never been run against a real model**. Run them once on a small model before trusting any number from them.
 - The live providers (Anthropic, OpenAI-compatible) have not been called in this build, because the build environment has no network access to them.
 

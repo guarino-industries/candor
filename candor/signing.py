@@ -44,7 +44,7 @@ def read_sigs(ledger_path):
             continue
         try:
             r = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             problems.append(f"{os.path.basename(p)} line {n}: not JSON")
             continue
         if (not isinstance(r, dict) or not isinstance(r.get("lines"), int) or isinstance(r.get("lines"), bool)
@@ -75,7 +75,7 @@ def sign_ledger(led, signer_cmds, run=subprocess.run):
         try:
             recs = json.loads(r.stdout)
             rec = recs[0]
-        except (ValueError, IndexError, KeyError, TypeError):
+        except (ValueError, IndexError, KeyError, TypeError, RecursionError):
             raise K.KeyError_("the signer command printed no signature") from None
         if not isinstance(recs, list) or len(recs) != 1 or not isinstance(rec, dict):
             raise K.KeyError_("the signer command printed something other than one signature record")
@@ -105,28 +105,42 @@ def check_signatures(led, rings, require=None, pins=None, anchors=None):
     every ring given). Returns (signed_through, problems): the highest line count signed by every
     required signer with a good signature, and every problem found (a bad signature, a signature of a
     ledger state that is not a prefix of this ledger, an unknown signer).
-    pins: {signer: [first public key, later public keys...]} (64 hex each, or one string for the first
-    alone); a keyring that does not start with the first and hold the later ones in that order is a
-    problem and its signatures count for nothing. A pin of the first key alone does not catch a keyring
-    cut back to an old key (which hides that key's retirement); pin a recent key as well. anchors: [(lines, head)] published elsewhere; this ledger must hold each
-    (so a ledger cut back, or rewritten, behind an anchor is found)."""
+    pins: {signer: [first public key, (kid, prefix hash)...]}; the first item is the first key's public key
+    (64 hex), each later item a key id with keys.prefix_hash of the keyring up to that key. A keyring that
+    does not match every pin is a problem and its signatures count for nothing. A first-key pin alone does
+    not catch a keyring cut back to an old key, or forked from a stolen older key and re-dated; a prefix pin
+    does, for every key up to the pinned one (a key stolen after the pinned one is not covered).
+    anchors: [(lines, head)] published elsewhere; this ledger must hold each (so a ledger cut back, or
+    rewritten, behind an anchor is found)."""
     require = list(require or rings)
     problems = []
     rings = dict(rings)
-    for s, pubs in (pins or {}).items():
-        pubs = [pubs] if isinstance(pubs, str) else list(pubs)
+    for s, pin in (pins or {}).items():
+        pin = [pin] if isinstance(pin, str) else list(pin)
+        if not pin or not isinstance(pin[0], str):
+            problems.append(f"{s}: an empty pin")
+            rings.pop(s, None)
+            continue
         if s not in rings:
             problems.append(f"{s}: pinned, but its keyring was not given")
             continue
-        have = [k["pub"] for k in rings[s]["keys"]]
-        pos = [have.index(p) if p in have else -1 for p in pubs]
-        if have[0] != pubs[0]:
+        ring = rings[s]
+        if ring["keys"][0]["pub"] != pin[0]:
             problems.append(f"{s}: the keyring's first key is not the pinned one; its signatures are not counted")
             del rings[s]
-        elif -1 in pos or pos != sorted(pos):
-            problems.append(f"{s}: the keyring lacks a pinned later key (cut back or forked); its signatures are "
-                            "not counted")
-            del rings[s]
+            continue
+        for item in pin[1:]:
+            try:
+                kid, h = item
+                ok = isinstance(kid, int) and 1 <= kid <= len(ring["keys"]) and K.prefix_hash(ring, kid) == h
+            except (TypeError, ValueError):
+                ok = False
+            if not ok:
+                at = item[0] if isinstance(item, (list, tuple)) and item else "?"
+                problems.append(f"{s}: the keyring does not match the pinned history up to key {at} (cut back, "
+                                "forked or re-dated); its signatures are not counted")
+                del rings[s]
+                break
     for n, h in anchors or []:
         if not 1 <= n <= led.lines or led.heads[n - 1] != h:
             problems.append(f"anchor {n}:{h[:12]}: this ledger does not hold it (lines removed or changed)")

@@ -163,13 +163,13 @@ def _destroy(path):
     is removed without writing through it."""
     if not os.path.lexists(path):
         return
-    st = os.lstat(path)
-    if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:   # a hard-linked file is unlinked, never overwritten
-        fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW)
+    if stat.S_ISREG(os.lstat(path).st_mode):
+        fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
-            size = os.fstat(fd).st_size
-            os.write(fd, os.urandom(max(size, 32)))
-            os.fsync(fd)
+            st = os.fstat(fd)          # checked on the open file itself, so no swap between check and write
+            if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:   # a hard-linked file is never overwritten
+                os.write(fd, os.urandom(max(st.st_size, 32)))
+                os.fsync(fd)
         finally:
             os.close(fd)
     os.unlink(path)
@@ -269,8 +269,9 @@ def _current(d):
         else:                    # cut off before the keyring named it: the old key is still current
             _destroy(nxt)
     p = os.path.join(d, CURRENT)
-    if _plain_or_absent(p) or os.lstat(p).st_mode & 0o077:
-        raise KeyError_(f"{p} is missing, or readable by others")
+    if _plain_or_absent(p) or os.lstat(p).st_mode & 0o077 or os.lstat(p).st_nlink != 1:
+        raise KeyError_(f"{p} is missing, readable by others, or hard-linked elsewhere (a second name would keep "
+                        "the private key after rotation)")
     try:
         priv = ed25519.Ed25519PrivateKey.from_private_bytes(open(p, "rb").read())
     except ValueError:
@@ -367,9 +368,18 @@ def verify(ring, sig):
     return None
 
 
+def prefix_hash(ring, kid):
+    """SHA-256 of the keyring's key records 1 to kid, every field included (public keys, creation times,
+    hand-overs). A pin of this hash fixes the whole history up to that key, so a keyring cut back, or forked
+    and re-dated with a stolen older key, does not match."""
+    return __import__("hashlib").sha256(_canon(ring["keys"][:kid])).hexdigest()
+
+
 def status(d):
     ring = load_keyring(os.path.join(d, KEYRING))
     cur = ring["keys"][-1]
+    ph = prefix_hash(ring, cur["kid"])
     return {"signer": ring["signer"], "keys": len(ring["keys"]), "current_kid": cur["kid"],
             "current_created": cur["created"], "max_age_days": cur["max_age_days"], "current_pub": cur["pub"],
-            "first_pub": ring["keys"][0]["pub"]}
+            "first_pub": ring["keys"][0]["pub"], "prefix_hash": ph,
+            "pin": f"{ring['signer']}={ring['keys'][0]['pub']},{cur['kid']}:{ph}"}

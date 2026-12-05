@@ -550,7 +550,10 @@ def cmd_sources(args):
             from . import signing as G
             if not args.signer_cmd:
                 raise S.LedgerError("sign needs --signer-cmd, once for each signer")
-            cmds = [shlex.split(c) for c in args.signer_cmd]
+            try:
+                cmds = [shlex.split(c) for c in args.signer_cmd]
+            except ValueError as e:
+                raise S.LedgerError(f"a --signer-cmd cannot be read: {e}") from None
             if not all(cmds):
                 raise S.LedgerError("an empty --signer-cmd; give the command that signs as each signer")
             got = G.sign_ledger(led, cmds)
@@ -570,12 +573,14 @@ def cmd_sources(args):
                     rings[ring["signer"]] = ring
                 pins = {}
                 for pv in args.pin or []:
-                    name, _, pubs = pv.partition("=")
-                    pubs = pubs.split(",")
-                    if not K.SIGNER.fullmatch(name) or not all(K.HEX64.fullmatch(p) for p in pubs) or name in pins:
-                        raise S.LedgerError(f"--pin {pv!r}: give NAME=FIRST_PUB[,LATER_PUB...] (64 hex each), "
-                                            "once per signer")
-                    pins[name] = pubs
+                    name, _, rest = pv.partition("=")
+                    parts = rest.split(",")
+                    later = [p.partition(":") for p in parts[1:]]
+                    if (not K.SIGNER.fullmatch(name) or not K.HEX64.fullmatch(parts[0]) or name in pins
+                            or not all(re.fullmatch(r"[0-9]{1,6}", k) and K.HEX64.fullmatch(h) for k, _, h in later)):
+                        raise S.LedgerError(f"--pin {pv!r}: give NAME=FIRST_PUB[,KID:PREFIX_HASH...] as "
+                                            "'candor keys status' prints it under \"pin\", once per signer")
+                    pins[name] = [parts[0]] + [(int(k), h) for k, _, h in later]
                 anchors = []
                 for av in args.anchor or []:
                     n, _, h = av.partition(":")
@@ -1048,11 +1053,10 @@ def build_parser():
     psrc.add_argument("--require-signed", dest="require_signed", action="store_true",
                       help="verify: fail unless every line is signed by every signer whose keyring is given")
     psrc.add_argument("--pin", action="append",
-                      help="verify: NAME=FIRST_PUB[,LATER_PUB...], the signer's first public key, and any later "
-                           "ones, as you got them from a place you trust ('candor keys status' shows first_pub and "
-                           "current_pub); a keyring that does not start with the first and hold the later ones in "
-                           "order counts for nothing. Pin a recent key too: a keyring cut back to an old key hides "
-                           "that key's retirement")
+                      help="verify: NAME=FIRST_PUB[,KID:PREFIX_HASH...], as 'candor keys status' prints it under "
+                           "\"pin\", got from a place you trust; a keyring that does not match counts for nothing. "
+                           "The KID:PREFIX_HASH part fixes the keyring's whole history up to that key, so a keyring "
+                           "cut back, or forked from a stolen older key, is caught")
     psrc.add_argument("--anchor", action="append",
                       help="verify: LINES:HEAD published elsewhere earlier; the ledger must still hold that state")
     psrc.add_argument("--seed", type=int, default=0, help="calibrate: seed for the planted fakes")

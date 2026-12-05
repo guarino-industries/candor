@@ -2868,7 +2868,7 @@ def test_keys():
         led.add(S.clean_entry({"key": "b1", "meta": {"title": "Invented C", "authors": [{"family": "Bay"}], "year": "1997"}}))
         G.sign_ledger(S.Ledger.load(L3), [run(bb), run(cd)])
         code, o, e = _cli(["sources", "verify", "--ledger", L3, "--keyring", bk, "--keyring", ck, "--require-signed",
-                           "--pin", f"blindbroker={fb}", "--pin", f"candor={fc}"])
+                           "--pin", K.status(bb)["pin"], "--pin", K.status(cd)["pin"]])
         check("sources verify: both signers, pinned, verify a signed ledger", code == 0 and "lines 1 to 1" in o, o + e)
         code, o, e = _cli(["sources", "verify", "--ledger", L3, "--keyring", bk, "--keyring", ck, "--require-signed",
                            "--pin", f"blindbroker={fc}", "--pin", f"candor={fc}"])
@@ -2904,16 +2904,68 @@ def test_keys():
         open(cutp, "w").write(_j.dumps(cut))
         cring = K.load_keyring(cutp)
         _, pr = G.check_signatures(S.Ledger.load(L3), {"blindbroker": cring}, pins={"blindbroker": [fb]})
+        st = K.status(bb)
         _, pr2 = G.check_signatures(S.Ledger.load(L3), {"blindbroker": cring},
-                                    pins={"blindbroker": [fb, K.status(bb)["current_pub"]]})
-        check("signing: a cut-back keyring is caught by pinning a later key", any("lacks a pinned later key" in p
+                                    pins={"blindbroker": [fb, (st["current_kid"], st["prefix_hash"])]})
+        check("signing: a cut-back keyring is caught by a prefix pin", any("pinned history" in p
               for p in pr2) and not any("pinned" in p for p in pr), (pr, pr2))
+        # a keyring forked from a stolen older key: the later key's record re-dated and re-signed by the thief
+        fk = os.path.join(d, "fk"); os.mkdir(fk, 0o700); K.init(fk, "forky")
+        K.rotate(fk)
+        k2 = ed25519.Ed25519PrivateKey.from_private_bytes(open(os.path.join(fk, "current.key"), "rb").read())
+        K.rotate(fk)
+        real = K.load_keyring(os.path.join(fk, "keyring.json"))
+        fst = K.status(fk)
+        forged_ring = _j.loads(_j.dumps(real))
+        forged_ring["keys"][2]["created"] = "2099-01-01T00:00:00Z"
+        forged_ring["keys"][2]["handover"] = k2.sign(K._handover_body(forged_ring["keys"][2])).hex()
+        fp = os.path.join(d, "forked.json"); open(fp, "w").write(_j.dumps(forged_ring))
+        fring = K.load_keyring(fp)
+        t = "2098-01-01T00:00:00Z"
+        late = {"signer": "forky", "kid": 2, "digest": "aa" * 32, "signed_utc": t,
+                "sig": k2.sign(K._sig_body("forky", 2, "aa" * 32, t)).hex()}
+        check("keys: the forked keyring makes a late stolen-key signature verify (what pins must catch)",
+              K.verify(fring, late) is None and K.verify(real, late) is not None)
+        L4 = os.path.join(d, "l4.jsonl")
+        led = S.Ledger.load(L4)
+        led.add(S.clean_entry({"key": "c1", "meta": {"title": "Invented E", "authors": [{"family": "Corvin"}],
+                                                     "year": "1995"}}))
+        dg4 = G.ledger_digest(1, S.Ledger.load(L4).head)
+        with open(G.sigs_path(L4), "w") as fh:
+            fh.write(_j.dumps({"lines": 1, "head": S.Ledger.load(L4).head, "digest": dg4, "signer": "forky",
+                               "kid": 2, "signed_utc": t,
+                               "sig": k2.sign(K._sig_body("forky", 2, dg4, t)).hex()}) + "\n")
+        sg, pr3 = G.check_signatures(S.Ledger.load(L4), {"forky": fring},
+                                     pins={"forky": [fst["first_pub"], (fst["current_kid"], fst["prefix_hash"])]})
+        check("signing: a keyring forked and re-dated with a stolen older key fails the prefix pin",
+              sg == 0 and any("pinned history" in p for p in pr3), (sg, pr3))
+        sg, pr4 = G.check_signatures(S.Ledger.load(L4), {"forky": fring}, pins={"forky": []})
+        check("signing: an empty pin is a problem, not a crash", sg == 0 and any("empty pin" in p for p in pr4), pr4)
+        code, o, e = _cli(["sources", "sign", "--ledger", L3, "--signer-cmd", "'abc"])
+        check("sources sign: an unclosed quote in --signer-cmd is an error, not a crash", code == 2, o + e)
+        with open(G.sigs_path(L4), "a") as fh:
+            fh.write("[" * 100000 + "]" * 100000 + "\n")
+        code, o, e = _cli(["sources", "verify", "--ledger", L4, "--keyring", fp])
+        check("sources verify: a deeply nested .sigs line is reported, not a crash", code == 1 and "not JSON" in o,
+              (o + e)[-300:])
+        deepcmd = sys.executable + " -c 'print(\"[\" * 100000 + \"]\" * 100000)'"
+        code, o, e = _cli(["sources", "sign", "--ledger", L3, "--signer-cmd", deepcmd])
+        check("sources sign: a signer printing deeply nested JSON is an error, not a crash", code == 2,
+              (o + e)[-300:])
         # a hard-linked next.key is unlinked, never overwritten
         hv = os.path.join(d, "victim.txt"); open(hv, "w").write("keep me")
         os.link(hv, os.path.join(cd, "next.key"))
         K.sign(cd, ["cd" * 32])
         check("keys: a hard-linked next.key is removed without overwriting the other name",
               open(hv).read() == "keep me" and not os.path.exists(os.path.join(cd, "next.key")))
+        second = os.path.join(d, "second_name.key")
+        os.link(os.path.join(cd, "current.key"), second)
+        try:
+            K.sign(cd, ["cd" * 32]); ok = False
+        except K.KeyError_ as e:
+            ok = "hard-linked" in str(e)
+        os.unlink(second)
+        check("keys: a hard-linked current.key is refused (its second name would keep the key)", ok)
 
 
 TESTS = [test_identifiers, test_ledger_chain, test_references, test_body, test_latex_and_reflist,
