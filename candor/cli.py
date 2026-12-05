@@ -525,6 +525,7 @@ def cmd_cite(args):
 def _sources_of(tex):
     """A .tex file and every file it \\input's or \\include's, and the .bib files it names (for the age check)."""
     out, todo = [], [Path(tex)]
+    root = Path(tex).parent                    # LaTeX finds \input files from the folder it runs in, not the includer's
     while todo:
         f = todo.pop()
         if f in out or not f.exists():
@@ -535,8 +536,9 @@ def _sources_of(tex):
         except OSError:
             continue
         for m in re.finditer(r"\\(?:input|include|subfile)\s*(?:\{([^{}]+)\}|([^\s{}\\]+))", t):
-            q = f.parent / (m.group(1) or m.group(2))
-            todo.append(q if q.suffix else q.with_suffix(".tex"))
+            for base in dict.fromkeys((root, f.parent)):
+                q = base / (m.group(1) or m.group(2))
+                todo.append(q if q.suffix else q.with_suffix(".tex"))
         for m in re.finditer(r"\\(?:usepackage|RequirePackage|documentclass)\s*(?:\[[^\]]*\])?\s*\{([^{}]+)\}", t):
             for name in m.group(1).split(","):           # a style file kept in the paper's folder is part of its source
                 for ext in (".sty", ".cls"):
@@ -572,7 +574,7 @@ def _cite_record(args, S):
                 if newer:
                     raise S.LedgerError(f"{r} is older than {', '.join(str(f) for f in newer)}: compile again so the "
                                         "record matches the text")
-        cites, notes = S.check_record(led, args.record, args.bib)
+        cites, notes = S.check_record(led, args.record, args.bib, source=args.file)
         tex_sources = [f for f in srcs if f.suffix.lower() in (".tex", ".ltx", ".sty", ".cls")]
         cites += S.build_tripwires(tex_sources)
     except (S.LedgerError, OSError, UnicodeDecodeError, ValueError) as e:

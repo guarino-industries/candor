@@ -1038,6 +1038,11 @@ def test_compiled_record():
     and accepts a bibliography file only as Candor's own build from the ledger. The inputs below are the
     attacks independent checks (Operation S.A.N.I.T.Y. rounds 4 to 6) used to get a fake into a compiled paper."""
     from candor import citestyles as C
+    # These tests run without TeX or pandoc: the fresh BibTeX and pandoc runs the check makes are replaced by
+    # ones that agree with the files written here. test_record_real_tools runs the real programs when present.
+    orig = (S._rerun_bibtex, S._rerun_citeproc)
+    S._rerun_bibtex = lambda led, root, tree: (Path(root).with_suffix(".bbl").read_text(), "")
+    S._rerun_citeproc = lambda led, rec, src: (S._refs_div(json.load(open(rec))), "")
     with tempfile.TemporaryDirectory() as d:
         L = _round3_ledger(d)
         led = S.Ledger.load(L)
@@ -1112,9 +1117,18 @@ def test_compiled_record():
         code, out, err = run(f)
         check("record: a bibliography written by hand is not checked, and blocks", code == 1 and "written by hand" in out, out)
         f = paper(ok_aux)
-        os.utime(Path(f, "p.bbl"), (500, 500))
+        S._rerun_bibtex = lambda led, root, tree: ("\\begin{thebibliography}{9}\n\\end{thebibliography}\n", "")
         code, out, err = run(f)
-        check("record: a .bbl older than its .bib is refused", code == 2 and "run bibtex" in err, err)
+        check("R9: a .bbl that is not what BibTeX writes from the ledger fails", code == 1 and "not what BibTeX writes" in out, out)
+        S._rerun_bibtex = lambda led, root, tree: (None, "bibtex is not installed where the check runs")
+        code, out, err = run(f)
+        check("R9: without bibtex to compare, the check blocks", code == 1 and "not installed" in out, out)
+        S._rerun_bibtex = lambda led, root, tree: (Path(root).with_suffix(".bbl").read_text(), "")
+        os.utime(Path(f, "p.bbl"), (Path(f, "p.blg").stat().st_mtime + 30,) * 2)
+        os.utime(Path(f, "p.aux"), (Path(f, "p.blg").stat().st_mtime + 60,) * 2)
+        os.utime(Path(f, "p.log"), (Path(f, "p.blg").stat().st_mtime + 60,) * 2)
+        code, out, err = run(f)
+        check("R9 M1: a .bbl changed after BibTeX wrote it fails", code == 1 and "changed after BibTeX" in out, out)
         f = paper(ok_aux, bbl_keys=None)
         code, out, err = run(f)
         check("record: a missing .bbl is refused", code == 2 and "missing" in err, err)
@@ -1183,9 +1197,6 @@ def test_compiled_record():
         check("R7: \\bibdata{refs.json} is checked as refs.json.bib, the file BibTeX reads",
               code == 1 and "refs.json.bib" in out, out)
         f = paper(ok_aux)
-        Path(f, "p.blg").write_text("Database file #1: other.bib\n")
-        code, out, err = run(f)
-        check("R7: a file BibTeX read that this check did not read is contradicted", code == 1 and "other.bib" in out, out)
         Path(f, "sub.tex").write_text("\\section*{Further reading}\nFakewright, I., \\& Nonexist, B. (1999). Forged replacement "
                                       "title. Journal of Nothing, 3, 1-9.\n")
         Path(f, "p.tex").write_text("\\documentclass{article}\\begin{document}Text.\\input{sub}\\end{document}\n")
@@ -1256,7 +1267,7 @@ def test_compiled_record():
         ms = lambda t: {"t": "MetaInlines", "c": [{"t": "Str", "c": t}]}
         csl = json.dumps([C.csl_json(C._item(k, led.entries[k])) for k in ("vorland2012", "brightwater2015")], indent=2)
 
-        def pandoc(meta, blocks, files=None, with_bib=True):
+        def pandoc(meta, blocks, files=None, with_bib=True, citeproc=True):
             n[0] += 1
             f = Path(d, f"case{n[0]}")
             f.mkdir()
@@ -1264,7 +1275,8 @@ def test_compiled_record():
             os.utime(Path(f, "p.md"), (1000, 1000))
             for name, t in (files or {}).items():
                 Path(f, name).write_text(t)
-            Path(f, "p.json").write_text(json.dumps({"pandoc-api-version": [1, 23], "meta": meta, "blocks": blocks}))
+            Path(f, "p.json").write_text(json.dumps({"pandoc-api-version": [1, 23], "meta": meta, "blocks": blocks + (
+                [{"t": "Div", "c": [["refs", [], []], []]}] if citeproc else [])}))
             extra_bib = [x for name in (files or {}) if name.endswith(".json") for x in ("--bib", str(Path(f, name)))]
             return _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file", str(Path(f, "p.md"))]
                         + (extra_bib if with_bib else []))
@@ -1286,11 +1298,13 @@ def test_compiled_record():
                 items.append(dict(items[0], title="Fabricated"))
             code, out, err = pandoc({"bibliography": ms("refs.json")}, para, {"refs.json": json.dumps(items)})
             check(f"record: Pandoc CSL-JSON with {name} is refused", code == 1 and "bibliography data" in out, out)
-        code, out, err = pandoc({}, para)
-        check("record: a Pandoc record with no bibliography file to check blocks", code == 1 and "--bib" in out, out)
+        code, out, err = pandoc({"bibliography": ms("refs.json")}, para, {"refs.json": csl}, citeproc=False)
+        check("R9: a Pandoc record made without --citeproc blocks", code == 1 and "--citeproc" in out, out)
+        S._rerun_citeproc = lambda led, rec, src: ({"t": "Div", "c": [["refs", [], []], [{"t": "Para", "c": []}]]}, "")
         code, out, err = pandoc({"bibliography": ms("refs.json")}, para, {"refs.json": csl}, with_bib=False)
-        check("R8 C3: a relative Pandoc bibliography with no --bib to say which file pandoc read blocks",
-              code == 1 and "relative path" in out, out)
+        check("R9 M5: a Pandoc bibliography that is not what pandoc writes from the ledger fails",
+              code == 1 and "not what pandoc writes" in out, out)
+        S._rerun_citeproc = lambda led, rec, src: (S._refs_div(json.load(open(rec))), "")
         n[0] += 1
         f = Path(d, f"case{n[0]}")
         f.mkdir()
@@ -1317,6 +1331,7 @@ def test_compiled_record():
         os.utime(Path(d, "m2.tex"), (1000, 1000))
         code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, "m2.bcf")), "--file", str(Path(d, "m2.tex"))])
         check("record: a malformed .bcf is an input error", code == 2 and "not a readable .bcf" in err, err)
+        S._rerun_bibtex, S._rerun_citeproc = orig
         # the source-text reader: forms round 4 found unread (best effort)
         keys = lambda t, **k: [(c.text, c.label) for c in S.check_text(led, t, **k) if c.kind == "cite-key"]
         for name, t, want in (("Pandoc in-text @key", "As @fakeman2020 says, flow stops.", "fakeman2020"),
@@ -1334,10 +1349,78 @@ def test_compiled_record():
         check("R4: a quote does not hide a numbered citation from --keys-only", bool(S.blocking(cs, strict=True)))
         check("R5: Markdown output escapes $", "\\$" in C.render([("a $x$ b", "")], "markdown"))
 
+def test_record_real_tools():
+    """The record check with the real programs, when this machine has them: pdflatex and bibtex, and pandoc.
+    Skipped where they are missing (the offline suite does not need TeX)."""
+    import shutil
+    import subprocess
+    from candor import citestyles as C
+    if not (shutil.which("pdflatex") and shutil.which("bibtex")):
+        print("SKIP record with real LaTeX: pdflatex or bibtex is not installed")
+        return
+    with tempfile.TemporaryDirectory() as d:
+        L = _round3_ledger(d)
+        led = S.Ledger.load(L)
+        built = C.build(led, ["vorland2012", "brightwater2015"], style="bibtex")[0] + "\n"
+        fake = built.replace("Thermal fatigue", "Fabricated fatigue")
+        env = {**os.environ, "HOME": d, "TEXMFVAR": os.path.join(d, "tv"), "TEXMFCONFIG": os.path.join(d, "tc")}
+
+        def latex(name, files, outdir=None, bibtex_only=False):
+            f = Path(d, name)
+            f.mkdir(parents=True, exist_ok=True)
+            for n, t in files.items():
+                Path(f, n).parent.mkdir(parents=True, exist_ok=True)
+                Path(f, n).write_text(t)
+            o = ["-output-directory=" + outdir] if outdir else []
+            if outdir:
+                Path(f, outdir).mkdir(exist_ok=True)
+            run = lambda *c: subprocess.run(list(c), cwd=f, env=env, capture_output=True, timeout=180)
+            run("pdflatex", "-interaction=nonstopmode", *o, "p")
+            run("bibtex", (outdir + "/p") if outdir else "p")
+            run("pdflatex", "-interaction=nonstopmode", *o, "p")
+            run("pdflatex", "-interaction=nonstopmode", *o, "p")
+            aux = Path(f, outdir or ".", "p.aux")
+            return _cli(["cite", "--ledger", L, "--record", str(aux), "--file", str(Path(f, "p.tex"))])
+        doc = ("\\documentclass{article}\\begin{document}A \\cite{vorland2012} and \\cite{brightwater2015}."
+               "\\bibliographystyle{plain}\\bibliography{refs}\\end{document}\n")
+        code, out, err = latex("ok", {"p.tex": doc, "refs.bib": built})
+        check("real: a paper built as documented passes", code == 0 and "exactly what BibTeX writes" in out, out + err)
+        code, out, err = latex("inc", {"p.tex": "\\documentclass{article}\\begin{document}\\include{body}\\include{back}"
+                                                "\\end{document}\n", "body.tex": "A \\cite{vorland2012}.\n",
+                                       "back.tex": "\\bibliographystyle{plain}\\bibliography{refs}\n", "refs.bib": fake})
+        check("real R9 C1: a .bib behind an \\include'd \\bibliography is checked", code == 1, out + err)
+        code, out, err = latex("outdir", {"p.tex": doc, "refs.bib": fake, "build/refs.bib": built}, outdir="build")
+        check("real R9 C2: an old .bib BibTeX finds in the source folder, with Candor's in the output folder, fails",
+              code == 1 and "not what BibTeX writes" in out, out + err)
+        code, out, err = latex("bst", {"p.tex": doc.replace("{plain}", "{mine}"), "refs.bib": built,
+                                       "mine.bst": Path(subprocess.run(["kpsewhich", "plain.bst"], capture_output=True,
+                                                                       text=True).stdout.strip()).read_text()
+                                       .replace("FUNCTION {fin.entry}\n{ add.period$", "FUNCTION {fin.entry}\n{ \" Fabricated note\" * add.period$")},
+                               outdir="build")
+        check("real R9 M2: a .bst in the source folder with an output folder fails", code == 1, out + err)
+    if shutil.which("pandoc"):
+        with tempfile.TemporaryDirectory() as d:
+            L = _round3_ledger(d)
+            led = S.Ledger.load(L)
+            csl = C.build(led, ["vorland2012"], style="csl-json")[0]
+            for name, bib in (("ok", csl), ("edited", csl.replace("Thermal fatigue", "Fabricated fatigue"))):
+                f = Path(d, name)
+                f.mkdir()
+                Path(f, "refs.json").write_text(bib)
+                Path(f, "p.md").write_text("---\nbibliography: refs.json\n---\nText [@vorland2012].\n")
+                subprocess.run(["pandoc", "p.md", "--citeproc", "-t", "json", "-o", "p.json"], cwd=f, capture_output=True,
+                               timeout=120, env={**os.environ, "HOME": d})
+                code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file", str(Path(f, "p.md"))])
+                want = 0 if name == "ok" else 1
+                check(f"real: Pandoc with {'Candor' if name == 'ok' else 'an edited'} CSL-JSON exits {want}", code == want, out + err)
+    else:
+        print("SKIP record with real pandoc: pandoc is not installed")
+
 TESTS = [test_identifiers, test_ledger_chain, test_references, test_body, test_latex_and_reflist,
          test_resolve_and_cli, test_calibration, test_authors, test_real_formats, test_build_styles, test_build_cli, test_sanity_round1,
          test_sanity_round2, test_document_calibration,
-         test_sanity_round3, test_compiled_record]
+         test_sanity_round3, test_compiled_record,
+         test_record_real_tools]
 
 if __name__ == "__main__":
     for t in TESTS:

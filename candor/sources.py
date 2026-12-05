@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import random
 import re
 import unicodedata
@@ -1058,6 +1059,9 @@ def _first_author(ref):
     whole name; 'B. Hartwell, D. Novak, ...' -> 'Hartwell'; 'van der Berg A, ...' -> 'van der Berg';
     'ISO 5725-2:2025. ...' -> ''."""
     s = re.sub(r"^\W+", "", ref)
+    one = re.match(rf"(?:{_INI})\s*((?:(?:{_PARTICLES})\s+)*[^\W\d_][\w'\u2019\-]+)\.\s", s)
+    if one and _is_name(one.group(1).split()[-1]):
+        return one.group(1)                                  # 'C. Mooney. Title.' (abbrv, plain: one author)
     m = re.match(rf"(.+?)\s*\((?:{_YEAR}[a-z]?|n\.\s?d\.|in press)(?:,[^()]*)?\)", s)
     cut = m.group(1) if m else s
     v = re.match(r"([^\W\d_][^.,;:()\"\u201c]{0,80}?)\.\s+(?:[^\W\d_a-z\"\u201c]|\d)", s)
@@ -1891,17 +1895,196 @@ def build_tripwires(paths):
     return out
 
 
-def check_record(led, records, bibs=()):
+def aux_tree(path, _seen=None):
+    """The .aux file given and every .aux it \\@inputs (the files of \\include'd parts), in order."""
+    p = Path(path)
+    _seen = _seen if _seen is not None else []
+    if p.resolve() in [q.resolve() for q in _seen]:
+        return _seen
+    _seen.append(p)
+    for cmd, arg, n in _aux_items(p):
+        if cmd == "@input":
+            sub = Path(path).parent / arg
+            if not sub.exists():
+                raise LedgerError(f"{p.name}:{n} reads {arg}, which is not there: compile again")
+            aux_tree(sub, _seen)
+    return _seen
+
+
+def _rerun_bibtex(led, root, tree):
+    """BibTeX run again on the paper's own .aux files, with the ledger's own build as the only bibliography
+    and the TeX distribution's styles only (no file of the paper's folder, no personal texmf tree). Returns
+    (bbl text, problem); bbl text is None when BibTeX cannot be run here."""
+    import shutil
+    import subprocess
+    import tempfile
+    from . import citestyles as C
+    exe = shutil.which("bibtex")
+    if not exe:
+        return None, "bibtex is not installed where the check runs, so the .bbl cannot be compared with the ledger's"
+    with tempfile.TemporaryDirectory() as t:
+        t = Path(t)
+        base = root.parent
+        for a in tree:
+            rel = Path(os.path.relpath(a, base))
+            if rel.parts and rel.parts[0] == "..":
+                return None, f"{a.name} lies outside the paper's folder; compile in one folder"
+            dst = t / "job" / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            text = a.read_text(encoding="utf-8", errors="replace")
+            text = re.sub(r"\\bibdata\{[^{}]*\}", r"\\bibdata{ledger}", text)        # the ledger is the only database
+            dst.write_text(text, encoding="utf-8")
+        (t / "job" / "ledger.bib").write_text(C.build(led, sorted(led.entries), style="bibtex")[0] + "\n",
+                                              encoding="utf-8") if led.entries else None
+        (t / "home").mkdir()
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(t / "home"), "TEXMFHOME": str(t / "home" / "texmf"),
+               "TEXMFVAR": str(t / "home" / "var"), "TEXMFCONFIG": str(t / "home" / "config"),
+               "BIBINPUTS": str(t / "job") + "//:", "openout_any": "p", "openin_any": "p", "LC_ALL": "C"}
+        try:
+            subprocess.run([exe, root.stem], cwd=str(t / "job"), env=env, capture_output=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return None, f"bibtex could not be run here ({e})"
+        out = t / "job" / (root.stem + ".bbl")
+        if not out.exists():
+            return None, "bibtex wrote no .bbl from the ledger (an unknown style?), so the .bbl cannot be compared"
+        return out.read_text(encoding="utf-8", errors="replace"), ""
+
+
+def _check_latex_job(led, root, log, findings, keys, notes, bibs, bibfiles):
+    """One BibTeX job: its .aux tree, its .bbl, and the .bbl compared with BibTeX's own run on the ledger."""
+    tree = aux_tree(root)
+    items = [(a, c, arg, n) for a in tree for c, arg, n in _aux_items(a)]
+    for a in tree:
+        keys += keys_from_aux(a, set(x.resolve() for x in tree if x != a))
+    bibcites = [arg.strip() for _, c, arg, _ in items if c == "bibcite"]
+    datas = [(a, arg) for a, c, arg, _ in items if c == "bibdata"]
+    if any(c == "abx@aux@cite" for _, c, _, _ in items):
+        findings.append(Citation(root.name, "bibliography data", 0, NOT_CHECKED,
+                                 f"{root.name} was written by biblatex: its bibliography data (biber) is not checked; "
+                                 "use BibTeX with a .bib built by Candor"))
+    for k in sorted({k for k in bibcites if bibcites.count(k) > 1}):
+        findings.append(Citation(k, "bibliography data", 0, CONTRADICTED,
+                                 f"{root.name}: the bibliography entry {k} is typeset more than once (a second "
+                                 "bibliography, written by hand or hidden in a box?)"))
+    if bibcites and not datas:
+        findings.append(Citation(root.name, "bibliography data", 0, NOT_CHECKED,
+                                 f"{root.name}: the bibliography was written by hand (\\bibitem with no .bib), so its text "
+                                 "is not in the record; build a .bib with 'sources build --style bibtex' and use BibTeX"))
+        return
+    if not datas:
+        return
+    for a, arg in datas:                    # the .bib files BibTeX was told to read, where they can be found
+        for b in (x.strip() for x in arg.split(",") if x.strip()):
+            bp = _find_bib(b, root.parent, bibs)
+            if bp is not None:
+                bibfiles.append(bp)
+            else:
+                notes.append(f"{a.name} names {b}, which is not in the paper's folder; the .bbl is compared with the "
+                             "ledger instead")
+    bbl, blg = root.with_suffix(".bbl"), root.with_suffix(".blg")
+    if not bbl.exists():
+        raise LedgerError(f"{root.name} uses BibTeX but {bbl.name} is missing: run bibtex and LaTeX again")
+    if not blg.exists():
+        raise LedgerError(f"{blg.name} is missing: run bibtex again")
+    if root.stat().st_mtime < bbl.stat().st_mtime or log.stat().st_mtime < bbl.stat().st_mtime:
+        raise LedgerError(f"{bbl.name} is newer than {root.name} or {log.name}: the paper was typeset from an older "
+                          "bibliography; run LaTeX again")
+    if bbl.stat().st_mtime > blg.stat().st_mtime + 2:
+        findings.append(Citation(bbl.name, "bibliography data", 0, CONTRADICTED,
+                                 f"{bbl.name} was changed after BibTeX wrote it (it is newer than {blg.name}); run bibtex "
+                                 "and LaTeX again"))
+    errs = re.search(r"\(There (?:were (\d+) error messages|was 1 error message)\)",
+                     blg.read_text(encoding="utf-8", errors="replace"))
+    if errs:
+        findings.append(Citation(blg.name, "bibliography data", 0, CONTRADICTED,
+                                 f"{blg.name}: BibTeX reported {errs.group(1) or 1} error(s), so what it printed may not be "
+                                 "what the .bib holds; fix them and run bibtex again"))
+    if not re.search(r"\(\S*" + re.escape(bbl.name), log.read_text(encoding="utf-8", errors="replace")):
+        findings.append(Citation(bbl.name, "bibliography data", 0, CONTRADICTED,
+                                 f"{log.name} shows that {bbl.name} was not read, so the typeset bibliography is not "
+                                 "BibTeX's (written by hand?)"))
+    btext = bbl.read_text(encoding="utf-8", errors="replace")
+    bkeys = []
+    for m in re.finditer(r"\\bibitem\s*(?:\[[^\]]*\])?\s*\{", btext):
+        arg2, _ = _braced(btext, m.end() - 1)
+        if arg2 is not None:
+            bkeys.append(arg2.strip())
+    for k in dict.fromkeys(k for k in bibcites if k not in bkeys):
+        findings.append(Citation(k, "bibliography data", 0, CONTRADICTED,
+                                 f"the entry {k} was typeset, but it is not in {bbl.name} (a bibliography written by hand "
+                                 "beside BibTeX's?)"))
+    mine, why = _rerun_bibtex(led, root, tree)
+    if mine is None:
+        findings.append(Citation(bbl.name, "bibliography data", 0, NOT_CHECKED, why))
+    elif mine.replace("\r\n", "\n") != btext.replace("\r\n", "\n"):
+        findings.append(Citation(bbl.name, "bibliography data", 0, CONTRADICTED,
+                                 f"{bbl.name} is not what BibTeX writes from the ledger with the same style and citations "
+                                 "(another .bib was read, an entry differs, the style is not the distribution's, or the "
+                                 ".bbl was edited); build the .bib with 'sources build --style bibtex', then run bibtex "
+                                 "and LaTeX again"))
+    else:
+        notes.append(f"{bbl.name} is exactly what BibTeX writes from the ledger")
+
+
+def _rerun_citeproc(led, record, source):
+    """The bibliography pandoc writes from the ledger's own CSL-JSON for the same source, as a JSON value,
+    to compare with the record's (a record made with --citeproc). (value, problem)."""
+    import shutil
+    import subprocess
+    import tempfile
+    from . import citestyles as C
+    exe = shutil.which("pandoc")
+    if not exe:
+        return None, "pandoc is not installed where the check runs, so the bibliography cannot be compared"
+    with tempfile.TemporaryDirectory() as t:
+        lb = Path(t) / "ledger.json"
+        lb.write_text(C.build(led, sorted(led.entries), style="csl-json")[0], encoding="utf-8")
+        try:
+            r = subprocess.run([exe, str(Path(source).resolve()), "--citeproc", "--bibliography", str(lb), "-t", "json"],
+                               cwd=str(Path(source).resolve().parent), capture_output=True, timeout=120,
+                               env={"PATH": os.environ.get("PATH", ""), "HOME": t, "LC_ALL": "C.UTF-8"})
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return None, f"pandoc could not be run here ({e})"
+        if r.returncode != 0:
+            return None, "pandoc could not render the source with the ledger: " + r.stderr.decode("utf-8", "replace")[:200]
+        try:
+            return _refs_div(json.loads(r.stdout.decode("utf-8"))), ""
+        except ValueError as e:
+            return None, f"pandoc wrote no readable JSON ({e})"
+
+
+def _refs_div(doc):
+    """The bibliography citeproc wrote (the Div with id 'refs'), or None."""
+    found = []
+
+    def walk(x):
+        if isinstance(x, dict):
+            if x.get("t") == "Div" and isinstance(x.get("c"), list) and x["c"] and isinstance(x["c"][0], list) \
+                    and x["c"][0] and x["c"][0][0] == "refs":
+                found.append(x)
+                return
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+    walk(doc)
+    return found[0] if found else None
+
+
+def check_record(led, records, bibs=(), source=None):
     """The whole guaranteed check for compiled records: (findings, notes). Every finding blocks.
     - Every key cited and every bibliography entry typeset (\\bibcite) must be a recorded key.
-    - LaTeX: every typeset entry must come from BibTeX's .bbl (each \\bibcite key a \\bibitem of the .bbl,
-      typeset once), and the .bbl must be newer than its .bib files; a bibliography written by hand, or one
-      made by biblatex/biber, is outside this check and reported as not checked.
-    - Every bibliography file (named by \\bibdata, a Pandoc document's bibliography:, or --bib) must be
-      Candor's own build from the ledger, entry for entry. Pandoc's inline references: are refused, and so is
-      a Pandoc record with no bibliography file to check.
-    - Raw LaTeX or HTML in a Pandoc document that cites or lists sources is contradicted (the record cannot
-      see inside it). Raises LedgerError on an input that cannot be read."""
+    - LaTeX: every typeset entry must come from BibTeX's .bbl (each \\bibcite key a \\bibitem of the .bbl, typeset
+      once, the .log showing the .bbl read), and the .bbl must be exactly what BibTeX writes when run again on
+      the paper's .aux files with the ledger's own build as the only .bib and the distribution's styles only.
+      That one comparison covers which .bib BibTeX found, what it holds, the style, and a .bbl edited by hand.
+      A bibliography written by hand, or made by biblatex/biber, is outside the check and blocks.
+    - Pandoc: the record must be made with --citeproc; its bibliography must be exactly what pandoc writes from
+      the source with the ledger's own CSL-JSON. Inline references: are refused.
+    - Every bibliography file the paper names that can be found must also be Candor's own build.
+    - Raw LaTeX or HTML in a Pandoc document that cites or lists sources is contradicted.
+    Raises LedgerError on an input that cannot be read."""
     keys, notes, findings, bibfiles = [], [], [], []
     for r in records:
         r = Path(r)
@@ -1916,87 +2099,19 @@ def check_record(led, records, bibs=()):
                                   "different runs; fix the error and compile again")
             if log.stat().st_mtime < r.stat().st_mtime:
                 raise LedgerError(f"{log.name} is older than {r.name}: compile again")
-            fam = [r] + aux_family(r)
-            for a in fam[1:]:
-                notes.append(f"also read {a.name}: it holds citations of its own (multibib, bibunits and the like)")
-            for a in fam:
-                keys += keys_from_aux(a)
-                items = _aux_items(a)
-                bibcites = [arg.strip() for c, arg, _ in items if c == "bibcite"]
-                datas = [arg for c, arg, _ in items if c == "bibdata"]
-                biblatex = any(c == "abx@aux@cite" for c, _, _ in items)
-                if biblatex:
-                    findings.append(Citation(a.name, "bibliography data", 0, NOT_CHECKED,
-                                             f"{a.name} was written by biblatex: its bibliography data (biber) is not "
-                                             "checked; use BibTeX with a .bib built by Candor"))
-                for k in sorted({k for k in bibcites if bibcites.count(k) > 1}):
-                    findings.append(Citation(k, "bibliography data", 0, CONTRADICTED,
-                                             f"{a.name}: the bibliography entry {k} is typeset more than once (a second "
-                                             "bibliography, written by hand or hidden in a box?)"))
-                if bibcites and not datas:
-                    findings.append(Citation(a.name, "bibliography data", 0, NOT_CHECKED,
-                                             f"{a.name}: the bibliography was written by hand (\\bibitem with no .bib), so "
-                                             "its text is not in the record; build a .bib with 'sources build --style "
-                                             "bibtex' and use BibTeX"))
-                for c, arg, _ in items:
-                    if c == "bibstyle" and Path(a.parent, arg.strip() + ".bst").exists():
-                        findings.append(Citation(arg.strip() + ".bst", "build", 0, NOT_CHECKED,
-                                                 f"the paper's folder holds its own {arg.strip()}.bst, which decides what "
-                                                 "BibTeX prints; use a style from the TeX distribution"))
-                for arg in datas:
-                    files = []
-                    for b in (x.strip() for x in arg.split(",") if x.strip()):
-                        bp = _find_bib(b, a.parent, bibs)
-                        if bp is None:
-                            raise LedgerError(f"{a.name} names the bibliography file {b}, which is not beside it; give it "
-                                              "with --bib")
-                        files.append(bp)
-                    bibfiles += files
-                    blg = a.with_suffix(".blg")
-                    if bibcites:
-                        if not blg.exists():
-                            raise LedgerError(f"{blg.name} is missing: run bibtex again (its log names the files it read)")
-                        blgtext = blg.read_text(encoding="utf-8", errors="replace")
-                        errs = re.search(r"\(There (?:were (\d+) error messages|was 1 error message)\)", blgtext)
-                        if errs:
-                            findings.append(Citation(blg.name, "bibliography data", 0, CONTRADICTED,
-                                                     f"{blg.name}: BibTeX reported {errs.group(1) or 1} error(s), so what it "
-                                                     "printed may not be what the .bib holds; fix them and run bibtex again"))
-                        read = re.findall(r"Database file #\d+: (.+)", blgtext)
-                        for name in read:
-                            if name.strip() not in {f.name for f in files}:
-                                findings.append(Citation(name.strip(), "bibliography data", 0, CONTRADICTED,
-                                                         f"{blg.name}: BibTeX read {name.strip()}, which is not a file this "
-                                                         "check read"))
-                    bbl = a.with_suffix(".bbl")
-                    if bibcites and not bbl.exists():
-                        raise LedgerError(f"{a.name} uses BibTeX but {bbl.name} is missing: run bibtex and LaTeX again")
-                    if bibcites:                     # the .bbl must be what LaTeX typeset: its .log shows it read
-                        log = a.with_suffix(".log")
-                        if not log.exists():
-                            raise LedgerError(f"{log.name} is missing: compile again (the log shows whether {bbl.name} "
-                                              "was typeset)")
-                        if bbl.exists() and (a.stat().st_mtime < bbl.stat().st_mtime or log.stat().st_mtime < bbl.stat().st_mtime):
-                            raise LedgerError(f"{bbl.name} is newer than {a.name} or {log.name}: the paper was typeset "
-                                              "from an older bibliography; run LaTeX again")
-                        if not re.search(r"\(\S*" + re.escape(bbl.name), log.read_text(encoding="utf-8", errors="replace")):
-                            findings.append(Citation(bbl.name, "bibliography data", 0, CONTRADICTED,
-                                                     f"{log.name} shows that {bbl.name} was not read, so the typeset "
-                                                     "bibliography is not BibTeX's (written by hand?)"))
-                    if bbl.exists():
-                        if any(bbl.stat().st_mtime < f.stat().st_mtime for f in files):
-                            raise LedgerError(f"{bbl.name} is older than {', '.join(f.name for f in files)}: run bibtex "
-                                              "and LaTeX again")
-                        btext = bbl.read_text(encoding="utf-8", errors="replace")
-                        bkeys = []
-                        for m in re.finditer(r"\\bibitem\s*(?:\[[^\]]*\])?\s*\{", btext):
-                            arg2, _ = _braced(btext, m.end() - 1)
-                            if arg2 is not None:
-                                bkeys.append(arg2.strip())
-                        for k in dict.fromkeys(k for k in bibcites if k not in bkeys):
-                            findings.append(Citation(k, "bibliography data", 0, CONTRADICTED,
-                                                     f"{a.name}: the entry {k} was typeset, but it is not in {bbl.name} "
-                                                     "(a bibliography written by hand beside BibTeX's?)"))
+            tree = aux_tree(r)
+            for c, arg, _ in [(c, arg, n) for a in tree for c, arg, n in _aux_items(a)]:
+                if c == "bibstyle" and Path(r.parent, arg.strip() + ".bst").exists() or \
+                        c == "bibstyle" and source and Path(Path(source).parent, arg.strip() + ".bst").exists():
+                    findings.append(Citation(arg.strip() + ".bst", "build", 0, NOT_CHECKED,
+                                             f"the paper's folder holds its own {arg.strip()}.bst, which decides what "
+                                             "BibTeX prints; use a style from the TeX distribution"))
+            _check_latex_job(led, r, log, findings, keys, notes, bibs, bibfiles)
+            for extra in aux_family(r):
+                if extra.resolve() in [a.resolve() for a in tree]:
+                    continue
+                notes.append(f"also read {extra.name}: it holds citations of its own (multibib, bibunits and the like)")
+                _check_latex_job(led, extra, log, findings, keys, notes, bibs, bibfiles)
         elif suf == ".bcf":
             keys += keys_from_bcf(r)
             findings.append(Citation(r.name, "bibliography data", 0, NOT_CHECKED,
@@ -2018,26 +2133,32 @@ def check_record(led, records, bibs=()):
                 findings.append(Citation(r.name, "bibliography data", 0, CONTRADICTED,
                                          f"{r.name} defines references: in its metadata; give the bibliography as a "
                                          "CSL-JSON file built by Candor instead"))
-            bib = meta.get("bibliography")
-            pfiles = []
-            for b in ([bib] if isinstance(bib, str) else bib if isinstance(bib, list) else []):
-                if Path(str(b)).is_absolute():
-                    bp = Path(str(b)) if Path(str(b)).exists() else None
-                else:                         # pandoc reads it from the folder pandoc ran in, which the record does not say
-                    bp = next((Path(x) for x in bibs if Path(x).name == Path(str(b)).name), None)
-                    if bp is None:
-                        findings.append(Citation(str(b), "bibliography data", 0, NOT_CHECKED,
-                                                 f"{r.name} names {b} by a relative path, which pandoc reads from the folder "
-                                                 "it ran in; give the file pandoc read with --bib"))
-                        continue
-                if bp is None:
-                    raise LedgerError(f"{r.name} names the bibliography file {b}, which does not exist")
-                pfiles.append(bp)
-            bibfiles += pfiles
-            if ks and not pfiles and not bibs:
+            with open(r, encoding="utf-8-sig") as f:
+                doc = json.load(f, object_pairs_hook=_no_dup_keys)
+            theirs = _refs_div(doc)
+            if ks and theirs is None:
                 findings.append(Citation(r.name, "bibliography data", 0, NOT_CHECKED,
-                                         f"{r.name} names no bibliography file, so what the citations print is not "
-                                         "checked; give the file passed to pandoc with --bib"))
+                                         f"{r.name} has no bibliography in it: make the record with --citeproc "
+                                         "(pandoc paper.md --citeproc -t json -o paper.json), so what it prints can be "
+                                         "compared with the ledger"))
+            elif ks:
+                if not source:
+                    raise LedgerError("--record with a Pandoc record needs its source, as --file")
+                mine, why = _rerun_citeproc(led, r, source)
+                if mine is None and why:
+                    findings.append(Citation(r.name, "bibliography data", 0, NOT_CHECKED, why))
+                elif json.dumps(mine, sort_keys=True) != json.dumps(theirs, sort_keys=True):
+                    findings.append(Citation(r.name, "bibliography data", 0, CONTRADICTED,
+                                             f"the bibliography in {r.name} is not what pandoc writes from the ledger for "
+                                             f"{Path(source).name} (another bibliography file, an edited entry, or another "
+                                             "style); build it with 'sources build --style csl-json' and run pandoc again"))
+                else:
+                    notes.append(f"the bibliography in {r.name} is exactly what pandoc writes from the ledger")
+            for b in (meta.get("bibliography") if isinstance(meta.get("bibliography"), list)
+                      else [meta.get("bibliography")] if meta.get("bibliography") else []):
+                bp = Path(source).parent / str(b) if source and not Path(str(b)).is_absolute() else Path(str(b))
+                if bp.exists():
+                    bibfiles.append(bp)
         else:
             raise LedgerError(f"{r}: a compiled record is a .aux, .bcf or Pandoc .json file")
     for f in dict.fromkeys([Path(b) for b in bibfiles] + [Path(b) for b in bibs]):
