@@ -257,6 +257,23 @@ def _split_names(s):
     return names, partial
 
 
+_HOMONYM = re.compile(r"^([^,]*?\S)\s+(\d{4})\s*(,.*)?$", re.S)
+
+
+def drop_homonym(raw):
+    """DBLP tells apart people of one name by a four-digit number after the name ('Tobias Renn 0002',
+    'Renn 0002, Tobias'). It is no part of the name: (name without it, the number or '')."""
+    m = _HOMONYM.match(raw.strip())
+    if not m or m.group(1).lstrip().startswith("{"):
+        return raw, ""
+    return m.group(1) + (m.group(3) or ""), m.group(2)
+
+
+def _homonym_note(dropped):
+    return ("DBLP's number after " + ", ".join(f"{n!r} ({x})" for n, x in dropped) + " tells apart people of "
+            "one name and is no part of the name, so it was left out")
+
+
 def bib_name(raw):
     """One BibTeX name as {'family','given'}: 'von Last, Jr, First', 'Last, First', 'First von Last' or
     '{Organisation}'."""
@@ -390,8 +407,11 @@ def bibtex_to_entries(text):
         repeated = f.pop("\0repeated", [])
         d = {k: (raw_value(v) if k in _RAW_FIELDS else delatex(v)) for k, v in f.items() if k not in ("author", "editor")}
         names, partial = _split_names(f.get("author", "")) if f.get("author") else ([], False)
+        dropped = [(drop_homonym(n)[0].strip(), drop_homonym(n)[1]) for n in names]
+        dropped = [(n, x) for n, x in dropped if x]
+        names = [drop_homonym(n)[0] for n in names]
         authors = [bib_name(n) for n in names]
-        notes = []
+        notes = [_homonym_note(dropped)] if dropped else []
         bad_names = [n for n, a in zip(names, authors) if not a["family"].strip()]
         if f.get("editor"):
             notes.append("editors are not imported (the ledger records authors only)")
@@ -508,7 +528,7 @@ def ris_to_entries(text):
             g.setdefault(tag, []).append(val)
         first = lambda *tags: next((g[t][0] for t in tags if g.get(t) and g[t][0]), "")
         ty = first("TY")
-        authors, partial, problem = [], False, ""
+        authors, partial, problem, dropped = [], False, "", []
         for a in (g.get("AU") or g.get("A1") or []):
             a = a.strip()
             if not a:
@@ -520,6 +540,10 @@ def ris_to_entries(text):
             m_etal = re.match(r"^(.*?)[,\s]+et\.?\s*al\.?$", a, re.I)
             if m_etal:
                 partial, a = True, m_etal.group(1).strip()
+            a, num = drop_homonym(a)
+            a = a.strip()
+            if num:
+                dropped.append((a, num))
             org = _is_org(a)
             if "," in a and not org:                 # RIS: Lastname, Firstname, Suffix
                 bits = [x.strip() for x in a.split(",")]
@@ -551,7 +575,7 @@ def ris_to_entries(text):
                 if len(re.sub(r"[^0-9Xx]", "", x)) in (10, 13) and not re.fullmatch(r"\d{4}-\d{3}[\dXx]", x.strip()):
                     ids.setdefault("isbn", []).append(x)
         urls = [u for u in (g.get("UR") or []) if u.strip()]
-        notes = []
+        notes = [_homonym_note(dropped)] if dropped else []
         for u in urls:
             if len(u.split()) > 1:
                 notes.append(f"the URL field {u!r} holds more than a URL; only the URL was kept")

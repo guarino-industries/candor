@@ -589,7 +589,7 @@ def warnings_for(led, keys):
             out.append(f"{k}: metadata typed by hand (not read from the DOI registry); check it against the source")
         elif e.get("meta_typed"):
             out.append(f"{k}: {', '.join(e['meta_typed'])} {'imported' if 'import' in src else 'typed by hand'} "
-                       "(the registry had none); check against the source")
+                       "(not taken from the registry); check against the source")
         if e.get("meta", {}).get("authors_partial"):
             out.append(f"{k}: the ledger holds only some of the authors; text styles print those it holds "
                        "(BibTeX gets 'and others')")

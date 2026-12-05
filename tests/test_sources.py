@@ -2525,6 +2525,65 @@ def test_import():
                   code == 0 and e34.get("year") == "2017" and e34.get("container") == "Journal of Invented Studies"
                   and "publisher" not in e34 and e34["authors"] == [{"family": "Garcia Lopez", "given": "Maria"}], out + err)
             S._fetch_arxiv = lambda a, timeout=20: atom
+            for n_, cont in enumerate(("CoRR", "arXiv e-prints", "arXiv preprint arXiv:1602.00001", "CoRR abs/1602.00001")):
+                code, out, err = _cli(["sources", "add", "--ledger", os.path.join(d, f"l39_{n_}.jsonl"), "--key", "h19",
+                                       "--arxiv", "1602.00001", "--resolve", "--author", "Hartwell, Ada",
+                                       "--container", cont, "--year", "2019"])
+                check(f"add --arxiv --resolve R8 C1: a typed preprint container {cont!r} has its year checked (2019 vs 2016)",
+                      code == 2 and "year" in err and not Path(d, f"l39_{n_}.jsonl").exists(), out + err)
+            for n_, jf in enumerate(("journal={Computing Research Repository (CoRR)}", "journal={Preprint arXiv:1602.00001}",
+                                     "journal={e-print arXiv:1602.00001}")):
+                rec = I.bibtex_to_entries("@article{p8, title={Loop}, author={Hartwell, Ada}, year={2019}, eprint={1602.00001}, "
+                                          "archivePrefix={arXiv}, " + jf + "}")
+                res = S.import_entries(S.Ledger.load(os.path.join(d, f"l40_{n_}.jsonl")), rec, "bibtex", resolve=True,
+                                       fetch_arxiv=lambda a: atom)
+                check(f"import --resolve R8 minor: {jf!r} is read as the preprint and its year checked",
+                      res[0][1] == "refused" and "year" in res[0][2], res)
+            dblp = ("@article{DBLP:journals/corr/abs-1602-00001, author={Tobias Renn 0002 and Ada Hartwell}, title={Wet Walls}, "
+                    "journal={CoRR}, volume={abs/1602.00001}, year={2016}}")
+            rec = I.bibtex_to_entries(dblp)
+            check("import R8 C2: DBLP's homonym number is not read as a family name, and a note says it was left out",
+                  rec[0]["meta"]["authors"][0] == {"family": "Renn", "given": "Tobias"}
+                  and any("0002" in n for n in rec[0]["notes"]), rec)
+            rr = I.ris_to_entries("TY  - JOUR\nAU  - Renn 0002, Tobias\nTI  - Wet Walls\nPY  - 2016\nER  - \n")
+            check("import R8 C2: the same in RIS ('Renn 0002, Tobias')",
+                  rr[0]["meta"]["authors"][0] == {"family": "Renn", "given": "Tobias"}
+                  and any("0002" in n for n in rr[0]["notes"]), rr)
+            check("import R8 C2: braced organisation names keep their numbers",
+                  I.bibtex_to_entries("@misc{g, author={{Group 2020}}, title={T}, year={2020}}")[0]["meta"]["authors"][0]
+                  == {"family": "Group 2020", "given": ""})
+            base = ("@article{sm, title={Damp Rooms}, author={%s}, journal={Invented Letters}, volume={3}, pages={1-9}, "
+                    "year={2010}}")
+            for first, again, want in (("Smith, John", "Smith, Jane", "refused"), ("Smith, John", "Smith, John Q.", "refused"),
+                                       ("Smith", "Smith, John", "refused"), ("Smith, J.", "Smith, John", "refused"),
+                                       ("Smith, John", "Smith, Jr., John", "refused"), ("Smith, John", "Smith, J.", "duplicate"),
+                                       ("Smith, John Quincy", "Smith, J. Q.", "duplicate"), ("Smith, John", "Smith, John", "duplicate")):
+                Lm = os.path.join(d, f"l41_{abs(hash((first, again))) % 10**8}.jsonl")
+                S.import_entries(S.Ledger.load(Lm), I.bibtex_to_entries(base % first), "bibtex")
+                res = S.import_entries(S.Ledger.load(Lm), I.bibtex_to_entries((base % again).replace("{sm,", "{sm2,")),
+                                       "bibtex")
+                check(f"import R8 M1: entry {first!r}, re-import {again!r} is {want}", res[0][1] == want
+                      and (want == "duplicate" or "authors" in res[0][2]), res)
+            Lm = os.path.join(d, "l42.jsonl")
+            S.import_entries(S.Ledger.load(Lm), I.bibtex_to_entries(base % "Smith, John"), "bibtex")
+            res = S.import_entries(S.Ledger.load(Lm), I.bibtex_to_entries(
+                (base % "Smith, Jane").replace("{sm,", "{sm3,").replace("year={2010}", "year={2010}, doi={10.5555/sm.2010}")),
+                "bibtex")
+            res0 = S.import_entries(S.Ledger.load(os.path.join(d, "l43.jsonl")), I.bibtex_to_entries(
+                (base % "Smith, John").replace("year={2010}", "year={2010}, doi={10.5555/sm.2010}")), "bibtex")
+            res2 = S.import_entries(S.Ledger.load(os.path.join(d, "l43.jsonl")), I.bibtex_to_entries(
+                (base % "Smith, Jane").replace("{sm,", "{sm4,").replace("year={2010}", "year={2010}, doi={10.5555/sm.2010}")),
+                "bibtex")
+            check("import R8 M1: with a shared DOI, John then Jane is refused", res2[0][1] == "refused"
+                  and "authors" in res2[0][2], (res0, res2))
+            regp = {**reg, "page": "101", "author": reg["author"]}
+            pg = ("@article{pg, title={Dryout margins}, author={Esterby, Lia and Vane, Otto and Wick, Pia}, year={2015}, "
+                  "journal={Heat Transfer Letters}, volume={7}, pages={101-119}, doi={10.5555/esterby.2015}}")
+            res = S.import_entries(S.Ledger.load(os.path.join(d, "l44.jsonl")), I.bibtex_to_entries(pg), "bibtex",
+                                   resolve=True, fetch_doi=lambda doi: regp)
+            check("import --resolve R8 minor: a registry first page keeps the export's range, with a note",
+                  res[0][1] == "added" and S.Ledger.load(os.path.join(d, "l44.jsonl")).entries["pg"]["meta"]["pages"]
+                  == "101-119" and "last page was not checked" in res[0][2], res)
             code, out, err = _cli(["sources", "add", "--ledger", os.path.join(d, "l8.jsonl"), "--key", "hart16",
                                    "--arxiv", "1602.00001", "--resolve"])
             e = S.Ledger.load(os.path.join(d, "l8.jsonl")).entries.get("hart16", {})

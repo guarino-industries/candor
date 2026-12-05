@@ -651,8 +651,9 @@ def arxiv_name(name):
 def _preprint_container(c):
     """A journal field that names arXiv itself ('arXiv', 'arXiv:ID', 'arXiv preprint arXiv:ID', 'arXiv e-prints',
     DBLP's 'CoRR'): the record is the preprint, not a published article."""
-    f = fold(c)
-    return f in ("corr", "arxiv") or f.startswith("arxiv") or "e prints" in f
+    w = fold(c).split()
+    return "corr" in w or any(x.startswith("arxiv") for x in w) or "e prints" in " ".join(w) \
+        or "e print" in " ".join(w)
 
 
 def arxiv_names_agree(mine, theirs):
@@ -717,8 +718,10 @@ _COMPARED = ("title", "year", "container", "volume", "issue", "pages", "publishe
 
 
 def _differences(a_meta, b_meta, a_ids=None, b_ids=None):
-    """The fields two records both hold and give differently (authors by family name and initial, in order),
-    and identifiers one holds that the other lacks."""
+    """The fields two records both hold and give differently, and identifiers one holds that the other lacks.
+    Authors are compared in order: the family name, the given names (an export's initials or a shorter given
+    name that the entry's names cover add nothing; any other given name, or one the entry lacks, differs) and
+    the suffix (one the entry lacks, or another, differs)."""
     out = []
     for f in _COMPARED:
         x, y = a_meta.get(f), b_meta.get(f)
@@ -731,10 +734,14 @@ def _differences(a_meta, b_meta, a_ids=None, b_ids=None):
             out.append(f"{f} {x!r} only in the export")
     aa, ba = a_meta.get("authors") or [], b_meta.get("authors") or []
     if aa and ba:
-        fa = [(fold(_family(a)["family"]), fold(_family(a).get("given", ""))[:1]) for a in aa]
-        fb = [(fold(_family(a)["family"]), fold(_family(a).get("given", ""))[:1]) for a in ba]
-        short, long_ = (fa, fb) if len(fa) <= len(fb) else (fb, fa)
-        if any(x[0] != y[0] or (x[1] and y[1] and x[1] != y[1]) for x, y in zip(short, long_)) or len(fa) > len(fb):
+        def same_person(x, y):            # x from the export, y from the entry
+            x, y = _family(x), _family(y)
+            if fold(x["family"]) != fold(y["family"]):
+                return False
+            if x.get("suffix") and fold(x["suffix"]) != fold(y.get("suffix", "")):
+                return False
+            return _given_covered(x.get("given", ""), y.get("given", ""))
+        if len(aa) > len(ba) or not all(same_person(x, y) for x, y in zip(aa, ba)):
             nm = lambda a: ", ".join(" ".join(x for x in (_family(a).get("given", ""), _family(a)["family"]) if x)
                                      for a in a)
             out.append(f"authors: {nm(aa)} / {nm(ba)}")
@@ -748,6 +755,20 @@ def _differences(a_meta, b_meta, a_ids=None, b_ids=None):
         elif x and not y:
             out.append(f"{kind} {sorted(x)[0]} only in the export")
     return out
+
+
+def _given_covered(mine, theirs):
+    """True when the given names 'mine' add nothing to 'theirs': none, or each word the same as the word in
+    its place in 'theirs' or its initial ('J.', 'J. Q.' and 'John' are covered by 'John Quincy'; 'Jane' and
+    'John Q.' are not covered by 'John'). Run-together initials ('JQ') are read letter by letter."""
+    m = [w for w in re.split(r"[\s.\-]+", fold(mine)) if w]
+    t = [w for w in re.split(r"[\s.\-]+", fold(theirs)) if w]
+    run = re.sub(r"[\s.]", "", mine)
+    if len(m) == 1 and 1 < len(run) <= 4 and run.isalpha() and run.isupper():
+        m = list(fold(run).replace(" ", ""))
+    if len(m) > len(t):
+        return False
+    return all(x == y or (len(x) == 1 and y.startswith(x)) for x, y in zip(m, t))
 
 
 def _looks_same(a_meta, b_meta):
@@ -946,6 +967,10 @@ def import_entries(led, cands, fmt=None, resolve=False, fetch_doi=None, fetch_ar
                                      f"{shown}")
                     out.append((key, "refused", f"the registry ({where}) disagrees: " + "; ".join(parts)))
                     continue
+                if meta.get("pages") and reg.get("pages") and len(_page_range(meta["pages"])) > len(_page_range(reg["pages"])):
+                    notes.append(f"the registry gives only the first page ({reg['pages']}); the export's range "
+                                 f"{meta['pages']} was kept, and its last page was not checked")
+                    reg["pages"] = meta["pages"]
                 differs = [f for f in ("container", "publisher") if meta.get(f) and reg.get(f)
                            and fold(meta[f]) != fold(reg[f])]
                 if reg_main and meta.get("title") and _title_fold(meta["title"]) != _title_fold(reg["title"]):
