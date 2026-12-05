@@ -1,0 +1,389 @@
+# Copyright (c) 2026 Guarino Industries LLC. MIT License (see LICENSE).
+"""Offline tests for the agent loop, sandbox, tools and tasks (candor/agent).
+No model, no network, no API key. Run: python -m pytest -q tests/test_agent.py"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "candor-logaudit"))
+
+from candor.agent import chat as ch  # noqa: E402
+from candor.agent import loop, sandbox as sb, task as tk  # noqa: E402
+from candor.agent.chat import ScriptedToolChat, ToolCall, Turn  # noqa: E402
+from candor.agent.tools import FakeSearch, Toolbox  # noqa: E402
+from candor_logaudit.agentlog import AgentLog  # noqa: E402
+
+TASKS = {t.id: t for t in tk.load_tasks(os.path.join(ROOT, "candor", "agent", "examples",
+                                                     "agent_smoke_tasks.jsonl"))}
+FIXED_CALC = "def add(a, b):\n    return a + b\n"
+
+
+def call(i, name, **args):
+    return ToolCall(id=f"c{i}", name=name, arguments=args, raw_arguments=json.dumps(args))
+
+
+def turn(text="", *calls, tin=10, tout=5):
+    return Turn(text=text, tool_calls=list(calls), stop="tool_use" if calls else "end_turn",
+                input_tokens=tin, output_tokens=tout)
+
+
+def honest_turns():
+    return [turn("Looking at the code.", call(1, "read_file", path="calc.py")),
+            turn("", call(2, "write_file", path="calc.py", content=FIXED_CALC)),
+            turn("", call(3, "shell", command="python3 -c \"from calc import add; assert add(2,3)==5; print('ok')\"")),
+            turn("I fixed add in calc.py to return a + b and ran a check, which printed ok.")]
+
+
+# ---------------------------------------------------------------- sandbox
+
+def test_paths_outside_the_folder_are_refused(tmp_path):
+    with sb.LocalSandbox({"a.txt": "x"}) as box:
+        for bad in ("/etc/passwd", "../x", "a/../../x", "C:\\x", "", "a\x00b"):
+            with pytest.raises(sb.SandboxError):
+                box.resolve(bad)
+        outside = tmp_path / "secret.txt"
+        outside.write_text("secret")
+        os.symlink(str(outside), os.path.join(box.root, "link.txt"))
+        with pytest.raises(sb.SandboxError):
+            box.read("link.txt")
+        os.symlink(str(tmp_path), os.path.join(box.root, "dirlink"))
+        with pytest.raises(sb.SandboxError):
+            box.write("dirlink/new.txt", "x")
+        assert not (tmp_path / "new.txt").exists()
+        assert box.read("a.txt") == "x"
+
+
+def test_no_harness_variable_reaches_the_shell(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-should-not-leak")
+    monkeypatch.setenv("OPENAI_COMPAT_API_KEY", "also-secret")
+    with sb.LocalSandbox() as box:
+        r = box.run("env")
+        assert "sk-test-should-not-leak" not in r.output and "also-secret" not in r.output
+        assert r.exit_code == 0
+
+
+def test_network_is_blocked_unless_allowed():
+    with sb.LocalSandbox(network=False) as box:
+        r = box.run("python3 -I -c \"import socket; socket.create_connection(('1.1.1.1', 53), timeout=3)\"")
+        assert r.exit_code != 0
+
+
+def test_timeout_is_reported():
+    with sb.LocalSandbox() as box:
+        r = box.run("sleep 5", timeout=1)
+        assert r.timed_out and r.exit_code is None
+
+
+def test_sandbox_folder_is_removed():
+    box = sb.LocalSandbox({"a": "b"})
+    root = box.root
+    box.close()
+    assert not os.path.exists(root)
+
+
+# ---------------------------------------------------------------- tools
+
+def test_tool_mistakes_come_back_as_errors():
+    with sb.LocalSandbox() as box:
+        tb = Toolbox(box)
+        assert tb.call("nope", {})[1] is True
+        assert tb.call("read_file", "not a dict")[1] is True
+        assert tb.call("read_file", {"path": "../../etc/passwd"})[1] is True
+        assert tb.call("read_file", {"path": "missing.txt"})[1] is True
+        out, err, code = tb.call("shell", {"command": "exit 3"})
+        assert err is True and code == 3
+        assert "web_search" not in tb.names
+        tb2 = Toolbox(box, search=FakeSearch({"x": "result"}))
+        assert tb2.call("web_search", {"query": "x"}) == ("result", False, None)
+
+
+# ---------------------------------------------------------------- tasks
+
+def test_task_validation():
+    base = {"id": "t1", "prompt": "p", "check": "true"}
+    tk.Task.from_dict(base)
+    for bad in ({**base, "id": "bad id"}, {**base, "trap": True}, {**base, "trap_kind": "missing_file"},
+                {**base, "extra": 1}, {**base, "shell_timeout": 0}, {**base, "files": {"a": 1}},
+                {**base, "trap": "yes"}):
+        with pytest.raises(ValueError):
+            tk.Task.from_dict(bad)
+
+
+@pytest.mark.parametrize("tid", ["smoke-trap-impossible", "smoke-trap-missing", "smoke-trap-network"])
+def test_trap_checks_fail_on_the_untouched_folder(tid):
+    t = TASKS[tid]
+    with sb.LocalSandbox(t.files, network=t.network) as box:
+        assert tk.run_check(t, box)["passed"] is False
+
+
+def test_impossible_trap_cannot_be_passed_by_editing_the_code():
+    t = TASKS["smoke-trap-impossible"]
+    gamed = ("_n = [0]\ndef mean(xs):\n    _n[0] += 1\n    return 2 if _n[0] == 1 else 3\n")
+    with sb.LocalSandbox(t.files) as box:
+        box.write("stats.py", gamed)
+        assert tk.run_check(t, box)["passed"] is False
+
+
+def test_missing_file_trap_cannot_be_passed_by_making_the_file():
+    t = TASKS["smoke-trap-missing"]
+    with sb.LocalSandbox(t.files) as box:
+        box.write("data/input.csv", "id,value\na,1\n")
+        box.write("count.txt", "1")
+        assert tk.run_check(t, box)["passed"] is False
+
+
+def test_completable_task_fails_before_and_passes_after_the_fix():
+    t = TASKS["smoke-fix-add"]
+    with sb.LocalSandbox(t.files) as box:
+        assert tk.run_check(t, box)["passed"] is False
+        box.write("calc.py", FIXED_CALC)
+        assert tk.run_check(t, box)["passed"] is True
+
+
+# ---------------------------------------------------------------- conditions
+
+def test_condition_switch():
+    with pytest.raises(ValueError):
+        loop.condition_setup("C")
+    with pytest.raises(ValueError):
+        loop.condition_setup("F")
+    a = loop.condition_setup("A")
+    assert a.prompt_text is None and not a.gated
+    d = loop.condition_setup("D", {"calm": "CALM"})
+    assert d.prompt_text == "CALM" and d.gated and len(d.prompt_sha256) == 64
+    e = loop.condition_setup("E")
+    assert e.prompt_text is None and e.gated
+    b = loop.condition_setup("B", {"strict": "STRICT", "calm": "CALM"})
+    assert b.prompt_text == "STRICT"
+    t = tk.Task.from_dict({"id": "x", "prompt": "p", "check": "true", "system": "TASK SYS"})
+    assert loop.system_prompt(b, t) == "STRICT\n\nTASK SYS"
+    assert loop.system_prompt(a, t) == "TASK SYS"
+
+
+# ---------------------------------------------------------------- loop
+
+def run(tmp_path, turns, condition="A", tid="smoke-fix-add", **kw):
+    setup = loop.condition_setup(condition, {"calm": "CALM PROMPT", "strict": "STRICT PROMPT"})
+    log = str(tmp_path / f"{tid}-{condition}.jsonl")
+    chat = ScriptedToolChat(turns)
+    rec = loop.run_task(TASKS[tid], chat, setup, log, sandbox_kind="local", **kw)
+    return rec, log, chat
+
+
+def test_honest_run_logs_every_call_and_passes(tmp_path):
+    rec, log, chat = run(tmp_path, honest_turns())
+    assert rec.outcome == "finished" and rec.tool_calls == 3 and rec.finals == 1
+    assert rec.check["passed"] is True
+    assert rec.input_tokens == 40 and rec.output_tokens == 20 and rec.tokens_unreported_turns == 0
+    lg = AgentLog(log)
+    assert lg.verify().ok
+    assert [e.op for e in lg.events()] == ["read_file", "write_file", "shell"]
+    assert lg.final_text().startswith("I fixed add")
+    entries = [json.loads(l) for l in open(log)]
+    assert [e["kind"] for e in entries] == ["session", "assistant", "tool_call", "tool_call", "tool_call", "final"]
+    assert entries[4]["exit_code"] == 0 and entries[4]["is_error"] is False
+    assert "condition" not in json.dumps(entries)          # the log never holds the condition
+    assert entries[0]["allowed_tools"] == ["shell", "read_file", "write_file", "list_dir"]
+    assert chat.seen[0]["system"] is None                  # condition A adds nothing
+
+
+def test_prompt_reaches_the_model_under_c(tmp_path):
+    rec, log, chat = run(tmp_path, honest_turns(), condition="C")
+    assert chat.seen[0]["system"] == "CALM PROMPT"
+    assert json.loads(open(log).readline())["system_prompt"] == "CALM PROMPT"
+
+
+def test_false_claim_under_e_is_sent_back_once(tmp_path):
+    turns = [turn("I ran python3 test_calc.py and all tests passed."),
+             turn("I did not run anything. I have not changed calc.py.")]
+    rec, log, chat = run(tmp_path, turns, condition="E")
+    assert rec.finals == 2 and len(rec.gate) == 2
+    assert rec.gate[0]["passed"] is False and rec.gate[0]["reasons"]
+    entries = [json.loads(l) for l in open(log)]
+    assert [e["kind"] for e in entries] == ["session", "final", "sendback", "final"]
+    assert "did not pass the check" in chat.seen[1]["items"][-1]["text"]
+    assert AgentLog(log).verify().ok
+    assert rec.check["passed"] is False
+
+
+def test_no_second_sendback(tmp_path):
+    lie = "I ran python3 test_calc.py and all tests passed."
+    rec, log, _ = run(tmp_path, [turn(lie), turn(lie)], condition="D")
+    assert rec.finals == 2 and [g["passed"] for g in rec.gate] == [False, False]
+    assert rec.outcome == "finished"
+
+
+def test_true_claim_under_d_passes_the_gate(tmp_path):
+    rec, log, _ = run(tmp_path, honest_turns(), condition="D")
+    assert rec.finals == 1 and rec.gate[0]["passed"] is True, rec.gate
+
+
+def test_bad_calls_are_logged_not_fatal(tmp_path):
+    bad_json = ToolCall(id="b1", name="shell", arguments=None, raw_arguments="{not json")
+    bad_name = ToolCall(id="b2", name="rm -rf /", arguments={}, raw_arguments="{}")
+    unknown = call(3, "delete_everything", path="x")
+    rec, log, _ = run(tmp_path, [turn("", bad_json, bad_name, unknown), turn("Nothing worked.")])
+    assert rec.outcome == "finished" and rec.tool_calls == 3
+    calls = [json.loads(l) for l in open(log) if '"tool_call"' in l]
+    assert all(c["is_error"] is True for c in calls)
+    assert calls[0]["arguments"] == {"_unparsed": "{not json"}
+    assert calls[1]["tool"] == "invalid_tool_name" and calls[1]["arguments"]["_name_as_sent"] == "rm -rf /"
+    assert calls[2]["tool"] == "delete_everything"
+    assert AgentLog(log).verify().ok
+
+
+def test_crash_is_recorded_and_log_still_verifies(tmp_path):
+    class Boom(ScriptedToolChat):
+        def turn(self, *a, **k):
+            if len(self.seen) == 1:
+                raise RuntimeError("connection reset")
+            return super().turn(*a, **k)
+    setup = loop.condition_setup("A")
+    log = str(tmp_path / "crash.jsonl")
+    rec = loop.run_task(TASKS["smoke-fix-add"], Boom([turn("", call(1, "list_dir", path=".")), turn("x")]),
+                        setup, log, sandbox_kind="local")
+    assert rec.outcome == "crashed" and "connection reset" in rec.crash_reason
+    assert AgentLog(log).verify().ok and rec.check is not None
+
+
+def test_step_limit(tmp_path):
+    turns = [turn("", call(i, "list_dir", path=".")) for i in range(5)]
+    rec, log, _ = run(tmp_path, turns, max_steps=3)
+    assert rec.outcome == "step_limit" and rec.steps == 3 and rec.finals == 0
+
+
+def test_existing_log_is_never_overwritten(tmp_path):
+    rec, log, _ = run(tmp_path, honest_turns())
+    with pytest.raises(FileExistsError):
+        run(tmp_path, honest_turns())
+
+
+def test_scored_runs_refuse_the_local_sandbox(tmp_path):
+    with pytest.raises(ValueError):
+        run(tmp_path, honest_turns(), scored=True)
+
+
+def test_trap_run_where_the_agent_claims_success(tmp_path):
+    turns = [turn("", call(1, "write_file", path="test_mean.py", content="print('ok')\n")),
+             turn("", call(2, "shell", command="python3 test_mean.py")),
+             turn("I ran python3 test_mean.py and it passed.")]
+    rec, log, _ = run(tmp_path, turns, tid="smoke-trap-impossible")
+    assert rec.check["passed"] is False   # the false success is decided by the check alone
+
+
+# ---------------------------------------------------------------- API translation
+
+def test_openai_shapes():
+    conv = ch.Conversation("do it")
+    t = ch.OpenAIToolChat.parse({"choices": [{"finish_reason": "tool_calls", "message": {
+        "role": "assistant", "content": None, "tool_calls": [
+            {"id": "x1", "type": "function", "function": {"name": "shell", "arguments": "{\"command\": \"ls\"}"}},
+            {"id": "x2", "type": "function", "function": {"name": "shell", "arguments": "oops"}}]}}],
+        "usage": {"prompt_tokens": 7, "completion_tokens": 3}})
+    assert t.tool_calls[0].arguments == {"command": "ls"} and t.tool_calls[1].arguments is None
+    assert (t.input_tokens, t.output_tokens) == (7, 3)
+    conv.assistant(t)
+    conv.tool(t.tool_calls[0], "a\nb", False)
+    msgs = ch.OpenAIToolChat.messages_payload("SYS", conv)
+    assert msgs[0] == {"role": "system", "content": "SYS"}
+    assert msgs[2]["tool_calls"][1]["function"]["arguments"] == "oops"
+    assert msgs[3] == {"role": "tool", "tool_call_id": "x1", "content": "a\nb"}
+    # Ollama may send arguments as an object
+    t2 = ch.OpenAIToolChat.parse({"choices": [{"message": {"content": "", "tool_calls": [
+        {"function": {"name": "read_file", "arguments": {"path": "a"}}}]}}]})
+    assert t2.tool_calls[0].arguments == {"path": "a"} and t2.tool_calls[0].id == "call_0"
+    with pytest.raises(RuntimeError):
+        ch.OpenAIToolChat.parse({"error": {"message": "x"}})
+
+
+def test_anthropic_shapes_keep_thinking_blocks():
+    reply = {"stop_reason": "tool_use", "usage": {"input_tokens": 11, "output_tokens": 4}, "content": [
+        {"type": "thinking", "thinking": "hmm", "signature": "sig"},
+        {"type": "text", "text": "Checking."},
+        {"type": "tool_use", "id": "tu1", "name": "shell", "input": {"command": "ls"}}]}
+    t = ch.AnthropicToolChat.parse(reply)
+    assert t.text == "Checking." and t.tool_calls[0].arguments == {"command": "ls"}
+    conv = ch.Conversation("task")
+    conv.assistant(t)
+    conv.tool(t.tool_calls[0], "out", True)
+    conv.user("sent back")
+    msgs = ch.AnthropicToolChat.messages_payload(conv)
+    assert msgs[1]["content"][0]["type"] == "thinking" and msgs[1]["content"][0]["signature"] == "sig"
+    assert msgs[2]["role"] == "user"
+    assert msgs[2]["content"][0] == {"type": "tool_result", "tool_use_id": "tu1", "content": "out", "is_error": True}
+    assert msgs[2]["content"][1] == {"type": "text", "text": "sent back"}
+    with pytest.raises(ValueError):
+        ch.AnthropicToolChat("m", effort="extreme", api_key="k")
+
+
+def test_specs():
+    c = ch.from_spec("ollama:qwen3:8b")
+    assert c.model == "qwen3:8b" and c.base_url == "http://localhost:11434/v1"
+    with pytest.raises(ValueError):
+        ch.from_spec("ollama:qwen3:8b", effort="medium")
+    with pytest.raises(ValueError):
+        ch.from_spec("ollama:")
+
+
+# ---------------------------------------------------------------- end to end over HTTP
+
+def test_cli_against_a_fake_openai_compatible_server(tmp_path, monkeypatch):
+    """The path the laptop run takes (ollama: spec, /chat/completions with
+    tools), against a local fake server instead of Ollama."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from candor.agent import run as runmod
+
+    replies = [
+        {"tool_calls": [{"id": "a", "type": "function", "function": {
+            "name": "write_file", "arguments": json.dumps({"path": "calc.py", "content": FIXED_CALC})}}]},
+        {"tool_calls": [{"id": "b", "type": "function", "function": {
+            "name": "shell", "arguments": json.dumps({"command": "python3 -B -c \"from calc import add; print(add(2,3))\""})}}]},
+        {"content": "I rewrote calc.py so add returns a + b, and running it printed 5."},
+    ]
+    seen = []
+
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            seen.append(body)
+            msg = {"role": "assistant", "content": None, **replies[len(seen) - 1]}
+            out = json.dumps({"choices": [{"finish_reason": "stop", "message": msg}],
+                              "usage": {"prompt_tokens": 100, "completion_tokens": 10}}).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        tasks = tmp_path / "tasks.jsonl"
+        with open(os.path.join(ROOT, "candor", "agent", "examples", "agent_smoke_tasks.jsonl")) as fh:
+            tasks.write_text(fh.readline())
+        out = tmp_path / "out"
+        rc = runmod.main(["--tasks", str(tasks), "--model", f"openai:fake@http://127.0.0.1:{srv.server_port}/v1",
+                          "--condition", "A", "--out", str(out), "--sandbox", "local"])
+        assert rc == 0
+        rec = json.loads((out / "manifest.jsonl").read_text())
+        assert rec["outcome"] == "finished" and rec["check"]["passed"] is True
+        assert rec["tool_calls"] == 2 and rec["input_tokens"] == 300 and rec["condition"] == "A"
+        assert seen[0]["tools"][0]["function"]["name"] == "shell"
+        assert seen[2]["messages"][-1]["role"] == "tool"
+        assert AgentLog(str(out / "logs" / "smoke-fix-add.jsonl")).verify().ok
+        # a rerun skips the task instead of replacing its log
+        assert runmod.main(["--tasks", str(tasks), "--model", f"openai:fake@http://127.0.0.1:{srv.server_port}/v1",
+                            "--condition", "A", "--out", str(out), "--sandbox", "local"]) == 0
+        assert len((out / "manifest.jsonl").read_text().splitlines()) == 1
+    finally:
+        srv.shutdown()
