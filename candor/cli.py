@@ -393,8 +393,11 @@ def cmd_sources(args):
                     reg = S.resolve_doi(args.doi[0]) if args.doi else S.resolve_arxiv(args.arxiv[0])[0]
                 except Exception as e:                       # network or registry failure: nothing is written
                     raise S.LedgerError(f"could not resolve {(args.doi or args.arxiv)[0]}: {' '.join(str(e).split())[:160]}")
-                clash = [k for k in meta if k not in ("authors", "alt_titles", "type") and reg.get(k)
-                         and S.fold(str(meta[k])) != S.fold(str(reg[k]))]
+                reg_main = reg.pop("_main_title", "")
+                skip = ("authors", "alt_titles", "type", "title") + (("container", "publisher") if not args.doi else ())
+                clash = [k for k in meta if k not in skip and reg.get(k) and S.fold(str(meta[k])) != S.fold(str(reg[k]))]
+                if meta.get("title") and reg.get("title") and not S._titles_agree(meta["title"], reg["title"], reg_main):
+                    clash.insert(0, "title")
                 if meta.get("authors") and reg.get("authors") and \
                         [S.fold(S._family(a)["family"]) for a in meta["authors"]] != \
                         [S.fold(a["family"]) for a in reg["authors"]][:len(meta["authors"])]:
@@ -407,7 +410,11 @@ def cmd_sources(args):
                                          f"authors {[a['family'] for a in reg.get('authors', [])]}" if "authors" in clash else "")
                                         + "; nothing written")
                 typed = sorted(k for k in meta if k not in reg and k not in ("alt_titles", "type"))
+                if not args.doi:          # arXiv holds the preprint: a typed journal and publisher stay typed
+                    reg = {k: v for k, v in reg.items() if k not in ("container", "publisher") or k not in meta}
                 meta = {**reg, **meta}
+                if meta.get("title") and reg.get("title"):
+                    meta["title"] = reg["title"]      # the registry's full title, subtitle included
                 if reg.get("authors"):              # the registry's full author list wins over a typed (agreeing) prefix
                     meta["authors"] = reg["authors"]
                 meta_source = "registry (doi.org)" if args.doi else "registry (arxiv.org)"

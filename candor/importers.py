@@ -210,7 +210,7 @@ def parse_bibtex(text):
                 raise ImportError_(f"{key}: cannot read a field near {text[i:i + 30]!r}")
             und = []
             v, i = _bib_value(text, i + f.end(), strings, und)
-            fields[f.group(1).lower()] = v
+            fields.setdefault(f.group(1).lower(), v)            # BibTeX uses a field's first value
             if und:
                 fields.setdefault("\0undefined", []).extend(f"{f.group(1).lower()} = {w}" for w in und)
         recs.append((key, kind, fields))
@@ -239,6 +239,8 @@ def _split_names(s):
         cur += c
         i += 1
     out.append(cur)
+    if out and re.search(r"\s+and\s*$", out[-1], re.I):
+        out[-1] = re.sub(r"\s+and\s*$", "", out[-1], flags=re.I)
     names, partial = [], False
     for x in (x.strip() for x in out):
         if not x:
@@ -327,9 +329,9 @@ _ORG_RE = re.compile(r"\b(?:organi[sz]ation|commission|academ(?:y|ies)|agency|co
 def _is_org(name):
     """A name that reads as an organisation: an organisation word in a name of three or more words, a
     company form (Inc., Ltd, LLC), or ' and ' joining parts of a name of three or more words."""
-    words = name.replace(",", " ").split()
+    head = name.split(",")[0].split()
     return bool(re.search(r"\b(?:inc|ltd|llc|gmbh)\b\.?", name, re.I)) or \
-        (len(words) >= 3 and (bool(_ORG_RE.search(name)) or " and " in f" {name} "))
+        (len(head) >= 2 and bool(_ORG_RE.search(" ".join(head))))
 
 
 def _year(s):
@@ -337,7 +339,7 @@ def _year(s):
     'June 2015', '1 Jun. 2015'. A decade ('1890s'), a guess ('c. 1850', '1850?'), a range ('2019--2020') or
     words around it ('in press, 2027') give no year, so nothing is read into a date."""
     t = " ".join(str(s if s is not None else "").split())
-    m = re.fullmatch(r"(1\d\d\d|20\d\d)(?:[-/](?:\d{1,2}(?:[-/]\d{1,2})?)?/*(?:[ T][\d:.+\-Z]*)?)?|"
+    m = re.fullmatch(r"(1\d\d\d|20\d\d)(?:[-/](?:(?:0?[1-9]|1[0-2])(?:[-/]\d{1,2})?)?/*(?:[ T][\d:.+\-Z]*)?)?|"
                      r"(?:\d{1,2}\s+)?" + _MONTH_WORDS + r"\s+(1\d\d\d|20\d\d)", t, re.I)
     return (m.group(1) or m.group(2)) if m else ""
 
@@ -358,6 +360,7 @@ def _arxiv_of(fields):
 
 
 _RAW_FIELDS = ("doi", "url", "eprint", "isbn", "file", "archiveprefix", "eprinttype")
+_PART_KINDS = ("inbook", "incollection", "inproceedings", "conference", "inreference")
 _USED_BIB = {"title", "year", "date", "journal", "journaltitle", "booktitle", "volume", "number", "issue", "pages",
              "publisher", "school", "institution", "doi", "url", "eprint", "archiveprefix", "eprinttype",
              "primaryclass", "isbn", "file",
@@ -377,8 +380,11 @@ def bibtex_to_entries(text):
         authors = [bib_name(n) for n in names]
         notes = []
         bad_names = [n for n, a in zip(names, authors) if not a["family"].strip()]
-        if not authors and f.get("editor"):
-            notes.append("editors are not imported as authors (the ledger records authors only)")
+        if f.get("editor"):
+            notes.append("editors are not imported (the ledger records authors only)")
+        if d.get("number") and kind not in ("article", "techreport", "report", "standard"):
+            notes.append(f"its number {d['number']!r} has no place in the ledger for this kind of work and was not "
+                         "imported")
         container = d.get("journal") or d.get("journaltitle") or d.get("booktitle") or ""
         ids = {}
         if d.get("doi"):
@@ -386,7 +392,9 @@ def bibtex_to_entries(text):
         ax = _arxiv_of({**d, "doi": d.get("doi", "")})
         if ax:
             ids["arxiv"] = [ax]
-        if d.get("isbn"):
+        if d.get("isbn") and kind in _PART_KINDS:
+            notes.append("its ISBN is the volume's, not the part's own, so it was not imported as its identifier")
+        elif d.get("isbn"):
             ids["isbn"] = isbns_in(d["isbn"])
         if d.get("url"):
             ids["url"] = d["url"].split()
@@ -440,7 +448,7 @@ def _bib_files(v):
 _USED_RIS = {"TY", "ER", "ID", "AU", "A1", "A2", "ED", "TI", "T1", "CT", "T2", "T3", "JO", "JF", "JA", "BT", "PY", "Y1",
              "DA", "VL", "IS", "M1", "SP", "EP", "PB", "DO", "M3", "SN", "UR", "L1", "L4",
              # a library's own bookkeeping, not part of a reference
-             "AB", "N2", "KW", "DB", "DP", "LA", "AN", "Y2", "ST", "J2", "C1", "C2", "RN"}
+             "AB", "N2", "KW", "DB", "DP", "LA", "AN", "Y2", "ST", "J2", "C2", "RN"}
 _RIS_TYPES = {"JOUR": "article-journal", "JFULL": "article-journal", "MGZN": "article-magazine",
               "NEWS": "article-newspaper", "BOOK": "book", "EBOOK": "book", "EDBOOK": "book", "CHAP": "chapter",
               "ECHAP": "chapter", "CONF": "paper-conference", "CPAPER": "paper-conference", "RPRT": "report",
@@ -490,6 +498,9 @@ def ris_to_entries(text):
             if re.fullmatch(r"et\.?\s*al\.?|others", a, re.I):
                 partial = True
                 continue
+            m_etal = re.match(r"^(.*?)[,\s]+et\.?\s*al\.?$", a, re.I)
+            if m_etal:
+                partial, a = True, m_etal.group(1).strip()
             org = _is_org(a)
             if "," in a and not org:                 # RIS: Lastname, Firstname, Suffix
                 bits = [x.strip() for x in a.split(",")]
@@ -497,7 +508,7 @@ def ris_to_entries(text):
                 if len(bits) > 2 and bits[2]:
                     name["suffix"] = ", ".join(bits[2:])
             elif a:
-                m = None if org else re.fullmatch(r"([A-Z][^\s,]+)\s+((?![IVX]+$)[A-Z]{1,3})", a)
+                m = None if org else re.fullmatch(r"([A-Z][a-z][^\s,]*)\s+((?![IVX]+$)[A-Z]{1,3})", a)
                 name = {"family": m.group(1), "given": m.group(2)} if m else {"family": a, "given": ""}
                 # 'Pemberton JA' is a family name and initials; anything else without a comma is kept whole
                 # (an organisation, or a name the export did not split): where a given name ends is not guessed
@@ -516,7 +527,7 @@ def ris_to_entries(text):
                 break
         if doi:
             ids["doi"] = [doi]
-        for sn in g.get("SN") or []:
+        for sn in (g.get("SN") or []) if ty not in ("CHAP", "ECHAP", "CONF", "CPAPER") else []:
             for x in isbns_in(sn):
                 if len(re.sub(r"[^0-9Xx]", "", x)) in (10, 13) and not re.fullmatch(r"\d{4}-\d{3}[\dXx]", x.strip()):
                     ids.setdefault("isbn", []).append(x)
@@ -540,7 +551,7 @@ def ris_to_entries(text):
             ids["report"] = [first("IS", "M1")]
         series_first = ty in ("BOOK", "EBOOK", "EDBOOK", "RPRT", "GOVDOC", "STAND", "THES")
         meta = {"title": first("TI", "T1", "CT"), "authors": authors, "year": _year(first("PY", "Y1", "DA")),
-                "container": first("JO", "JF", "JA") if series_first else first("T2", "JO", "JF", "JA", "BT"),
+                "container": first("JF", "JO", "JA") if series_first else first("T2", "JF", "JO", "JA", "BT"),
                 "volume": first("VL"),
                 "issue": first("IS") if ty not in ("RPRT", "GOVDOC", "STAND") else "",
                 "pages": f"{sp}-{ep}" if sp and ep else sp, "publisher": first("PB"),
@@ -552,7 +563,8 @@ def ris_to_entries(text):
         ystr = first("PY", "Y1", "DA")
         if ystr and not meta.get("year"):
             notes.append(f"its date {ystr!r} is not plainly a year, so no year was imported")
-        unplaced = sorted(t for t in g if t not in _USED_RIS)
+        unplaced = sorted(t for t in g if t not in _USED_RIS
+                          or (t == "M1" and ty not in ("RPRT", "GOVDOC", "STAND")) or (t == "A1" and g.get("AU")))
         if series_first and first("T2", "T3"):
             unplaced.append("T2/T3 (series)")
         if unplaced:
@@ -605,7 +617,11 @@ _USED_CSL = {"id", "type", "title", "author", "editor", "issued", "container-tit
 
 def _csl_year(d):
     if isinstance(d, dict):
+        if d.get("circa"):
+            return ""                        # an approximate date gives no year
         parts = d.get("date-parts")
+        if isinstance(parts, list) and len(parts) > 1:
+            return ""                        # a range gives no single year
         if isinstance(parts, list) and parts and isinstance(parts[0], list) and parts[0]:
             return _year(parts[0][0])
         return _year(d.get("raw") or d.get("literal") or "")
@@ -659,8 +675,15 @@ def csl_to_entries(text):
         unplaced = sorted(k for k in it if k not in _USED_CSL)
         if unplaced:
             notes.append("fields the ledger has no place for were not imported: " + ", ".join(unplaced))
-        if not authors and it.get("editor"):
-            notes.append("editors are not imported as authors (the ledger records authors only)")
+        if it.get("editor"):
+            notes.append("editors are not imported (the ledger records authors only)")
+        if _txt(it.get("number")) and it.get("type") not in ("report", "standard"):
+            notes.append(f"its number {_txt(it.get('number'))!r} has no place in the ledger for this kind of work and "
+                         "was not imported")
+        if it.get("type") in ("chapter", "paper-conference", "entry", "entry-encyclopedia", "entry-dictionary") \
+                and ids.get("isbn"):
+            ids.pop("isbn")
+            notes.append("its ISBN is the volume's, not the part's own, so it was not imported as its identifier")
         if it.get("author") and not isinstance(it.get("author"), list):
             notes.append("its author field is not a list of names, so no author was imported")
         if it.get("issued") and not _csl_year(it.get("issued")):

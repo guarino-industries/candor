@@ -2214,6 +2214,58 @@ def test_import():
         check("import R3 minor: make_key turns \u00d0 into D", I.make_key({"meta": {"authors": [{"family": "\u00d0orevic"}],
                                                                                 "year": "2011"}}, set()) == "dorevic2011")
 
+        L25 = os.path.join(d, "l25.jsonl")
+        _cli(["sources", "add", "--ledger", L25, "--key", "man1", "--title", "Flux in pipes", "--author", "Moss, Ann",
+              "--year", "2014"])
+        Path(d, "thin.ris").write_text("TY  - JOUR\nAU  - Moss, Ann\nTI  - Flux in pipes\nPY  - 2014\nT2  - Journal of Invented Heat\n"
+                                       "VL  - 4\nSP  - 1\nEP  - 9\nER  - \nTY  - CONF\nAU  - Moss, Ann\nTI  - Flux in pipes\n"
+                                       "PY  - 2014\nT2  - Proc. Invented Conf.\nSP  - 3\nER  - \n")
+        code, out, err = _cli(["sources", "import", "--ledger", L25, str(Path(d, "thin.ris"))])
+        check("import R4 C1: records adding details to a thin entry are refused with the added details named, not skipped",
+              code == 1 and out.count("REFUSED") == 2 and "only in the export" in out
+              and len(S.Ledger.load(L25).entries) == 1, out + err)
+        Path(d, "ch.bib").write_text("@incollection{pell_a_2011, title={Chapter A}, author={Pell, Ida}, year={2011}, "
+                                     "booktitle={The Volume}, isbn={978-0-306-40615-7}}\n"
+                                     "@incollection{rook_b_2011, title={Chapter B}, author={Rook, Bo}, year={2011}, "
+                                     "booktitle={The Volume}, isbn={978-0-306-40615-7}}\n")
+        L26 = os.path.join(d, "l26.jsonl")
+        code, out, err = _cli(["sources", "import", "--ledger", L26, str(Path(d, "ch.bib"))])
+        check("import R4 M2: chapters sharing their volume's ISBN are both added (the ISBN is the volume's, and said so)",
+              code == 0 and len(S.Ledger.load(L26).entries) == 2 and "volume's" in out, out + err)
+        Path(d, "two.bib").write_text("@misc{site_page_2020, title={A page}, author={Lark, Ivy}, year={2020}, "
+                                      "url={https://e.example/p}}\n@article{mag_2018, title={A column}, author={Wren, Ola}, "
+                                      "year={2018}, journal={Invented Monthly}}\n@techreport{epa15, title={Air report}, "
+                                      "author={{US EPA}}, year={2015}, institution={US EPA}}\n")
+        Path(d, "two.ris").write_text("TY  - ELEC\nAU  - Lark, Ivy\nTI  - A page\nPY  - 2020\nUR  - https://e.example/p\nER  - \n"
+                                      "TY  - MGZN\nAU  - Wren, Ola\nTI  - A column\nPY  - 2018\nT2  - Invented Monthly\nER  - \n"
+                                      "TY  - RPRT\nAU  - US EPA\nTI  - Air report\nPY  - 2015\nPB  - US EPA\nER  - \n")
+        L27 = os.path.join(d, "l27.jsonl")
+        _cli(["sources", "import", "--ledger", L27, str(Path(d, "two.bib"))])
+        code, out, err = _cli(["sources", "import", "--ledger", L27, str(Path(d, "two.ris"))])
+        check("import R4 M3/M4: the same library exported as RIS after BibTeX is all duplicates (types, an acronym name)",
+              code == 0 and out.count("DUPLICATE") == 3 and len(S.Ledger.load(L27).entries) == 3, out + err)
+        r4 = {n: I.ris_to_entries(f"TY  - JOUR\nAU  - {n}\nTI  - x\nER  - \n")[0]["meta"]["authors"][0] for n in
+              ("US EPA", "NASA JPL", "Service, Robert W.", "Board, Anna Marie")}
+        check("import R4 M4: acronyms are kept whole; a person whose surname is an organisation word is a person",
+              r4["US EPA"]["family"] == "US EPA" and r4["NASA JPL"]["family"] == "NASA JPL"
+              and r4["Service, Robert W."] == {"family": "Service", "given": "Robert W."}
+              and r4["Board, Anna Marie"]["given"] == "Anna Marie", r4)
+        check("import R4 minor: '2019/20', '2019-20' and a CSL circa or range give no year; ISO months do",
+              I._year("2019/20") == "" and I._year("2019-20") == "" and I._year("2019-11") == "2019"
+              and I.csl_to_entries('[{"title":"T","issued":{"date-parts":[[1850]],"circa":true}}]')[0]["meta"].get("year") is None
+              and I.csl_to_entries('[{"title":"T","issued":{"date-parts":[[2019],[2020]]}}]')[0]["meta"].get("year") is None)
+        bd = I.bibtex_to_entries("@book{b, title={First}, title={Second}, author={Pell, P. and}, editor={Ed, E}, "
+                                 "number={3}, year={2001}}")[0]
+        check("import R4 minor: a repeated field keeps its first value, a trailing 'and' is dropped, editors and a book's "
+              "number are named", bd["meta"]["title"] == "First" and bd["meta"]["authors"] == [{"family": "Pell", "given": "P."}]
+              and "editors" in " ".join(bd["notes"]) and "number" in " ".join(bd["notes"]), bd)
+        rj = I.ris_to_entries("TY  - JOUR\nAU  - Smith, J. et al.\nTI  - x\nJO  - J. Inv.\nJF  - Journal of Invention\n"
+                              "M1  - 7\nC1  - c\nER  - \n")[0]
+        check("import R4 minor: RIS 'et al.' in a name, the full journal over its abbreviation, M1 and C1 named",
+              rj["meta"]["authors"] == [{"family": "Smith", "given": "J."}] and rj["meta"].get("authors_partial")
+              and rj["meta"]["container"] == "Journal of Invention" and "C1" in " ".join(rj["notes"])
+              and "M1" in " ".join(rj["notes"]), rj)
+
         # registry lookups, stubbed: nothing goes to the network
         def fail(*a, **k):
             raise AssertionError("network used")
@@ -2324,6 +2376,24 @@ def test_import():
                                    resolve=True, fetch_doi=lambda doi: reg)
             check("import --resolve R3 minor: 'Lia B.' and 'Lia' are not named as different given names",
                   res[0][1] == "added" and "given name" not in res[0][2], res)
+            regc = {**regs, "type": "journal-article", "container-title": "Heat Transfer Letters", "publisher": "Real Pub"}
+            L28 = os.path.join(d, "l28.jsonl")
+            pt2 = pt.replace("@article{pt,", "@article{pt2,").replace("journal=", "journal=")
+            res1 = S.import_entries(S.Ledger.load(L28), I.bibtex_to_entries(pt2), "bibtex", resolve=True,
+                                    fetch_doi=lambda doi: regc)
+            res2 = S.import_entries(S.Ledger.load(L28), I.bibtex_to_entries(pt2), "bibtex")
+            check("import R4 M1: re-importing an export after a --resolve import is a duplicate (registry type, subtitle)",
+                  res1[0][1] == "added" and res2[0][1] == "duplicate"
+                  and S.Ledger.load(L28).entries["pt2"]["meta"]["type"] == "article-journal", (res1, res2))
+            atom3 = atom.replace("<name>Ada Hartwell</name>", "<name>Maria Garcia Lopez</name>")
+            gl = ("TY  - RPRT\nAU  - Garcia Lopez, Maria\nTI  - Loop\nPY  - 2016\nUR  - https://arxiv.org/abs/1602.00001\n"
+                  "ER  - \n")
+            L29 = os.path.join(d, "l29.jsonl")
+            res = S.import_entries(S.Ledger.load(L29), I.ris_to_entries(gl), "ris", resolve=True,
+                                   fetch_arxiv=lambda a: atom3)
+            check("import --resolve R4 minor: an arXiv name agrees when the export's family name ends it; the export's "
+                  "split is kept", res[0][1] == "added" and S.Ledger.load(L29).entries[res[0][0]]["meta"]["authors"][0]
+                  == {"family": "Garcia Lopez", "given": "Maria"}, res)
             S._fetch_arxiv = lambda a, timeout=20: atom
             code, out, err = _cli(["sources", "add", "--ledger", os.path.join(d, "l8.jsonl"), "--key", "hart16",
                                    "--arxiv", "1602.00001", "--resolve"])
