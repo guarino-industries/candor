@@ -271,8 +271,9 @@ def drop_homonym(raw):
 
 
 def _homonym_note(dropped):
-    return ("DBLP's number after " + ", ".join(f"{n!r} ({x})" for n, x in dropped) + " tells apart people of "
-            "one name and is no part of the name, so it was left out")
+    return ("the number after " + ", ".join(f"{n!r} ({x})" for n, x in dropped) + " has the form DBLP uses to tell "
+            "apart people of one name, so it was left out; if it is part of the name (an organisation's, say), amend "
+            "the entry")
 
 
 def bib_name(raw):
