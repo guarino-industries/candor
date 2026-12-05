@@ -662,13 +662,25 @@ def _cite_record(args, S):
     if args.file:
         recorded = {c.text for c in cites if c.kind == "cite-key"}
         in_source = []
-        for f in [Path(args.file)] + [Path(x) for x in args.also] + [f for f in tex_sources[1:]]:
-            try:
-                t = f.read_text(encoding="utf-8-sig")
-            except (OSError, UnicodeDecodeError):
-                continue
-            in_source += [(f.name, c.text) for c in S.check_text(led, t, latex=True if f.suffix.lower() == ".tex" else None)
-                          if c.kind == "cite-key"]
+        pandoc_recs = [r for r in args.record if Path(r).suffix.lower() == ".json"]
+        try:
+            read_args = S.check_read_args(args.read_arg)
+        except S.LedgerError as e:
+            print(f"candor cite: {e}", file=sys.stderr)
+            raise SystemExit(2)
+        src_doc = S.source_doc([args.file] + list(args.also), read_args) if pandoc_recs else None
+        if src_doc is not None:                      # pandoc's own reading: no comments, code or verbatim text
+            in_source = [(Path(args.file).name, k) for k in S.source_keys(src_doc)]
+        else:
+            for f in [Path(args.file)] + [Path(x) for x in args.also] + [f for f in tex_sources[1:]]:
+                try:
+                    t = f.read_text(encoding="utf-8-sig")
+                except (OSError, UnicodeDecodeError):
+                    continue
+                tex = f.suffix.lower() in (".tex", ".ltx")
+                in_source += [(f.name, c.text) for c in S.check_text(led, S.strip_latex_inert(t) if tex else t,
+                                                                         latex=True if tex else None)
+                              if c.kind == "cite-key"]
         for name, k in dict.fromkeys(in_source):
             if k not in recorded and k != "*":
                 c = S.Citation(k, "cite-key", 0, S.CONTRADICTED,
@@ -676,24 +688,23 @@ def _cite_record(args, S):
                                "other inputs, or the source changed since; compile again")
                 side.append(c)
                 print(f"  CONTRADICTED (key, {name}) {k}  -- {c.reason}")
-        for r in [r for r in args.record if Path(r).suffix.lower() == ".json"]:
-            want = S.source_cite_sequence([args.file] + list(args.also))
+        for r in pandoc_recs:
             try:
-                got = S.cite_sequence(json.loads(Path(r).read_text(encoding="utf-8")))
+                rec_doc = json.loads(Path(r).read_text(encoding="utf-8"))
             except (OSError, ValueError):
-                got = None
-            if want is None:
+                rec_doc = None
+            if src_doc is None or rec_doc is None:
                 c = S.Citation(Path(r).name, "build", 0, S.NOT_CHECKED,
-                               "pandoc could not read the source here, so the order of its citations was not compared "
-                               "with the record's")
-            elif got != want:
-                c = S.Citation(Path(r).name, "build", 0, S.CONTRADICTED,
-                               f"the source's citations ({len(want)}) differ from the record's ({len(got or [])}) in key, order, "
-                               "page, prefix or form: the record is not from this source as it is now (or the input "
-                               "files are in another order than pandoc was given them: --file first, then each --also "
-                               "in order); make it again")
+                               "pandoc could not read the source here, so its citations were not compared with the "
+                               "record's (give the reader options the record was made with by --read-arg)")
             else:
-                continue
+                diff = S.compare_cites(rec_doc, src_doc)
+                if not diff:
+                    continue
+                c = S.Citation(Path(r).name, "build", 0, S.CONTRADICTED,
+                               f"{diff}: the record is not from this source as it is now; make it again (if it is, "
+                               "give the input files in the order pandoc was given them, --file first, and the reader "
+                               "options it was given, such as -f or --file-scope, with --read-arg)")
             side.append(c)
             print(f"  {c.label.upper()} (build) {c.text}  -- {c.reason}")
     if args.json:
@@ -710,18 +721,31 @@ def _cite_record(args, S):
     bad += S.blocking(side, require_read=args.require_read, strict=args.strict or args.keys_only)
     if bad:
         raise SystemExit(1)
+    protected = {Path(p).resolve() for p in [args.ledger, str(args.ledger) + ".head", *args.record, *(args.bib or []),
+                                             *([args.file] if args.file else []), *args.also, *args.output]}
+    protected |= {Path(p).resolve() for p in (srcs if args.file else [])}
+    written = {}
     try:
-        for out in args.render:                      # every output's options are checked before any is written
+        for out in args.render:                      # every output is checked before any is written
             S.check_render_args(args.pandoc_arg, out)
-    except S.LedgerError as e:
+            o = Path(out).resolve()
+            if o in protected or o.suffix.lower() in (".jsonl", ".head", ".bib", ".bbl", ".aux", ".tex", ".md", ".json", ".yaml",
+                                                                     ".yml", ".csl", ".bst", ".sty", ".cls", ".ltx", ".log"):
+                if o in protected or (o.exists() and not Path(str(o) + ".candor.json").exists()):
+                    raise S.LedgerError(f"{out} is the ledger, a record, a source or a bibliography file (or an "
+                                        "existing file of that kind); --render will not write over it")
+            if not o.parent.is_dir():
+                raise S.LedgerError(f"{out}: no such folder")
+        for out in args.render:                      # written beside the target, then all moved into place
+            tmp = Path(out).resolve().with_name(".candor-render-" + Path(out).name)
+            written[out] = (tmp, S.render_record(pandoc_rec[0], tmp, S.check_render_args(args.pandoc_arg, out)))
+    except (S.LedgerError, OSError, IndexError) as e:
+        for tmp, _ in written.values():
+            tmp.unlink(missing_ok=True)
         print(f"candor cite: {e}", file=sys.stderr)
         raise SystemExit(2)
-    for out in args.render:
-        try:
-            h = S.render_record(pandoc_rec[0], out, S.check_render_args(args.pandoc_arg, out))
-        except (S.LedgerError, OSError, IndexError) as e:
-            print(f"candor cite: {e}", file=sys.stderr)
-            raise SystemExit(2)
+    for out, (tmp, h) in written.items():
+        os.replace(tmp, Path(out).resolve())
         seal = {"output": Path(out).name, "sha256": h, "pandoc_args": args.pandoc_arg,
                 "record": os.path.relpath(Path(pandoc_rec[0]).resolve(), Path(out).resolve().parent),
                 "keys": sorted({c.key for c in cites if getattr(c, "key", None)}),
@@ -874,6 +898,9 @@ def build_parser():
     pcite.add_argument("--render", action="append", default=[],
                        help="with a Pandoc --record: after the check passes, write this output (any format pandoc writes, "
                             "by its extension) from the checked record, with a seal file beside it")
+    pcite.add_argument("--read-arg", dest="read_arg", action="append", default=[],
+                       help="with a Pandoc record: a reader option it was made with (-f=FORMAT, --file-scope, "
+                            "--metadata-file=FILE, -M=KEY:VALUE), so the source is read the same way")
     pcite.add_argument("--pandoc-arg", dest="pandoc_arg", action="append", default=[],
                        help="with --render: an option passed to pandoc for the output (-s, --toc, --css=...)")
     pcite.add_argument("--also", action="append", default=[],

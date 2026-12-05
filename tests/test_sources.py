@@ -1041,9 +1041,9 @@ def test_compiled_record():
     from candor import citestyles as C
     # These tests run without TeX or pandoc: the fresh BibTeX and pandoc runs the check makes are replaced by
     # ones that agree with the files written here. test_record_real_tools runs the real programs when present.
-    orig = (S._rerun_bibtex, S._rerun_citeproc, S.render_record, S.source_cite_sequence)
-    S.source_cite_sequence = lambda files: None if not files else S.cite_sequence(   # the synthetic sources hold
-        json.load(open(Path(files[0]).with_suffix(".json")))) if Path(files[0]).with_suffix(".json").exists() else None  # no text
+    orig = (S._rerun_bibtex, S._rerun_citeproc, S.render_record, S.source_doc)
+    S.source_doc = lambda files, read_args=(): (json.load(open(Path(files[0]).with_suffix(".json")))   # the synthetic
+                                                if Path(files[0]).with_suffix(".json").exists() else None)  # sources hold no text
     S.render_record = lambda rec, out, args=(): (Path(out).write_text("output\n"), S.sha256_file(out))[1]
     S._rerun_bibtex = lambda led, root, tree: (Path(root).with_suffix(".bbl").read_text(), "")
     S._rerun_citeproc = lambda led, rec, src: (S._refs_div(json.load(open(rec))), "")
@@ -1348,7 +1348,7 @@ def test_compiled_record():
         os.utime(Path(d, "m2.tex"), (1000, 1000))
         code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, "m2.bcf")), "--file", str(Path(d, "m2.tex"))])
         check("record: a malformed .bcf is an input error", code == 2 and "not a readable .bcf" in err, err)
-        S._rerun_bibtex, S._rerun_citeproc, S.render_record, S.source_cite_sequence = orig
+        S._rerun_bibtex, S._rerun_citeproc, S.render_record, S.source_doc = orig
         # the source-text reader: forms round 4 found unread (best effort)
         keys = lambda t, **k: [(c.text, c.label) for c in S.check_text(led, t, **k) if c.kind == "cite-key"]
         for name, t, want in (("Pandoc in-text @key", "As @fakeman2020 says, flow stops.", "fakeman2020"),
@@ -1437,6 +1437,10 @@ def test_record_real_tools():
         code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, "ok", "p.aux")), "--file", str(Path(d, "ok", "p.tex"))])
         check("real R12 C4: a key in the source that the record does not hold is contradicted",
               code == 1 and "ghost2020" in out and "does not hold" in out, out + err)
+        inert = doc.replace("\\bibliographystyle", "\\verb|\\cite{ghost2020}| \\iffalse \\cite{ghost2021} \\fi "
+                                                     "\\bibliographystyle")
+        code, out, err = latex("inert", {"p.tex": inert, "refs.bib": built})
+        check("real R18 M2: \\verb and \\iffalse text holding a key does not count as a citation", code == 0, out + err)
         code, out, err = latex("m1", {"p.tex": doc, "refs.bib": built})
         old = Path(d, "m1", "p.pdf").read_bytes()
         subprocess.run(["pdflatex", "-interaction=nonstopmode", "p"], cwd=Path(d, "m1"), env=env, capture_output=True, timeout=180)
@@ -1614,7 +1618,7 @@ def test_record_real_pandoc():
                     code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
                                               str(Path(f, "p.md")), "--render", str(Path(f, "p7.html"))])
                     check("real R16: a source whose citations moved since the record (same keys) is contradicted",
-                          code3 == 1 and "differ from the record" in out3 and not Path(f, "p7.html").exists(), out3 + err3)
+                          code3 == 1 and "not from this source" in out3 and not Path(f, "p7.html").exists(), out3 + err3)
                     for what, new in (("a page added", src0.replace("[@vorland2012]", "[@vorland2012, p. 40]")),
                                       ("a prefix added", src0.replace("[@vorland2012]", "[contra @vorland2012]")),
                                       ("author suppressed", src0.replace("[@vorland2012]", "[-@vorland2012]")),
@@ -1625,12 +1629,47 @@ def test_record_real_pandoc():
                         code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
                                                   str(Path(f, "p.md")), "--render", str(Path(f, "p8.html"))])
                         check(f"real R17: a source changed since the record ({what}) is contradicted",
-                              code3 == 1 and "differ from the record" in out3 and not Path(f, "p8.html").exists(), out3 + err3)
+                              code3 == 1 and "not from this source" in out3 and not Path(f, "p8.html").exists(), out3 + err3)
                     Path(f, "p.md").write_text(src0)
                     os.utime(Path(f, "p.md"), (Path(f, "p.json").stat().st_mtime - 5,) * 2)
                     code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file",
                                               str(Path(f, "p.md")), "--render", str(Path(f, "p7.opml"))])
                     check("real R16: OPML output (drops text outside headings) is refused", code3 == 2, out3 + err3)
+                    g = Path(d, "r18")
+                    g.mkdir()
+                    shutil.copy(Path(f, "refs.json"), g)
+                    Path(g, "m.yaml").write_text("abstract: We follow [@vorland2012, p. 2].\n")
+                    Path(g, "p.md").write_text("---\nbibliography: refs.json\n---\nText [@vorland2012].\n\n"
+                                               "<!-- TODO add [@ghost2020] -->\n\nCode `[@ghost2020]`.\n\n```\n[@ghost2021]\n```\n")
+                    subprocess.run(["pandoc", "p.md", "--citeproc", "--metadata-file=m.yaml", "-t", "json", "-o", "p.json"],
+                                   cwd=g, capture_output=True, timeout=120, env={**os.environ, "HOME": d})
+                    base = ["cite", "--ledger", L, "--record", str(Path(g, "p.json")), "--file", str(Path(g, "p.md"))]
+                    code3, out3, err3 = _cli(base + ["--render", str(Path(g, "o.html"))])
+                    check("real R18 M1/M2: a faithful Pandoc paper with a cited --metadata-file, an HTML comment, code "
+                          "and a code block holding keys passes", code3 == 0, out3 + err3)
+                    code3, out3, err3 = _cli(base + ["--read-arg=--metadata-file=m.yaml", "--render", str(Path(g, "o2.html"))])
+                    check("real R18: with --read-arg the metadata file is read too, and the paper passes", code3 == 0, out3 + err3)
+                    for target in (L, L + ".head", str(Path(g, "p.md")), str(Path(g, "refs.json"))):
+                        before = Path(target).read_bytes() if Path(target).exists() else None
+                        code3, out3, err3 = _cli(base + ["--render", target, "--pandoc-arg=-t=plain"])
+                        check(f"real R18 M3: --render will not write over {Path(target).name}",
+                              code3 == 2 and (Path(target).read_bytes() if Path(target).exists() else None) == before,
+                              out3 + err3)
+                    code3, out3, err3 = _cli(base + ["--render", str(Path(g, "a.html")), "--render", str(Path(g, "nodir", "b.html"))])
+                    check("real R18 m3: when one output cannot be written, none is",
+                          code3 == 2 and not Path(g, "a.html").exists() and not Path(g, "a.html.candor.json").exists(),
+                          out3 + err3)
+                    for n in ("a.md", "b.md"):
+                        Path(g, n).write_text(f"Part {n} [@vorland2012].[^1]\n\n[^1]: Note {n}.\n")
+                    subprocess.run(["pandoc", "a.md", "b.md", "--file-scope", "--citeproc", "--bibliography=refs.json",
+                                    "-t", "json", "-o", "fs.json"], cwd=g, capture_output=True, timeout=120,
+                                   env={**os.environ, "HOME": d})
+                    code3, out3, err3 = _cli(["cite", "--ledger", L, "--record", str(Path(g, "fs.json")), "--file",
+                                              str(Path(g, "a.md")), "--also", str(Path(g, "b.md")), "--bib",
+                                              str(Path(g, "refs.json")), "--read-arg=--file-scope",
+                                              "--render", str(Path(g, "fs.html"))])
+                    check("real R18 m1: a --file-scope build passes when its reader option is given with --read-arg",
+                          code3 == 0, out3 + err3)
                     Lc = os.path.join(d, "amended.jsonl")
                     for suf in ("", ".head"):
                         if os.path.exists(L + suf):

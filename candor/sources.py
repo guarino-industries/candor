@@ -2238,22 +2238,92 @@ def cite_sequence(doc):
     return out
 
 
-def source_cite_sequence(files):
-    """The citation keys pandoc itself reads from the source files (without citeproc), in order, or None
-    when pandoc is not installed or cannot read them."""
+_READ_OK = {"-f": True, "--from": True, "-r": True, "--read": True, "--file-scope": False, "--metadata-file": True,
+            "-M": True, "--metadata": True}
+
+
+def check_read_args(args):
+    """The reader options a Pandoc record was made with (--read-arg), from a short list written out in full:
+    the input format, --file-scope, and metadata given on the command line. Returns them as separate words."""
+    out, args, i = [], list(args or ()), 0
+    while i < len(args):
+        name, eq, val = args[i].partition("=")
+        if name not in _READ_OK:
+            raise LedgerError(f"--read-arg {args[i]} is not allowed: give the reader options the record was made with "
+                              f"({', '.join(sorted(_READ_OK))}), written out in full")
+        if _READ_OK[name] and not eq:
+            if i + 1 >= len(args):
+                raise LedgerError(f"--read-arg {args[i]} needs a value (give it as {args[i]}=value)")
+            i += 1
+            val, eq = args[i], "="
+        if eq and not _READ_OK[name]:
+            raise LedgerError(f"--read-arg {args[i]}: {name} takes no value")
+        if name in ("-f", "--from", "-r", "--read") and not re.fullmatch(r"[a-z0-9_]+(?:[+-][a-z0-9_]+)*", val):
+            raise LedgerError(f"--read-arg {name} {val}: give a pandoc input format by name (no files)")
+        out += [name, val] if eq else [name]
+        i += 1
+    return out
+
+
+def source_doc(files, read_args=()):
+    """The source files as pandoc reads them (without citeproc), as its JSON document, or None when pandoc is
+    not installed or cannot read them."""
     import shutil
     import subprocess
     exe = shutil.which("pandoc")
     if not exe:
         return None
-    r = subprocess.run([exe, "-t", "json"] + [str(Path(f).resolve()) for f in files], capture_output=True, timeout=300,
-                       stdin=subprocess.DEVNULL, cwd=str(Path(files[0]).resolve().parent))
+    r = subprocess.run([exe, "-t", "json"] + list(read_args) + [str(Path(f).resolve()) for f in files],
+                       capture_output=True, timeout=300, stdin=subprocess.DEVNULL, cwd=str(Path(files[0]).resolve().parent))
     if r.returncode != 0:
         return None
     try:
-        return cite_sequence(json.loads(r.stdout.decode("utf-8")))
+        return json.loads(r.stdout.decode("utf-8"))
     except ValueError:
         return None
+
+
+def compare_cites(record_doc, src_doc):
+    """'' when the source's citations agree with the record's, else what differs. The body must agree
+    citation for citation (key, order, mode, prefix, suffix); in the metadata, each field the source itself
+    sets must agree (fields set only in the record came from -M or a metadata file not given here)."""
+    rb = cite_sequence({"blocks": record_doc.get("blocks", [])})
+    sb = cite_sequence({"blocks": src_doc.get("blocks", [])})
+    if rb != sb:
+        return f"the body cites {len(sb)} time(s) in the source and {len(rb)} in the record, or in another order or form"
+    rm, sm = record_doc.get("meta", {}), src_doc.get("meta", {})
+    for k in sorted(sm):
+        if k in ("nocite", "bibliography", "references"):
+            continue
+        if cite_sequence({"meta": {k: sm[k]}, "blocks": []}) != cite_sequence({"meta": {k: rm.get(k)}, "blocks": []}):
+            return f"the metadata field '{k}' cites differently in the source and in the record"
+    return ""
+
+
+def source_keys(src_doc):
+    """Every citation key in a source as pandoc reads it (body and metadata, nocite included)."""
+    keys = [c[0] for c in cite_sequence(src_doc)]
+    nc = (src_doc.get("meta") or {}).get("nocite")
+    if nc is not None:
+        def walk(x):
+            if isinstance(x, list):
+                for y in x:
+                    walk(y)
+            elif isinstance(x, dict):
+                if x.get("t") == "Cite":
+                    keys.extend(c.get("citationId") for c in x["c"][0])
+                for v in x.values():
+                    walk(v)
+        walk(nc)
+    return keys
+
+
+def strip_latex_inert(text):
+    """LaTeX text without what TeX never reads as a citation: \\iffalse ... \\fi, \\verb, and the verbatim and
+    comment environments."""
+    text = re.sub(r"\\iffalse\b.*?\\fi\b", " ", text, flags=re.S)
+    text = re.sub(r"\\begin\{(verbatim\*?|Verbatim|comment|lstlisting|minted)\}.*?\\end\{\1\}", " ", text, flags=re.S)
+    return re.sub(r"\\verb\*?([^a-zA-Z\s*])(.*?)\1", " ", text)
 
 
 def render_record(record, output, extra_args=()):
