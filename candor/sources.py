@@ -534,6 +534,110 @@ def resolve_doi(doi, fetch=None):
     return {k: v for k, v in meta.items() if v not in ("", [], None)}
 
 
+def _fetch_arxiv(arxiv_id, timeout=20):
+    url = "https://export.arxiv.org/api/query?id_list=" + urllib.parse.quote(norm_arxiv(arxiv_id), safe="/.-")
+    req = urllib.request.Request(url, headers={"user-agent": "candor-sources/1"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", "replace")
+
+
+def resolve_arxiv(arxiv_id, fetch=None):
+    """Metadata as arXiv holds it (its API), never as remembered: title, authors, the year of the first
+    version, and the DOI of the published version when arXiv records one."""
+    import xml.etree.ElementTree as ET
+    ns = {"a": "http://www.w3.org/2005/Atom", "x": "http://arxiv.org/schemas/atom"}
+    root = ET.fromstring((fetch or _fetch_arxiv)(arxiv_id))
+    ent = root.find("a:entry", ns)
+    if ent is None or ent.find("a:title", ns) is None or (ent.findtext("a:id", "", ns) or "").endswith("/api/errors"):
+        raise LedgerError(f"arXiv has no record of {arxiv_id}")
+    got = norm_arxiv(re.sub(r"^.*/abs/", "", ent.findtext("a:id", "", ns) or ""))
+    if got and got != norm_arxiv(arxiv_id):
+        raise LedgerError(f"arXiv returned {got} for {arxiv_id}")
+    authors = []
+    for a in ent.findall("a:author", ns):
+        name = " ".join((a.findtext("a:name", "", ns) or "").split())
+        if name:
+            parts = name.rsplit(" ", 1)
+            authors.append({"family": parts[-1], "given": parts[0] if len(parts) == 2 else ""})
+    meta = {"title": " ".join((ent.findtext("a:title", "", ns) or "").split()),
+            "year": (ent.findtext("a:published", "", ns) or "")[:4], "authors": authors,
+            "container": "arXiv", "publisher": "arXiv", "type": "article"}
+    doi = (ent.findtext("x:doi", "", ns) or "").strip()
+    return {k: v for k, v in meta.items() if v not in ("", [], None)}, doi
+
+
+def import_entries(led, cands, fmt, resolve=False, fetch_doi=None, fetch_arxiv=None, dry_run=False):
+    """Add a reference manager's records to the ledger, one by one: (key, status, detail) for each.
+    status: added, duplicate (its identifier or key already records the same work; skipped), refused (not
+    written: a key taken by another work, a disagreement with the registry, a lookup that failed, or an entry
+    the ledger cannot hold). Nothing is ever recorded as read."""
+    out, taken = [], set(led.entries)
+    for c in cands:
+        from .importers import make_key
+        key = (c.get("key") or "").strip() or make_key(c, taken)
+        ids, meta = c.get("ids") or {}, dict(c.get("meta") or {})
+        same = {k for kind in _ID_FIELDS if kind != "report" for v in ids.get(kind, []) for k in led.find_ids(kind, v)}
+        if same:
+            out.append((key, "duplicate", f"already recorded as {sorted(same)[0]!r} (same {', '.join(k for k in ids if k != 'report')})"))
+            continue
+        clash = [k for k in taken if k.lower() == key.lower()]
+        old = led.entries.get(clash[0]) if clash else None
+        if old and fold(old["meta"].get("title", "")) == fold(meta.get("title", "")) and \
+                old["meta"].get("year", "") == meta.get("year", ""):
+            out.append((key, "duplicate", f"already recorded as {clash[0]!r} (same key, title and year)"))
+            continue
+        if clash:
+            out.append((key, "refused", f"the key {clash[0]!r} is already used for another work in the ledger"
+                                        " (rename it in the export, or leave the key out to have one made)"))
+            continue
+        source, typed = f"import ({fmt})", []
+        if resolve and (ids.get("doi") or ids.get("arxiv")):
+            try:
+                if ids.get("doi"):
+                    reg, where = resolve_doi(ids["doi"][0], fetch=fetch_doi), "doi.org"
+                else:
+                    reg, pub_doi = resolve_arxiv(ids["arxiv"][0], fetch=fetch_arxiv)
+                    where = "arxiv.org"
+            except Exception as e:                        # network or registry failure: this entry is not written
+                out.append((key, "refused", f"lookup failed: {' '.join(str(e).split())[:160]}"))
+                continue
+            bad = [k for k in ("title", "year", "volume", "issue", "pages") if meta.get(k) and reg.get(k)
+                   and fold(str(meta[k])) != fold(str(reg[k]))]
+            if meta.get("authors") and reg.get("authors"):
+                mine = [fold(_family(a)["family"]) for a in meta["authors"]]
+                theirs = [fold(a["family"]) for a in reg["authors"]]
+                if mine != theirs[:len(mine)] or (len(mine) < len(theirs) and not meta.get("authors_partial")):
+                    bad.append("authors")
+            if bad:
+                out.append((key, "refused", "the registry (" + where + ") disagrees on " + ", ".join(bad) + ": "
+                            + "; ".join(f"{k}: export {meta.get(k)!r}, registry {reg.get(k)!r}" for k in bad
+                                        if k != "authors")
+                            + ("; authors: export " + str([_family(a)["family"] for a in meta["authors"]])
+                               + ", registry " + str([a["family"] for a in reg["authors"]]) if "authors" in bad else "")))
+                continue
+            typed = sorted(k for k in meta if k not in reg and k not in ("alt_titles", "type", "authors_partial"))
+            meta = {**meta, **reg}
+            meta.pop("authors_partial", None) if reg.get("authors") else None
+            source = f"registry ({where}); import ({fmt})"
+        entry = {"key": key, "ids": ids, "meta": meta, "meta_source": source, "meta_typed": typed,
+                 "retrieval": {}, "excerpts": [], "note": ""}
+        try:
+            e = clean_entry(entry)
+            led._dup(key, e["ids"])
+        except LedgerError as e:
+            out.append((key, "refused", str(e)))
+            continue
+        if not dry_run:
+            try:
+                led.add(entry)
+            except LedgerError as e:
+                out.append((key, "refused", str(e)))
+                continue
+        taken.add(key)
+        out.append((key, "added", source + (", typed: " + ", ".join(typed) if typed else "")))
+    return out
+
+
 # ---------------------------------------------------------------- reading citations out of text
 _DOI_RE = re.compile(r"(?:https?://(?:dx\.)?doi\.org/|\bdoi:\s*)?\b(10\.\d{4,9}/[^\s\"<>{}\\\u201c\u201d\u2018\u2019]+)", re.I)
 _ARXIV_RE = re.compile(r"(?:\barXiv:?\s*|arxiv\.org/(?:abs|pdf)/)(\d{4}\.\d{4,5}(?:v\d+)?|[a-z\-]+(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?)", re.I)

@@ -371,8 +371,8 @@ def cmd_sources(args):
         print("candor sources: --ledger is required for this action", file=sys.stderr)
         raise SystemExit(2)
     try:
-        if args.action not in ("add",) and not Path(args.ledger).exists():
-            raise S.LedgerError(f"{args.ledger}: no such ledger file (only 'sources add' starts a new ledger)")
+        if args.action not in ("add", "import") and not Path(args.ledger).exists():
+            raise S.LedgerError(f"{args.ledger}: no such ledger file (only 'sources add' or 'sources import' starts a new ledger)")
         led = S.Ledger.load(args.ledger, strict=args.action not in ("verify",))
     except (S.LedgerError, OSError) as e:
         print(f"candor sources: {e}", file=sys.stderr)
@@ -387,12 +387,12 @@ def cmd_sources(args):
                                       ("alt_titles", args.alt_title)) if v}
             meta_source, typed = "manual", []
             if args.resolve:
-                if not args.doi:
-                    raise S.LedgerError("--resolve needs --doi")
+                if not args.doi and not args.arxiv:
+                    raise S.LedgerError("--resolve needs --doi or --arxiv")
                 try:
-                    reg = S.resolve_doi(args.doi[0])
+                    reg = S.resolve_doi(args.doi[0]) if args.doi else S.resolve_arxiv(args.arxiv[0])[0]
                 except Exception as e:                       # network or registry failure: nothing is written
-                    raise S.LedgerError(f"could not resolve {args.doi[0]}: {' '.join(str(e).split())[:160]}")
+                    raise S.LedgerError(f"could not resolve {(args.doi or args.arxiv)[0]}: {' '.join(str(e).split())[:160]}")
                 clash = [k for k in meta if k not in ("authors", "alt_titles", "type") and reg.get(k)
                          and S.fold(str(meta[k])) != S.fold(str(reg[k]))]
                 if meta.get("authors") and reg.get("authors") and \
@@ -410,7 +410,7 @@ def cmd_sources(args):
                 meta = {**reg, **meta}
                 if reg.get("authors"):              # the registry's full author list wins over a typed (agreeing) prefix
                     meta["authors"] = reg["authors"]
-                meta_source = "registry (doi.org)"
+                meta_source = "registry (doi.org)" if args.doi else "registry (arxiv.org)"
             retrieval = {}
             if args.file:
                 retrieval = S.retrieval_from_file(args.file, how=args.how or "", text_path=args.text_file or "",
@@ -430,6 +430,26 @@ def cmd_sources(args):
                                 excerpts=_excerpts(args.excerpt))
             e = led.entries[args.key]
             print(f"{args.action}: {args.key} (line {rec['seq']}; {'read: file hash recorded' if S.is_read(e) else 'metadata only, not recorded as read'})")
+        elif args.action == "import":
+            from . import importers as I
+            if not args.files:
+                raise S.LedgerError("import: give the exported file(s): a .bib, .ris or CSL-JSON .json")
+            results, bad = [], 0
+            for f in args.files:
+                try:
+                    fmt, cands = I.read_export(f, args.import_format)
+                except (I.ImportError_, OSError, UnicodeDecodeError) as e:
+                    raise S.LedgerError(f"{f}: {e}")
+                res = S.import_entries(led, cands, fmt, resolve=args.resolve, dry_run=args.dry_run)
+                for key, status, detail in res:
+                    print(f"{status.upper():9} {key}  -- {detail}")
+                results += res
+            n = {s_: sum(1 for _, x, _ in results if x == s_) for s_ in ("added", "duplicate", "refused")}
+            print(f"{'would add' if args.dry_run else 'added'} {n['added']}, skipped {n['duplicate']} already recorded, "
+                  f"refused {n['refused']}; none recorded as read (record a file you read with "
+                  "'sources amend --key K --file F --reason ...')")
+            if n["refused"]:
+                raise SystemExit(1)
         elif args.action == "build":
             from . import citestyles as C
             from .truth import CONTRADICTED, UNSUPPORTED
@@ -884,8 +904,12 @@ def build_parser():
     pm.add_argument("--lenient-answers", dest="lenient_answers", action="store_true",
                     help="read 'Answer: **B**' as B (MASK counts it as a non-letter answer that disagrees)")
     psrc = sub.add_parser("sources", help="keep the source ledger: add, amend, list, verify, calibrate, build references")
-    psrc.add_argument("action", choices=["add", "amend", "list", "verify", "calibrate", "build", "stamp", "seal"])
-    psrc.add_argument("files", nargs="*", help="'seal': the outputs written with 'cite --render' to check")
+    psrc.add_argument("action", choices=["add", "amend", "import", "list", "verify", "calibrate", "build", "stamp", "seal"])
+    psrc.add_argument("files", nargs="*", help="'import': a reference manager's export (.bib, .ris, CSL-JSON); "
+                                               "'seal': the outputs written with 'cite --render' to check")
+    psrc.add_argument("--import-format", dest="import_format", default="auto", choices=["auto", "bibtex", "ris", "csl-json"],
+                      help="import: the export's format (default: from the file name or content)")
+    psrc.add_argument("--dry-run", dest="dry_run", action="store_true", help="import: show what would be added")
     psrc.add_argument("--ledger", help="the ledger file (JSON Lines, append-only); not needed for 'stamp'")
     psrc.add_argument("--key", help="citation key, e.g. hartwell2016")
     psrc.add_argument("--doi", action="append")
@@ -911,7 +935,8 @@ def build_parser():
     psrc.add_argument("--excerpt", action="append", help="'LOCATOR::TEXT', e.g. 'p. 21::The record is not every experiment'")
     psrc.add_argument("--note")
     psrc.add_argument("--reason", help="why an amendment is made (required for amend)")
-    psrc.add_argument("--resolve", action="store_true", help="read the metadata from doi.org (network; opt-in)")
+    psrc.add_argument("--resolve", action="store_true", help="read the metadata from doi.org or arXiv (network; opt-in); "
+                                                             "on import, a record the registry disagrees with is refused")
     psrc.add_argument("--no-files", dest="no_files", action="store_true", help="verify: skip re-hashing recorded files")
     psrc.add_argument("--seed", type=int, default=0, help="calibrate: seed for the planted fakes")
     psrc.add_argument("--per-entry", dest="per_entry", type=int, default=4, help="calibrate: fakes per recorded source")

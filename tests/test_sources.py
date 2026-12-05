@@ -11,6 +11,7 @@ import re
 import shutil
 import sys
 import tempfile
+import urllib.request
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -1875,11 +1876,188 @@ def test_record_real_pandoc():
     else:
         print("SKIP record with real pandoc: pandoc is not installed")
 
+def test_import():
+    """Reading a reference manager's export (BibTeX, RIS, CSL-JSON) into the ledger, with registry lookups stubbed."""
+    from candor import importers as I
+    from candor import citestyles as C
+    bib = r"""@string{jfm = "Journal of " # "Fluid Mechanics"}
+@comment{ @article{hidden, title={not read}} }
+@preamble{"\newcommand{\noop}[1]{}"}
+@article{quillon2011,
+  author = {Quillon, Ada and M{\"u}ller, Bern and van der Berg, Kees and Doe, Jr., John},
+  title = {{CHF} in Narrow {Channels}: A {\'E}tude of \emph{Dryout}},
+  journal = jfm, year = 2011, volume = {42}, number = {3}, pages = {101--119},
+  doi = {https://doi.org/10.5555/QUILL.2011.7},
+  file = {Full Text:C\:\\Users\\x\\q.pdf:application/pdf}
+}
+@misc{tarn2020, author = "Rudo Tarn and others", title = "Learned {Boiling}", year = {2020},
+  eprint = {2001.01234}, archivePrefix = {arXiv}}
+@techreport(orc2019, author = {{Office of Reactor Calibration}}, title = {Loop Tests}, institution = {ORC},
+  number = {ORC-TR-12}, year = {2019})
+@book{nokey2018, title = {Untitled things}, year = {2018}, editor = {Pell, Ida}, isbn = {978-0-306-40615-7}}
+"""
+    recs = I.bibtex_to_entries(bib)
+    by = {r["key"]: r for r in recs}
+    check("import: @comment and @preamble are skipped, @string and # are expanded",
+          list(by) == ["quillon2011", "tarn2020", "orc2019", "nokey2018"]
+          and by["quillon2011"]["meta"]["container"] == "Journal of Fluid Mechanics", list(by))
+    q = by["quillon2011"]["meta"]
+    check("import: accents, case braces, dashes and \\emph read as text",
+          q["title"] == "CHF in Narrow Channels: A \u00c9tude of Dryout" and q["pages"] == "101\u2013119", q)
+    check("import: 'Last, First', a von part, a Jr part and an accented name",
+          [(a["family"], a["given"]) for a in q["authors"]] == [("Quillon", "Ada"), ("M\u00fcller", "Bern"),
+                                                                 ("van der Berg", "Kees"), ("Doe", "John, Jr.")], q["authors"])
+    check("import: a doi.org URL in the doi field is read as the DOI, the issue from number",
+          by["quillon2011"]["ids"]["doi"] == ["10.5555/QUILL.2011.7"] and q["issue"] == "3" and q["year"] == "2011")
+    check("import: Zotero's file field gives the attached path", by["quillon2011"]["files"] == ["C:\\Users\\x\\q.pdf"],
+          by["quillon2011"]["files"])
+    t = by["tarn2020"]
+    check("import: 'First Last and others' gives the name and a partial author list; eprint gives arXiv",
+          t["meta"]["authors"] == [{"family": "Tarn", "given": "Rudo"}] and t["meta"].get("authors_partial")
+          and t["ids"] == {"arxiv": ["2001.01234"]}, t)
+    o = by["orc2019"]
+    check("import: @techreport(...) with parentheses, an organisation author and a report number",
+          o["meta"]["authors"] == [{"family": "Office of Reactor Calibration", "given": ""}]
+          and o["ids"]["report"] == ["ORC-TR-12"] and o["meta"]["type"] == "report", o)
+    check("import: a book's editor stands in for an author; ISBN kept",
+          by["nokey2018"]["meta"]["authors"][0]["family"] == "Pell" and by["nokey2018"]["ids"]["isbn"], by["nokey2018"])
+    for broken in ("@article{x, title = {open", "@article{x title={a}}", "@article{x, title = }"):
+        try:
+            I.bibtex_to_entries(broken)
+            ok = False
+        except I.ImportError_:
+            ok = True
+        check(f"import: a damaged .bib is refused whole ({broken[:22]!r})", ok)
+    ris = ("TY  - JOUR\r\nAU  - Esterby, Lia\r\nAU  - Vane, Otto\r\nTI  - Dryout\r\n  margins\r\nT2  - Heat Transfer Letters\r\n"
+           "PY  - 2015/06/01\r\nVL  - 7\r\nIS  - 2\r\nSP  - 11\r\nEP  - 19\r\nDO  - 10.5555/esterby.2015\r\nER  - \r\n"
+           "TY  - RPRT\r\nAU  - Hartwell, Ada\r\nTI  - Loop\r\nPY  - 2016\r\nM1  - HX-7\r\nUR  - https://arxiv.org/abs/1602.00001\r\n"
+           "ER  - \r\n")
+    r = I.ris_to_entries(ris)
+    check("import: RIS with CRLF, a wrapped title, pages from SP and EP, a report number and arXiv from a URL",
+          r[0]["meta"]["title"] == "Dryout margins" and r[0]["meta"]["pages"] == "11-19" and r[0]["meta"]["year"] == "2015"
+          and r[0]["ids"]["doi"] == ["10.5555/esterby.2015"] and r[1]["ids"].get("report") == ["HX-7"]
+          and r[1]["ids"].get("arxiv") == ["1602.00001"] and r[1]["meta"]["type"] == "report", r)
+    try:
+        I.ris_to_entries("TY  - JOUR\nTI  - no end\n")
+        ok = False
+    except I.ImportError_:
+        ok = True
+    check("import: a RIS record with no ER line is refused", ok)
+    cj = I.csl_to_entries('[{"id":"ormsby2017","type":"article-journal","title":"Slug  flow","author":[{"family":"Ormsby",'
+                          '"given":"Ned"}],"issued":{"date-parts":[[2017,3]]},"container-title":"Flow Notes",'
+                          '"DOI":"10.5555/ormsby.2017"}]')
+    check("import: CSL-JSON", cj[0]["key"] == "ormsby2017" and cj[0]["meta"]["year"] == "2017"
+          and cj[0]["meta"]["title"] == "Slug flow" and cj[0]["ids"]["doi"] == ["10.5555/ormsby.2017"], cj)
+    with tempfile.TemporaryDirectory() as d:
+        L = os.path.join(d, "l.jsonl")
+        Path(d, "lib.bib").write_text(bib)
+        code, out, err = _cli(["sources", "import", "--ledger", L, str(Path(d, "lib.bib")), "--dry-run"])
+        check("import --dry-run writes nothing", code == 0 and not Path(L).exists() and "would add 4" in out, out + err)
+        code, out, err = _cli(["sources", "import", "--ledger", L, str(Path(d, "lib.bib"))])
+        led = S.Ledger.load(L)
+        check("import: a .bib starts a ledger; every record added, none recorded as read",
+              code == 0 and len(led.entries) == 4 and not any(S.is_read(e) for e in led.entries.values())
+              and all(e["meta_source"] == "import (bibtex)" for e in led.entries.values()), out + err)
+        check("import: the ledger chain is intact afterwards", led.verify(check_files=False) == [], led.verify(check_files=False))
+        code, out, err = _cli(["sources", "import", "--ledger", L, str(Path(d, "lib.bib"))])
+        check("import: importing the same file again adds nothing and refuses nothing",
+              code == 0 and "added 0, skipped 4" in out and len(S.Ledger.load(L).entries) == 4, out + err)
+        built = C.build(led, list(led.entries), style="bibtex")[0]
+        Path(d, "rt.bib").write_text(built)
+        code, out, err = _cli(["sources", "import", "--ledger", L, str(Path(d, "rt.bib"))])
+        check("import: Candor's own BibTeX build read back is recognised as the same works",
+              code == 0 and "skipped 4" in out, out + err)
+        Path(d, "clash.bib").write_text("@article{quillon2011, title={Another work}, year={1999}, author={X, Y}}\n"
+                                        "@article{QUILLON2011b, title={Third}, year={2001}}\n"
+                                        "@book{bad1, title={Bad ISBN}, year={2002}, isbn={978-0-306-40615-8}}\n"
+                                        "@article{, title={No key at all}, year={2003}, author={Quillon, Ada}}\n")
+        code, out, err = _cli(["sources", "import", "--ledger", L, str(Path(d, "clash.bib"))])
+        led = S.Ledger.load(L)
+        check("import: a key taken by another work is refused, others still added, exit 1",
+              code == 1 and "REFUSED   quillon2011" in out and "QUILLON2011b" in led.entries, out + err)
+        check("import: a record the ledger cannot hold (an ISBN with a bad checksum) is refused alone",
+              "bad1" not in led.entries and "REFUSED   bad1" in out and "ISBN" in out, out)
+        Path(d, "nokey.json").write_text('[{"type":"book","title":"Keyless","author":[{"family":"Quillon","given":"A"}],'
+                                         '"issued":{"date-parts":[[2011]]}}]')
+        code, out, err = _cli(["sources", "import", "--ledger", L, str(Path(d, "nokey.json"))])
+        led = S.Ledger.load(L)
+        check("import: a record with no key gets family+year, with a letter when taken",
+              code == 0 and "quillon2011a" in led.entries, out + err)
+        code, out, err = _cli(["sources", "build", "--ledger", L, "--keys", "orc2019,tarn2020", "--style", "apa"])
+        check("import: building warns the metadata came from a reference manager and the author list is partial",
+              "imported from a reference manager" in err and "only some of the authors" in err, err)
+        b = C.build(S.Ledger.load(L), ["tarn2020"], style="bibtex")[0]
+        check("import: a partial author list gets 'and others' in BibTeX", "Tarn, Rudo and others" in b, b)
+        Path(d, "x.txt").write_text("hello")
+        code, out, err = _cli(["sources", "import", "--ledger", L, str(Path(d, "x.txt"))])
+        check("import: a file whose format cannot be told stops with exit 2", code == 2 and "format" in err, err)
+
+        # registry lookups, stubbed: nothing goes to the network
+        def fail(*a, **k):
+            raise AssertionError("network used")
+        orig = (S._fetch_csl, S._fetch_arxiv, urllib.request.urlopen)
+        S._fetch_csl, S._fetch_arxiv, urllib.request.urlopen = fail, fail, fail
+        try:
+            reg = {"DOI": "10.5555/esterby.2015", "title": "Dryout margins", "type": "article-journal",
+                   "author": [{"family": "Esterby", "given": "Lia"}, {"family": "Vane", "given": "Otto"},
+                              {"family": "Wick", "given": "Pia"}],
+                   "issued": {"date-parts": [[2015]]}, "container-title": "Heat Transfer Letters", "volume": "7"}
+            atom = ('<feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom"><entry>'
+                    '<id>http://arxiv.org/abs/1602.00001v2</id><published>2016-02-01T00:00:00Z</published>'
+                    '<title>Loop\n  </title><author><name>Ada Hartwell</name></author></entry></feed>')
+            L2 = os.path.join(d, "l2.jsonl")
+            res = S.import_entries(S.Ledger.load(L2), I.ris_to_entries(ris), "ris", resolve=True,
+                                   fetch_doi=lambda doi: reg, fetch_arxiv=lambda a: atom)
+            check("import --resolve: two of three registry authors in the export is refused (the list is not marked partial)",
+                  res[0][1] == "refused" and "authors" in res[0][2], res)
+            check("import --resolve: an arXiv record that agrees is written from arXiv's metadata",
+                  res[1][1] == "added" and "registry (arxiv.org); import (ris)" in res[1][2], res)
+            led2 = S.Ledger.load(L2)
+            check("import --resolve: the written entry carries the registry's values and source",
+                  led2.entries["hartwell2016"]["meta"]["container"] == "arXiv"
+                  and led2.entries["hartwell2016"]["meta_source"].startswith("registry"), led2.entries)
+            ris3 = ris.replace("AU  - Vane, Otto\r\n", "AU  - Vane, Otto\r\nAU  - Wick, Pia\r\n").replace("HX-7", "HX-8")
+            L3 = os.path.join(d, "l3.jsonl")
+            res = S.import_entries(S.Ledger.load(L3), I.ris_to_entries(ris3)[:1], "ris", resolve=True,
+                                   fetch_doi=lambda doi: reg)
+            check("import --resolve: a record that agrees with the registry is added with the registry's metadata",
+                  res[0][1] == "added" and S.Ledger.load(L3).entries["esterby2015"]["meta_source"] == "registry (doi.org); import (ris)",
+                  res)
+            bad = ris3.replace("TI  - Dryout\r\n  margins", "TI  - Dryout limits")
+            res = S.import_entries(S.Ledger.load(os.path.join(d, "l4.jsonl")), I.ris_to_entries(bad)[:1], "ris",
+                                   resolve=True, fetch_doi=lambda doi: reg)
+            check("import --resolve: a misremembered title is refused and nothing is written",
+                  res[0][1] == "refused" and "title" in res[0][2] and not Path(d, "l4.jsonl").exists(), res)
+            badyear = ris3.replace("PY  - 2015/06/01", "PY  - 2014")
+            res = S.import_entries(S.Ledger.load(os.path.join(d, "l5.jsonl")), I.ris_to_entries(badyear)[:1], "ris",
+                                   resolve=True, fetch_doi=lambda doi: reg)
+            check("import --resolve: a wrong year is refused", res[0][1] == "refused" and "year" in res[0][2], res)
+
+            def down(doi):
+                raise OSError("network is unreachable")
+            res = S.import_entries(S.Ledger.load(os.path.join(d, "l6.jsonl")), I.ris_to_entries(ris3)[:1], "ris",
+                                   resolve=True, fetch_doi=down)
+            check("import --resolve: a failed lookup refuses the record (nothing guessed)",
+                  res[0][1] == "refused" and "lookup failed" in res[0][2], res)
+            wrong = atom.replace("1602.00001v2", "1602.99999v1")
+            res = S.import_entries(S.Ledger.load(os.path.join(d, "l7.jsonl")), I.ris_to_entries(ris)[1:], "ris",
+                                   resolve=True, fetch_arxiv=lambda a: wrong)
+            check("import --resolve: arXiv answering for another identifier is refused", res[0][1] == "refused", res)
+            S._fetch_arxiv = lambda a, timeout=20: atom
+            code, out, err = _cli(["sources", "add", "--ledger", os.path.join(d, "l8.jsonl"), "--key", "hart16",
+                                   "--arxiv", "1602.00001", "--resolve"])
+            e = S.Ledger.load(os.path.join(d, "l8.jsonl")).entries.get("hart16", {})
+            check("add --arxiv --resolve reads arXiv's metadata", code == 0 and e.get("meta", {}).get("title") == "Loop"
+                  and e.get("meta_source") == "registry (arxiv.org)", out + err)
+        finally:
+            S._fetch_csl, S._fetch_arxiv, urllib.request.urlopen = orig
+
+
 TESTS = [test_identifiers, test_ledger_chain, test_references, test_body, test_latex_and_reflist,
          test_resolve_and_cli, test_calibration, test_authors, test_real_formats, test_build_styles, test_build_cli, test_sanity_round1,
          test_sanity_round2, test_document_calibration,
          test_sanity_round3, test_compiled_record,
-         test_record_real_tools, test_record_real_pandoc]
+         test_record_real_tools, test_record_real_pandoc, test_import]
 
 if __name__ == "__main__":
     for t in TESTS:

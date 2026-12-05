@@ -62,7 +62,8 @@ def _item(key, e):
             "title": (m.get("title") or "").strip(), "container": m.get("container", ""), "volume": m.get("volume", ""),
             "issue": m.get("issue", ""), "pages": m.get("pages", ""), "publisher": m.get("publisher", ""),
             "doi": (ids.get("doi") or [""])[0], "report": (ids.get("report") or [""])[0],
-            "isbn": (ids.get("isbn") or [""])[0], "url": (ids.get("url") or [""])[0], "arxiv": (ids.get("arxiv") or [""])[0]}
+            "isbn": (ids.get("isbn") or [""])[0], "url": (ids.get("url") or [""])[0], "arxiv": (ids.get("arxiv") or [""])[0],
+            "partial": bool(m.get("authors_partial"))}
 
 
 # ---------------------------------------------------------------- names
@@ -510,7 +511,7 @@ def _bibnames(au):
 
 def bibtex(it, latex_style=False):
     t = (_BIBLATEX_TYPE if latex_style else _BIB_TYPE)[it["type"] if it["type"] in _BIB_TYPE else "document"]
-    f = [("author", _bibnames(it["authors"])), ("title", "{" + _bibval(it["title"]) + "}" if it["title"] else "")]
+    f = [("author", _bibnames(it["authors"]) + (" and others" if it.get("partial") and it["authors"] else "")), ("title", "{" + _bibval(it["title"]) + "}" if it["title"] else "")]
     if latex_style:
         f += [("date", it["year"]),
               ("journaltitle" if t == "article" else "booktitle" if t in ("incollection", "inproceedings")
@@ -580,10 +581,18 @@ def warnings_for(led, keys):
         e = led.entries[k]
         if not is_read(e):
             out.append(f"{k}: recorded with metadata only, not recorded as read")
-        if not str(e.get("meta_source", "")).startswith("registry"):
+        src = str(e.get("meta_source", ""))
+        if src.startswith("import"):
+            out.append(f"{k}: metadata imported from a reference manager (not read from a registry); check it against "
+                       "the source")
+        elif not src.startswith("registry"):
             out.append(f"{k}: metadata typed by hand (not read from the DOI registry); check it against the source")
         elif e.get("meta_typed"):
-            out.append(f"{k}: {', '.join(e['meta_typed'])} typed by hand (the registry had none); check against the source")
+            out.append(f"{k}: {', '.join(e['meta_typed'])} {'imported' if 'import' in src else 'typed by hand'} "
+                       "(the registry had none); check against the source")
+        if e.get("meta", {}).get("authors_partial"):
+            out.append(f"{k}: the ledger holds only some of the authors; text styles print those it holds "
+                       "(BibTeX gets 'and others')")
         missing = [f for f in ("authors", "year", "title") if not e.get("meta", {}).get(f)]
         if missing:
             out.append(f"{k}: the ledger has no {', '.join(missing)}, so the reference leaves them out")
