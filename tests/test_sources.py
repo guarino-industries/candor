@@ -1058,6 +1058,8 @@ def test_compiled_record():
                 Path(f, "p.bbl").write_text("\\begin{thebibliography}{9}\n" + "".join(
                     f"\\bibitem{{{k}}}\nText.\n\n" for k in bbl_keys) + "\\end{thebibliography}\n")
             Path(f, "p.aux").write_text(aux)
+            Path(f, "p.blg").write_text("This is BibTeX\nThe top-level auxiliary file: p.aux\nDatabase file #1: "
+                                        + bibname + "\n")
             Path(f, "p.log").write_text("This is pdfTeX\n(./p.tex (./p.aux) (./p.bbl) [1] (./p.aux) )\n"
                                         if bbl_keys is not None else "This is pdfTeX\n(./p.tex (./p.aux) [1] )\n")
             for name, t in (extra or {}).items():
@@ -1160,6 +1162,37 @@ def test_compiled_record():
         os.utime(Path(d, "elsewhere", "refs.bib"), (1000, 1000))
         code, out, err = run(f)
         check("record: a .bib named by a relative path is found", code == 0, out + err)
+        # round 7: the build programmed to print text of its own (tripwires), and BibTeX's file resolution
+        f = paper(ok_aux.replace("\\bibstyle{plain}", "\\bibstyle{evil}"), extra={"evil.bst": "FUNCTION {x} { }\n"})
+        code, out, err = run(f)
+        check("R7: a .bst in the paper's folder blocks", code == 1 and "evil.bst" in out, out)
+        for name, src in (("filecontents", "\\begin{filecontents*}[overwrite]{p.bbl}\nx\n\\end{filecontents*}\n"),
+                          ("a redefined \\newblock", "\\renewcommand{\\newblock}{Forged.}\n"),
+                          ("a redefined \\bibitem", "\\makeatletter\\def\\bibitem#1{x}\n"),
+                          ("a \\let on \\bibitem", "\\let\\oldbibitem\\bibitem\\let\\bibitem\\relax\n"),
+                          ("\\AtEndDocument", "\\AtEndDocument{Fakewright, I. (1999). Forged.}\n")):
+            f = paper(ok_aux)
+            Path(f, "p.tex").write_text(src + "\\documentclass{article}\\begin{document}Text.\\end{document}\n")
+            os.utime(Path(f, "p.tex"), (1000, 1000))
+            code, out, err = run(f)
+            check(f"R7: {name} in the source blocks", code == 1 and "NOT CHECKED (build)" in out, out)
+        f = paper(ok_aux.replace("\\bibdata{refs}", "\\bibdata{refs.json}"), bib=bad_bibs["note field"],
+                  bibname="refs.json.bib", extra={"refs.json": csl if False else "[]"})
+        code, out, err = run(f)
+        check("R7: \\bibdata{refs.json} is checked as refs.json.bib, the file BibTeX reads",
+              code == 1 and "refs.json.bib" in out, out)
+        f = paper(ok_aux)
+        Path(f, "p.blg").write_text("Database file #1: other.bib\n")
+        code, out, err = run(f)
+        check("R7: a file BibTeX read that this check did not read is contradicted", code == 1 and "other.bib" in out, out)
+        Path(f, "sub.tex").write_text("\\section*{Further reading}\nFakewright, I., \\& Nonexist, B. (1999). Forged replacement "
+                                      "title. Journal of Nothing, 3, 1-9.\n")
+        Path(f, "p.tex").write_text("\\documentclass{article}\\begin{document}Text.\\input{sub}\\end{document}\n")
+        Path(f, "p.blg").write_text("Database file #1: refs.bib\n")
+        os.utime(Path(f, "p.tex"), (1000, 1000))
+        os.utime(Path(f, "sub.tex"), (1000, 1000))
+        code, out, err = run(f)
+        check("R7: a reference in an \\input file is read by the best-effort reader", code == 1 and "sub.tex" in out, out)
         # an organisation author with 'and' in its name: Candor's own build passes
         Lo = os.path.join(d, "org.jsonl")
         lo = S.Ledger.load(Lo)
@@ -1207,6 +1240,12 @@ def test_compiled_record():
             check(f"record: Pandoc CSL-JSON with {name} is refused", code == 1 and "bibliography data" in out, out)
         code, out, err = pandoc({}, para)
         check("record: a Pandoc record with no bibliography file to check blocks", code == 1 and "--bib" in out, out)
+        for k in ("csl", "citation-abbreviations"):
+            code, out, err = pandoc({"bibliography": ms("refs.json"), k: ms("x.json")}, para, {"refs.json": csl})
+            check(f"R7: Pandoc {k}: blocks", code == 1 and k in out, out)
+        dup = csl.replace('"title":', '"title": "Forged replacement title",\n    "title":', 1)
+        code, out, err = pandoc({"bibliography": ms("refs.json")}, para, {"refs.json": dup})
+        check("R7: CSL-JSON with a key given twice is refused", code == 1 and "more than once" in out, out)
         code, out, err = pandoc({}, para + [{"t": "Para", "c": [{"t": "RawInline", "c": ["tex", "\\citet{fake2020}"]}]}],
                                 {"refs.json": csl})
         check("record: raw LaTeX that cites, in a Pandoc document, fails", code == 1 and "raw markup" in out, out)

@@ -567,6 +567,8 @@ def _cite_record(args, S):
                     raise S.LedgerError(f"{r} is older than {', '.join(str(f) for f in newer)}: compile again so the "
                                         "record matches the text")
         cites, notes = S.check_record(led, args.record, args.bib)
+        tex_sources = [f for f in srcs if f.suffix.lower() in (".tex", ".ltx", ".sty", ".cls")]
+        cites += S.build_tripwires(tex_sources)
     except (S.LedgerError, OSError, UnicodeDecodeError, ValueError) as e:
         print(f"candor cite: {e}", file=sys.stderr)
         raise SystemExit(2)
@@ -585,6 +587,15 @@ def _cite_record(args, S):
             raise SystemExit(2)
         latex = True if args.latex else ((Path(args.file).suffix.lower() == ".tex") or None)
         side = [c for c in S.check_text(led, text, latex=latex, keys_only=args.keys_only) if c.kind != "cite-key"]
+        for f in tex_sources[1:]:                 # the files the paper \input's are read too
+            try:
+                sub = f.read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeDecodeError):
+                continue
+            for c in S.check_text(led, sub, latex=True, keys_only=args.keys_only):
+                if c.kind != "cite-key":
+                    c.reason = f"{f.name}: " + c.reason
+                    side.append(c)
         if side:
             print("[candor] the source text, read best effort (contradicted or unsupported blocks; not checked blocks "
                   "with --strict):")

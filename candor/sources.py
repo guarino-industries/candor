@@ -1568,7 +1568,7 @@ def _braced(s, i):
     return None, i
 
 
-_AUX_CMD = re.compile(r"\\(citation|abx@aux@cite|bibcite|@input|bibdata)(?=\{)")
+_AUX_CMD = re.compile(r"\\(citation|abx@aux@cite|bibcite|@input|bibdata|bibstyle)(?=\{)")
 
 
 def _aux_items(path):
@@ -1669,10 +1669,18 @@ def keys_from_pandoc_json(path):
     return _read_pandoc(path)[0]
 
 
+def _no_dup_keys(pairs):
+    keys = [k for k, _ in pairs]
+    dup = sorted({k for k in keys if keys.count(k) > 1})
+    if dup:
+        raise ValueError(f"a JSON object gives {', '.join(dup)} more than once (readers differ on which copy counts)")
+    return dict(pairs)
+
+
 def _read_pandoc(path):
     try:
         with open(path, encoding="utf-8-sig") as f:
-            doc = json.load(f)
+            doc = json.load(f, object_pairs_hook=_no_dup_keys)
     except ValueError as e:
         raise LedgerError(f"{path}: not Pandoc JSON ({e})") from None
     keys, raw = [], []
@@ -1754,9 +1762,9 @@ def check_csl_file(led, path):
     from . import citestyles as C
     p = Path(path)
     try:
-        items = json.loads(p.read_text(encoding="utf-8-sig"))
+        items = json.loads(p.read_text(encoding="utf-8-sig"), object_pairs_hook=_no_dup_keys)
     except ValueError as e:
-        raise LedgerError(f"{p}: not CSL-JSON ({e})") from None
+        return [Citation(p.name, "bibliography data", 0, CONTRADICTED, f"{p.name}: not CSL-JSON Candor wrote ({e})")]
     if not isinstance(items, list):
         return [Citation(p.name, "bibliography data", 0, CONTRADICTED, f"{p.name} is not a list of CSL-JSON items")]
     out, seen = [], set()
@@ -1807,15 +1815,48 @@ def check_keys(led, keys):
     return out
 
 
-def _find_bib(name, base, bibs):
-    for cand in (base / name, Path(name)):
-        for c in (cand, cand.with_suffix(".bib")) if cand.suffix.lower() != ".bib" else (cand,):
-            if c.exists():
-                return c
+def _find_bib(name, base, bibs, bibtex=True):
+    """The file BibTeX reads for a \\bibdata name: '.bib' is added unless the name already ends in '.bib'
+    (so 'refs.json' means refs.json.bib and 'refs.BIB' means refs.BIB.bib, as BibTeX reads them)."""
+    fname = name if (not bibtex or name.endswith(".bib")) else name + ".bib"
+    for c in (base / fname, Path(fname)):
+        if c.exists():
+            return c
     for b in bibs:
-        if Path(b).name in (name, name + ".bib", Path(name).name, Path(name).name + ".bib"):
+        if Path(b).name == Path(fname).name:
             return Path(b)
     return None
+
+
+_TRIPWIRES = [
+    (re.compile(r"\\begin\s*\{filecontents\*?\}"), "writes a file while it compiles (filecontents)"),
+    (re.compile(r"\\(?:(?:re|provide)?newcommand\*?|def|gdef|edef|xdef|let|renewenvironment|newenvironment)\s*\{?\s*"
+                r"\\?(?:newblock|bibitem|@bibitem|@lbibitem|@biblabel|bibliography|bibliographystyle|thebibliography|"
+                r"bibcite|@cite|citation|BR@\w*|bibpreamble|"
+                r"@openbib@code|@bibsetup|@mkbibitem)\b"), "redefines how the bibliography or citations print"),
+    (re.compile(r"\\AtEndDocument\b"), "adds text at the end of the document (\\AtEndDocument)"),
+    (re.compile(r"\\(?:immediate\s*)?\\?(?:openout|write18)\b"), "writes files or runs commands while it compiles"),
+]
+
+
+def build_tripwires(paths):
+    """Things in a paper's LaTeX source that can change what its bibliography prints without changing the
+    record: writing files while compiling, redefining the bibliography's macros, end-of-document hooks.
+    They are reported as not checked (and block): the record check assumes the build is not programmed to
+    print text of its own. A pattern list, so it is a tripwire, not a proof."""
+    out = []
+    for f in paths:
+        try:
+            text = Path(f).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for rx, what in _TRIPWIRES:
+            for m in rx.finditer(text):
+                line = text.count("\n", 0, m.start()) + 1
+                out.append(Citation(m.group(0)[:60], "build", line, NOT_CHECKED,
+                                    f"{Path(f).name}:{line} {what}; the record check assumes the build prints only what "
+                                    "BibTeX and a standard style produce"))
+    return out
 
 
 def check_record(led, records, bibs=()):
@@ -1856,6 +1897,11 @@ def check_record(led, records, bibs=()):
                                              f"{a.name}: the bibliography was written by hand (\\bibitem with no .bib), so "
                                              "its text is not in the record; build a .bib with 'sources build --style "
                                              "bibtex' and use BibTeX"))
+                for c, arg, _ in items:
+                    if c == "bibstyle" and Path(a.parent, arg.strip() + ".bst").exists():
+                        findings.append(Citation(arg.strip() + ".bst", "build", 0, NOT_CHECKED,
+                                                 f"the paper's folder holds its own {arg.strip()}.bst, which decides what "
+                                                 "BibTeX prints; use a style from the TeX distribution"))
                 for arg in datas:
                     files = []
                     for b in (x.strip() for x in arg.split(",") if x.strip()):
@@ -1865,6 +1911,16 @@ def check_record(led, records, bibs=()):
                                               "with --bib")
                         files.append(bp)
                     bibfiles += files
+                    blg = a.with_suffix(".blg")
+                    if bibcites:
+                        if not blg.exists():
+                            raise LedgerError(f"{blg.name} is missing: run bibtex again (its log names the files it read)")
+                        read = re.findall(r"Database file #\d+: (.+)", blg.read_text(encoding="utf-8", errors="replace"))
+                        for name in read:
+                            if name.strip() not in {f.name for f in files}:
+                                findings.append(Citation(name.strip(), "bibliography data", 0, CONTRADICTED,
+                                                         f"{blg.name}: BibTeX read {name.strip()}, which is not a file this "
+                                                         "check read"))
                     bbl = a.with_suffix(".bbl")
                     if bibcites and not bbl.exists():
                         raise LedgerError(f"{a.name} uses BibTeX but {bbl.name} is missing: run bibtex and LaTeX again")
@@ -1903,6 +1959,11 @@ def check_record(led, records, bibs=()):
                 findings.append(Citation(body, "raw markup", 0, CONTRADICTED,
                                          f"raw LaTeX or HTML in the {where} cites or lists sources, which the Pandoc "
                                          "record cannot see; write the citation as [@key]"))
+            for k in ("csl", "citation-abbreviations", "filters", "lua-filter"):
+                if meta.get(k):
+                    findings.append(Citation(k, "build", 0, NOT_CHECKED,
+                                             f"{r.name} sets {k}: in its metadata, which changes what the bibliography "
+                                             "prints; the check covers pandoc's default style only"))
             if meta.get("references"):
                 findings.append(Citation(r.name, "bibliography data", 0, CONTRADICTED,
                                          f"{r.name} defines references: in its metadata; give the bibliography as a "
@@ -1910,8 +1971,7 @@ def check_record(led, records, bibs=()):
             bib = meta.get("bibliography")
             pfiles = []
             for b in ([bib] if isinstance(bib, str) else bib if isinstance(bib, list) else []):
-                bp = _find_bib(str(b), r.parent, bibs) if not str(b).lower().endswith(".json") else \
-                    next((c for c in (r.parent / str(b), Path(str(b))) if c.exists()), None)
+                bp = _find_bib(str(b), r.parent, bibs, bibtex=False)
                 if bp is None:
                     raise LedgerError(f"{r.name} names the bibliography file {b}, which is not beside it; give it with --bib")
                 pfiles.append(bp)

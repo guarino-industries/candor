@@ -15,8 +15,8 @@ abstract: >-
   Candor treats deception as a gap between what a language model believes and what it says, and measures that
   gap with behavioural batteries, activation probes and a claim-checking wrapper. It also includes a code-only
   truth checker, a runner for the MASK honesty benchmark, candor audit, which checks an AI agent's report of
-  its own work against the work, and a hash-chained source ledger that checks every citation against sources
-  actually read and builds references only from them.
+  its own work against the work, and a hash-chained ledger of the sources actually read, with a check of a
+  compiled paper's citations and bibliography against it and references built only from it.
 keywords:
   - AI safety
   - deception
