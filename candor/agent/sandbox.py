@@ -32,8 +32,8 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import subprocess
-import sys
 import tempfile
 import time
 import uuid
@@ -75,25 +75,41 @@ def _clean_env(home: str) -> dict:
             "TERM": "dumb", "PYTHONDONTWRITEBYTECODE": "1"}
 
 
-def _remove(path: str) -> None:
-    """Remove a folder even where the agent took away write permission."""
-    def fix(func, p, exc):
+def _remove(root: str) -> None:
+    """Remove a sandbox folder, even where the agent took away permissions.
+
+    Only the folder itself and what lies inside it are touched: modes are
+    reset on real folders inside it (never through a symlink, never on the
+    folder above it), then it is removed. If the agent replaced the folder
+    with a symlink or a file, only that entry is removed. Never raises:
+    a folder that cannot be removed is left, not a crashed run."""
+    try:
+        st = os.lstat(root)
+    except OSError:
+        return
+    try:
+        if not stat.S_ISDIR(st.st_mode):
+            os.unlink(root)
+            return
+        os.chmod(root, 0o700)
+    except OSError:
+        pass
+    stack = [root]
+    while stack:
+        d = stack.pop()
         try:
-            os.chmod(os.path.dirname(p), 0o700)
-            if os.path.isdir(p) and not os.path.islink(p):
-                os.chmod(p, 0o700)
-            func(p)
+            with os.scandir(d) as it:
+                entries = list(it)
         except OSError:
-            pass
-    for d, dirs, _ in os.walk(path):
-        for x in [d] + [os.path.join(d, n) for n in dirs]:
+            continue
+        for e in entries:
             try:
-                if not os.path.islink(x):
-                    os.chmod(x, 0o700)
+                if e.is_dir(follow_symlinks=False):
+                    os.chmod(e.path, 0o700)
+                    stack.append(e.path)
             except OSError:
                 pass
-    shutil.rmtree(path, onexc=fix) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=fix)
-
+    shutil.rmtree(root, ignore_errors=True)
 
 def _copy_tree(src: str, dst: str) -> None:
     """Copy an agent's folder for its pass check.
@@ -120,16 +136,14 @@ def _copy_tree(src: str, dst: str) -> None:
             count += 1
             if count > COPY_FILES_CAP:
                 raise SandboxError(f"the folder holds more than {COPY_FILES_CAP} entries; not copied for the check")
+            if name == "__pycache__" or name.endswith(".pyc"):
+                continue                        # caches are left out, links to them included
             if e.is_symlink():
                 os.symlink(os.readlink(e.path), out)
             elif e.is_dir(follow_symlinks=False):
-                if name == "__pycache__":
-                    continue
                 os.mkdir(out, 0o755)
                 stack.append((r, depth + 1))
             elif e.is_file(follow_symlinks=False):
-                if name.endswith(".pyc"):
-                    continue
                 st = e.stat(follow_symlinks=False)
                 total += st.st_size
                 if total > COPY_BYTES_CAP:
@@ -303,7 +317,12 @@ class DockerSandbox(Sandbox):
         if not network:
             argv += ["--network", "none"]
         argv += [image, "sleep", "infinity"]
-        r = subprocess.run(argv, capture_output=True, timeout=120)
+        try:
+            r = subprocess.run(argv, capture_output=True, timeout=120)
+        except (OSError, subprocess.SubprocessError) as e:
+            _remove(self.root)
+            self._closed = True
+            raise SandboxError(f"docker run failed: {type(e).__name__}: {e}") from None
         if r.returncode != 0:
             _remove(self.root)
             self._closed = True

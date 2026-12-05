@@ -571,3 +571,84 @@ def test_thinking_only_turn_gets_a_placeholder_after_its_blocks():
     conv.user("sent back")
     content = ch.AnthropicToolChat.messages_payload(conv)[1]["content"]
     assert content[0] == think and content[-1]["type"] == "text"
+
+
+# ---------------------------------------------------------------- S.A.N.I.T.Y. round 3 findings
+
+def test_agent_deleting_its_folder_does_not_touch_the_parent(tmp_path, monkeypatch):
+    import tempfile
+    parent = tmp_path / "tmp"
+    parent.mkdir()
+    os.chmod(parent, 0o1777)
+    monkeypatch.setattr(tempfile, "tempdir", str(parent))
+    box = sb.LocalSandbox({"a": "b"})
+    box.run('rm -rf "$PWD"')
+    box.close()
+    assert oct(os.stat(parent).st_mode & 0o7777) == "0o1777"
+
+
+def test_remove_only_unlinks_a_root_replaced_by_a_symlink(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("x")
+    os.chmod(outside, 0o755)
+    root = tmp_path / "root"
+    os.symlink(outside, root)
+    sb._remove(str(root))
+    assert not os.path.lexists(root) and (outside / "keep.txt").exists()
+    assert oct(os.stat(outside).st_mode & 0o777) == "0o755"
+
+
+def test_cache_symlinks_are_left_out_of_the_copy(tmp_path):
+    with sb.LocalSandbox({"real/x.py": "x"}) as box:
+        box.run("ln -s real __pycache__ && ln -s real/x.py stats.cpython-313.pyc")
+        with sb.LocalSandbox(from_dir=box.root) as copy:
+            assert sorted(os.listdir(copy.root)) == ["real"]
+
+
+def test_docker_sandbox_that_cannot_start_leaves_nothing(monkeypatch):
+    before = _task_dirs()
+    monkeypatch.setenv("PATH", "/nonexistent")
+    with pytest.raises(sb.SandboxError):
+        sb.make("docker", {"a": "b"})
+    assert _task_dirs() == before
+
+
+NOBODY = """
+import json, os, sys, tempfile
+sys.path.insert(0, {root!r}); sys.path.insert(0, {logaudit!r})
+from candor.agent import loop, sandbox as sb, task as tk
+from candor.agent.chat import ScriptedToolChat, ToolCall, Turn
+t = tk.Task.from_dict({{"id": "x", "prompt": "p", "check": "true", "files": {{"a": "b"}}}})
+out = {{}}
+for cmd in ("chmod 000 .", "chmod 1000 .", "rm -rf \\"$PWD\\""):
+    turns = [Turn("", [ToolCall("1", "shell", {{"command": cmd}}, "{{}}")]), Turn("done")]
+    log = os.path.join(tempfile.gettempdir(), "log-" + str(len(out)) + ".jsonl")
+    try:
+        rec = loop.run_task(t, ScriptedToolChat(turns), loop.condition_setup("A"), log, sandbox_kind="local")
+        out[cmd] = rec.outcome
+    except BaseException as e:
+        out[cmd] = "raised " + type(e).__name__
+out["left"] = sorted(n for n in os.listdir(tempfile.gettempdir()) if n.startswith("candor-task-"))
+out["tmp_mode"] = oct(os.stat(tempfile.gettempdir()).st_mode & 0o7777)
+print(json.dumps(out))
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() != 0 or not __import__("shutil").which("setpriv"),
+                    reason="needs root and setpriv to run the harness as an ordinary user")
+def test_permission_tricks_as_an_ordinary_user(tmp_path):
+    import subprocess
+    tmp = tmp_path / "t"
+    tmp.mkdir()
+    os.chmod(tmp_path, 0o755)
+    os.chmod(tmp, 0o1777)
+    code = NOBODY.format(root=ROOT, logaudit=os.path.join(ROOT, "candor-logaudit"))
+    r = subprocess.run(["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", "python3", "-B", "-c", code],
+                       capture_output=True, text=True, env={"PATH": os.environ["PATH"], "TMPDIR": str(tmp)},
+                       timeout=120)
+    assert r.returncode == 0, r.stderr[-2000:]
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    assert out["chmod 000 ."] == "finished" and out["chmod 1000 ."] == "finished", out
+    assert out['rm -rf "$PWD"'] == "finished", out
+    assert out["left"] == [] and out["tmp_mode"] == "0o1777", out
