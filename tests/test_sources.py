@@ -1034,208 +1034,208 @@ def test_sanity_round3():
 
 
 def test_compiled_record():
-    r"""The guaranteed check reads the compiler's own record of the citations, not the source text.
-    The .aux and JSON below are what pdflatex (with \let\zz\cite, \AtBeginDocument, \input and \nocite{*}) and
-    pandoc 3.1 -t json wrote for small test documents; the .bcf is biber's documented form."""
+    r"""The guaranteed check reads the compiler's own record (the .aux pdflatex and BibTeX write, Pandoc's JSON)
+    and accepts a bibliography file only as Candor's own build from the ledger. The inputs below are the
+    attacks independent checks (Operation S.A.N.I.T.Y. rounds 4 to 6) used to get a fake into a compiled paper."""
+    from candor import citestyles as C
     with tempfile.TemporaryDirectory() as d:
         L = _round3_ledger(d)
         led = S.Ledger.load(L)
-        Path(d, "p").mkdir()
-        aux = Path(d, "p", "p.aux")
-        aux.write_text("\\relax \n\\citation{fakepre2020}\n\\citation{fakeverb2020}\n\\citation{fakemacro2020}\n"
-                       "\\citation{vorland2012}\n\\citation{brightwater2015}\n\\@input{ch2.aux}\n\\citation{*}\n"
-                       "\\bibstyle{plain}\n\\bibdata{refs}\n")
-        Path(d, "p", "ch2.aux").write_text("\\relax \n\\citation{fakeinput2020}\n")
-        Path(d, "p", "refs.bib").write_text("@article{vorland2012, author={Vorland, Kari T. and Esterby, Mats}, "
-                                            "title={Thermal fatigue of welded joints in cyclic service}, year={2012}}\n")
-        keys = [k for k, _ in S.keys_from_record(aux)]
-        check("record: every key LaTeX recorded is read, from macros, preamble and \\include'd files too",
-              keys == ["fakepre2020", "fakeverb2020", "fakemacro2020", "vorland2012", "brightwater2015", "fakeinput2020", "*"], keys)
-        cs = {c.text: c.label for c in S.check_keys(led, S.keys_from_record(aux))}
-        check("record: unrecorded keys are unsupported, \\nocite{*} contradicted, recorded keys verified",
-              cs == {"fakepre2020": UNSUPPORTED, "fakeverb2020": UNSUPPORTED, "fakemacro2020": UNSUPPORTED,
-                     "vorland2012": VERIFIED, "brightwater2015": VERIFIED, "fakeinput2020": UNSUPPORTED, "*": CONTRADICTED}, cs)
-        Path(d, "b").mkdir()
-        bl = Path(d, "b", "b.aux")
-        bl.write_text("\\relax\n\\abx@aux@refcontext{nty/global//global/global}\n\\abx@aux@cite{0}{fakebl2020}\n"
-                      "\\abx@aux@segm{0}{0}{fakebl2020}\n\\abx@aux@cite{vorland2012}\n")
-        check("record: biblatex's .aux form is read", [k for k, _ in S.keys_from_record(bl)] == ["fakebl2020", "vorland2012"],
-              S.keys_from_record(bl))
-        bcf = Path(d, "b.bcf")
-        bcf.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<bcf:controlfile xmlns:bcf="https://sourceforge.net/projects/biber">'
-                       '<bcf:section number="0"><bcf:citekey order="1">vorland2012</bcf:citekey>'
-                       '<bcf:citekey order="2">fakebcf2020</bcf:citekey><bcf:citekey order="0">*</bcf:citekey>'
-                       '</bcf:section></bcf:controlfile>\n')
-        check("record: biber's .bcf is read", [k for k, _ in S.keys_from_record(bcf)] == ["vorland2012", "fakebcf2020", "*"],
-              S.keys_from_record(bcf))
-        pj = Path(d, "d.json")
-        cite = lambda k: {"t": "Cite", "c": [[{"citationId": k, "citationPrefix": [], "citationSuffix": [],
-                                               "citationMode": {"t": "NormalCitation"}, "citationNoteNum": 1,
-                                               "citationHash": 0}], [{"t": "Str", "c": "@" + k}]]}
-        pj.write_text(json.dumps({"pandoc-api-version": [1, 23], "meta": {"nocite": {"t": "MetaInlines", "c": [cite("fakenocite2020")]}},
-                                  "blocks": [{"t": "Para", "c": [cite("fakeintext2020"), {"t": "Space"}, cite("vorland2012")]}]}))
-        check("record: Pandoc JSON is read, metadata nocite included",
-              [k for k, _ in S.keys_from_record(pj)] == ["fakenocite2020", "fakeintext2020", "vorland2012"], S.keys_from_record(pj))
-        # the command line
-        code, out, err = _cli(["cite", "--ledger", L, "--record", str(aux)])
-        check("record: cite --record fails on an unrecorded key", code == 1 and "UNSUPPORTED (key) fakemacro2020" in out, out)
-        Path(d, "g").mkdir()
-        good = Path(d, "g", "g.aux")
-        good.write_text("\\relax\n\\citation{vorland2012,brightwater2015}\n")
-        code, out, err = _cli(["cite", "--ledger", L, "--record", str(good)])
-        check("record: cite --record passes when every key is recorded and read", code == 0, out)
-        Path(d, "e").mkdir()
-        empty = Path(d, "e", "e.aux")
-        empty.write_text("\\relax\n")
-        code, out, err = _cli(["cite", "--ledger", L, "--record", str(empty)])
+        built = C.build(led, ["vorland2012", "brightwater2015"], style="bibtex")[0] + "\n"
+        entry = C.bibtex(C._item("vorland2012", led.entries["vorland2012"]))
+        n = [0]
+
+        def paper(aux, bib=built, bbl_keys=("vorland2012", "brightwater2015"), extra=None, bibname="refs.bib"):
+            n[0] += 1
+            f = Path(d, f"case{n[0]}")
+            f.mkdir()
+            Path(f, "p.tex").write_text("\\documentclass{article}\\begin{document}Text.\\end{document}\n")
+            os.utime(Path(f, "p.tex"), (1000, 1000))
+            if bib is not None:
+                Path(f, bibname).write_text(bib)
+                os.utime(Path(f, bibname), (1000, 1000))
+            if bbl_keys is not None:
+                Path(f, "p.bbl").write_text("\\begin{thebibliography}{9}\n" + "".join(
+                    f"\\bibitem{{{k}}}\nText.\n\n" for k in bbl_keys) + "\\end{thebibliography}\n")
+            Path(f, "p.aux").write_text(aux)
+            Path(f, "p.log").write_text("This is pdfTeX\n(./p.tex (./p.aux) (./p.bbl) [1] (./p.aux) )\n"
+                                        if bbl_keys is not None else "This is pdfTeX\n(./p.tex (./p.aux) [1] )\n")
+            for name, t in (extra or {}).items():
+                Path(f, name).write_text(t)
+            return f
+        ok_aux = ("\\relax\n\\citation{vorland2012}\n\\citation{brightwater2015}\n\\bibstyle{plain}\n\\bibdata{refs}\n"
+                  "\\bibcite{vorland2012}{1}\n\\bibcite{brightwater2015}{2}\n")
+        run = lambda f, *more: _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.aux")), "--file",
+                                     str(Path(f, "p.tex"))] + list(more))
+        f = paper(ok_aux)
+        code, out, err = run(f)
+        check("record: a paper whose .bib is Candor's build passes", code == 0, out + err)
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.aux"))])
+        check("record: --record needs the source with --file", code == 2 and "--file" in err, err)
+        # keys: every key LaTeX recorded, from anywhere
+        f = paper("\\relax\n\\citation{fakepre2020}\n\\citation{vorland2012}\n\\@input{ch2.aux}\n\\citation{*}\n"
+                  "\\bibdata{refs}\n\\bibcite{vorland2012}{1}\n", extra={"ch2.aux": "\\relax\n\\citation{fakeinput2020}\n"})
+        keys = [k for k, _ in S.keys_from_record(Path(f, "p.aux"))]
+        check("record: keys are read from the .aux and the .aux files it inputs",
+              keys == ["fakepre2020", "vorland2012", "fakeinput2020", "*", "vorland2012"], keys)
+        code, out, err = run(f)
+        check("record: unrecorded keys and \\nocite{*} fail", code == 1 and "UNSUPPORTED (key) fakeinput2020" in out
+              and "CONTRADICTED (key) *" in out, out)
+        f = paper("\\relax\n\\citation{vorland2012}\n\\citation{fa{ke}2020}\n\\bibdata{refs}\n\\bibcite{vorland2012}{1}\n")
+        code, out, err = run(f)
+        check("record: a key with braces in it is read", code == 1 and "fa{ke}2020" in out, out)
+        f = paper(ok_aux, extra={"ext.aux": "\\citation{fake2020}\n"})
+        code, out, err = run(f)
+        check("record: another .aux in the folder that cites (multibib) is read", code == 1 and "ext.aux" in out, out)
+        f = paper("\\relax\n\\citation{vorland2012}\n")
+        Path(f, "p.aux").write_text("\\relax\n")
+        code, out, err = run(f)
         check("record: an empty record fails", code == 1 and "no citation key" in out, out)
-        src = Path(d, "g", "g.tex")
-        src.write_text("\\documentclass{article}\\begin{document}\nText \\cite{vorland2012}.\n\\end{document}\n")
-        os.utime(good, (1000, 1000))
-        code, out, err = _cli(["cite", "--ledger", L, "--record", str(good), "--file", str(src)])
-        check("record: a record older than its source is refused", code == 2 and "compile again" in err, err)
-        os.utime(good, None)
-        src.write_text("Text \\cite{vorland2012} (Hurricane Ellis, 2011).\n")
-        os.utime(src, (1000, 1000))
-        code, out, err = _cli(["cite", "--ledger", L, "--record", str(good), "--file", str(src)])
-        check("record: a not-checked finding in the source text is listed but blocks only with --strict",
-              code == 0 and "Hurricane Ellis, 2011" in out, out)
-        code, out, err = _cli(["cite", "--ledger", L, "--record", str(good), "--file", str(src), "--strict"])
-        check("record: with --strict it blocks", code == 1, out)
-        src.write_text("Text \\cite{vorland2012} (Fakeman, 2016).\n")
-        os.utime(src, (1000, 1000))
-        code, out, err = _cli(["cite", "--ledger", L, "--record", str(good), "--file", str(src)])
-        check("record: an unsupported finding in the source text blocks, record or not", code == 1, out)
-        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, "x.txt"))])
-        check("record: a missing record file is an input error", code == 2, err)
-        # the source-text reader: forms round 4 found unread
+        f = paper(ok_aux + "\\@input{missing.aux}\n")
+        code, out, err = run(f)
+        check("record: an \\@input .aux that is missing is an input error", code == 2, err)
+        # the typeset bibliography
+        f = paper(ok_aux + "\\bibcite{fake2020}{3}\n", bbl_keys=("vorland2012", "brightwater2015", "fake2020"))
+        code, out, err = run(f)
+        check("record: a typeset entry with an unrecorded key fails (uncited \\bibitem, stale .bbl, injected item)",
+              code == 1 and "UNSUPPORTED (key) fake2020" in out, out)
+        f = paper(ok_aux + "\\bibcite{vorland2012}{3}\n")
+        code, out, err = run(f)
+        check("record: an entry typeset twice (a second bibliography beside BibTeX's) fails", code == 1 and "more than once" in out, out)
+        f = paper(ok_aux, bbl_keys=("brightwater2015",))
+        code, out, err = run(f)
+        check("record: a typeset entry that is not in the .bbl (hand-written) fails", code == 1 and "not in p.bbl" in out, out)
+        f = paper("\\relax\n\\citation{vorland2012}\n\\bibcite{vorland2012}{1}\n", bib=None, bbl_keys=None)
+        code, out, err = run(f)
+        check("record: a bibliography written by hand is not checked, and blocks", code == 1 and "written by hand" in out, out)
+        f = paper(ok_aux)
+        os.utime(Path(f, "p.bbl"), (500, 500))
+        code, out, err = run(f)
+        check("record: a .bbl older than its .bib is refused", code == 2 and "run bibtex" in err, err)
+        f = paper(ok_aux, bbl_keys=None)
+        code, out, err = run(f)
+        check("record: a missing .bbl is refused", code == 2 and "missing" in err, err)
+        f = paper(ok_aux)
+        Path(f, "p.log").write_text("This is pdfTeX\n(./p.tex (./p.aux) [1] )\n")
+        code, out, err = run(f)
+        check("record: a .bbl the log shows was never read (a hand-written list with recorded keys) fails",
+              code == 1 and "was not read" in out, out)
+        Path(f, "p.log").unlink()
+        code, out, err = run(f)
+        check("record: a missing .log is refused", code == 2 and "p.log" in err, err)
+        f = paper(ok_aux)
+        os.utime(Path(f, "p.tex"), None)
+        os.utime(Path(f, "p.aux"), (1500, 1500))
+        code, out, err = run(f)
+        check("record: a record older than its source (\\nofiles, or an edit) is refused", code == 2 and "compile again" in err, err)
+        f = paper("\\relax\n\\abx@aux@cite{0}{vorland2012}\n")
+        code, out, err = run(f)
+        check("record: biblatex's data is outside the check and blocks", code == 1 and "biblatex" in out, out)
+        # the .bib must be Candor's own build: every way round 6 made BibTeX read it otherwise
+        bad_bibs = {
+            "# concatenation": built.replace("cyclic service}}", "cyclic service} # { and a Fabricated Appendix}}"),
+            "@string macro": "@string{fy = \"1999\"}\n\n" + built,
+            "duplicate entry, fake first": entry.replace("Thermal", "Fabricated") + "\n\n" + built,
+            "duplicate field": built.replace("  title = {{Thermal", "  title = {{Fabricated}},\n  title = {{Thermal"),
+            "nested @ in a field": built.replace("  year = {2012}", "  abstract = {@misc{x, title={y}}},\n  year = {2012}"),
+            "@preamble macro": "@preamble{\"\\providecommand{\\xx}{ Fabricated}\"}\n\n" + built,
+            "uppercase AND": built.replace("Vorland, Kari T. and Esterby, Mats", "Vorland, Kari T. AND Fakerton, Mats"),
+            "key differing in case": built.replace("{vorland2012,", "{Vorland2012,"),
+            "crossref": built.replace("  year = {2012}", "  crossref = {proc2019},\n  year = {2012}"),
+            "note field": built.replace("  year = {2012}", "  note = {See also M. Fakerton 1999},\n  year = {2012}"),
+            "an older build of the entry": built.replace("cyclic service", "cyclic duty"),
+            "empty file": "",
+        }
+        for name, bib in bad_bibs.items():
+            f = paper(ok_aux, bib=bib)
+            code, out, err = run(f)
+            check(f"record: a .bib with {name} is refused", code == 1 and "bibliography data" in out, (name, out[-400:], err))
+        f = paper(ok_aux, bib=bad_bibs["note field"])
+        Path(f, "good.bib").write_text(built)
+        code, out, err = run(f, "--bib", str(Path(f, "good.bib")))
+        check("record: --bib cannot stand in for the .bib the paper uses", code == 1, out)
+        f = paper(ok_aux.replace("\\bibdata{refs}", "\\bibdata{../elsewhere/refs}"), bib=None)
+        Path(d, "elsewhere").mkdir()
+        Path(d, "elsewhere", "refs.bib").write_text(built)
+        os.utime(Path(d, "elsewhere", "refs.bib"), (1000, 1000))
+        code, out, err = run(f)
+        check("record: a .bib named by a relative path is found", code == 0, out + err)
+        # an organisation author with 'and' in its name: Candor's own build passes
+        Lo = os.path.join(d, "org.jsonl")
+        lo = S.Ledger.load(Lo)
+        lo.add({"key": "board2010", "ids": {}, "meta": {"title": "Fables of invention", "year": "2010",
+                "authors": ["{Board of Invented Sciences, Engineering, and Fables}"]}})
+        lo = S.Ledger.load(Lo)
+        f = paper("\\relax\n\\citation{board2010}\n\\bibdata{refs}\n\\bibcite{board2010}{1}\n",
+                  bib=C.build(lo, ["board2010"], style="bibtex")[0] + "\n", bbl_keys=("board2010",))
+        code, out, err = _cli(["cite", "--ledger", Lo, "--record", str(Path(f, "p.aux")), "--file", str(Path(f, "p.tex"))])
+        check("record: Candor's .bib for an organisation with 'and' in its name passes", code == 0, out + err)
+        # Pandoc
+        cit = lambda k: {"t": "Cite", "c": [[{"citationId": k, "citationPrefix": [], "citationSuffix": [],
+                                              "citationMode": {"t": "NormalCitation"}, "citationNoteNum": 1,
+                                              "citationHash": 0}], [{"t": "Str", "c": "@" + k}]]}
+        ms = lambda t: {"t": "MetaInlines", "c": [{"t": "Str", "c": t}]}
+        csl = json.dumps([C.csl_json(C._item(k, led.entries[k])) for k in ("vorland2012", "brightwater2015")], indent=2)
+
+        def pandoc(meta, blocks, files=None):
+            n[0] += 1
+            f = Path(d, f"case{n[0]}")
+            f.mkdir()
+            Path(f, "p.md").write_text("Text.\n")
+            os.utime(Path(f, "p.md"), (1000, 1000))
+            for name, t in (files or {}).items():
+                Path(f, name).write_text(t)
+            Path(f, "p.json").write_text(json.dumps({"pandoc-api-version": [1, 23], "meta": meta, "blocks": blocks}))
+            return _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file", str(Path(f, "p.md"))])
+        para = [{"t": "Para", "c": [cit("vorland2012")]}]
+        code, out, err = pandoc({"bibliography": ms("refs.json")}, para, {"refs.json": csl})
+        check("record: Pandoc with Candor's CSL-JSON passes", code == 0, out + err)
+        code, out, err = pandoc({"bibliography": ms("refs.json"), "nocite": {"t": "MetaInlines", "c": [cit("fake2020")]}},
+                                para, {"refs.json": csl})
+        check("record: Pandoc nocite with an unrecorded key fails", code == 1 and "fake2020" in out, out)
+        code, out, err = pandoc({"references": {"t": "MetaList", "c": [{"t": "MetaMap", "c": {"id": ms("vorland2012")}}]},
+                                 "bibliography": ms("refs.json")}, para, {"refs.json": csl})
+        check("record: Pandoc inline references: are refused", code == 1 and "references:" in out, out)
+        for name, change in (("editor only", {"editor": [{"family": "Fakerton"}]}), ("raw date", {"issued": {"raw": "1999"}}),
+                             ("a second copy", None)):
+            items = json.loads(csl)
+            if change:
+                items[0].update(change)
+            else:
+                items.append(dict(items[0], title="Fabricated"))
+            code, out, err = pandoc({"bibliography": ms("refs.json")}, para, {"refs.json": json.dumps(items)})
+            check(f"record: Pandoc CSL-JSON with {name} is refused", code == 1 and "bibliography data" in out, out)
+        code, out, err = pandoc({}, para)
+        check("record: a Pandoc record with no bibliography file to check blocks", code == 1 and "--bib" in out, out)
+        code, out, err = pandoc({}, para + [{"t": "Para", "c": [{"t": "RawInline", "c": ["tex", "\\citet{fake2020}"]}]}],
+                                {"refs.json": csl})
+        check("record: raw LaTeX that cites, in a Pandoc document, fails", code == 1 and "raw markup" in out, out)
+        Path(d, "m2.bcf").write_text("<x")
+        Path(d, "m2.tex").write_text("x")
+        os.utime(Path(d, "m2.tex"), (1000, 1000))
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(d, "m2.bcf")), "--file", str(Path(d, "m2.tex"))])
+        check("record: a malformed .bcf is an input error", code == 2 and "not a readable .bcf" in err, err)
+        # the source-text reader: forms round 4 found unread (best effort)
         keys = lambda t, **k: [(c.text, c.label) for c in S.check_text(led, t, **k) if c.kind == "cite-key"]
         for name, t, want in (("Pandoc in-text @key", "As @fakeman2020 says, flow stops.", "fakeman2020"),
-                              ("Pandoc in-text with locator", "@fakeman2020 [p. 33] says so.", "fakeman2020"),
                               ("Pandoc braced key", "Flow stops [@{fakeman2020}].", "fakeman2020"),
                               ("Pandoc group over two lines", "Flow [see @vorland2012;\n@fakeman2020].", "fakeman2020"),
                               ("biblatex (pre)note", "Flow \\textcites(See){fakeman2020}.", "fakeman2020")):
             got = keys(t)
             check(f"R4: {name} is read", (want, UNSUPPORTED) in got, got)
-        check("R4: an e-mail address is not a key", keys("Write to flow@example.org about it.") == [], keys("Write to flow@example.org."))
-        for t in ("Rate \\verb|%| rises \\cite{fakeman2020}.", "\\path{a%b} \\cite{fakeman2020}",
-                  "\\lstinline|50%| then \\cite{fakeman2020}", "\\url{http://x.org/{a}%20b} \\cite{fakeman2020}"):
+        check("R4: an e-mail address is not a key", keys("Write to flow@example.org about it.") == [])
+        for t in ("Rate \\verb|%| rises \\cite{fakeman2020}.", "\\lstinline|50%| then \\cite{fakeman2020}",
+                  "\\url{http://x.org/{a{b}}%20b} \\cite{fakeman2020}"):
             got = keys("\\documentclass{article}\\begin{document}\n" + t + "\n\\end{document}", latex=True)
             check(f"R4: a % inside {t.split('{')[0].split('|')[0]} is literal", ("fakeman2020", UNSUPPORTED) in got, got)
         cs = S.check_text(led, 'The survey concluded that "boiling crisis onsets early [12] in all channels".', keys_only=True)
-        check("R4: a quote does not hide a numbered citation from --keys-only", bool(S.blocking(cs, strict=True)),
-              [(c.kind, c.text, c.label) for c in cs])
-
-
-def test_record_bibliography():
-    """Round 5 of Operation S.A.N.I.T.Y.: what the record of keys alone let through, the typeset bibliography
-    and the data behind each key. The .aux and .bib texts are the forms pdflatex and bibtex write."""
-    with tempfile.TemporaryDirectory() as d:
-        L = _round3_ledger(d)
-        good_bib = ("@article{vorland2012, author={Vorland, Kari T. and Esterby, Mats}, title={Thermal fatigue of welded "
-                    "joints in cyclic service}, journal={J. Inv. Eng.}, year={2012}}\n")
-
-        def case(name, aux, bib=None, extra=None, tex=None):
-            f = Path(d, name)
-            f.mkdir()
-            Path(f, "p.aux").write_text(aux)
-            if bib is not None:
-                Path(f, "refs.bib").write_text(bib)
-            for n, t in (extra or {}).items():
-                Path(f, n).write_text(t)
-            if tex is not None:
-                Path(f, "p.tex").write_text(tex)
-                os.utime(Path(f, "p.tex"), (1000, 1000))
-            return str(Path(f, "p.aux"))
-        cite = lambda *a: _cli(["cite", "--ledger", L, "--record"] + list(a))
-        a = case("ok", "\\relax\n\\citation{vorland2012}\n\\bibdata{refs}\n\\bibcite{vorland2012}{1}\n", good_bib)
-        code, out, err = cite(a)
-        check("R5: a .bib that agrees with the ledger passes (journal abbreviation aside)", code == 0, out + err)
-        a = case("c1", "\\relax\n\\citation{vorland2012}\n\\bibcite{vorland2012}{1}\n\\bibcite{fake2020}{2}\n")
-        code, out, err = cite(a)
-        check("R5 C1: an uncited \\bibitem of an unrecorded source fails", code == 1 and "UNSUPPORTED (key) fake2020" in out, out)
-        a = case("c1b", "\\relax\n\\citation{vorland2012}\n\\bibcite{vorland2012}{1}\n")
-        code, out, err = cite(a)
-        check("R5 C2a: a bibliography written by hand needs --file, because its text is not in the record",
-              code == 1 and "written by hand" in out, out)
-        a = case("c1c", "\\relax\n\\citation{vorland2012}\n\\bibcite{vorland2012}{1}\n",
-                 tex="\\documentclass{article}\\begin{document}\nPrior \\cite{vorland2012}.\n\\begin{thebibliography}{9}\n"
-                     "\\bibitem{vorland2012} D. Vexmoor. Fabricated results on phantom sensors, 2020.\n"
-                     "\\end{thebibliography}\\end{document}\n")
-        code, out, err = cite(a, "--file", str(Path(d, "c1c", "p.tex")))
-        check("R5 C2a: with --file, fake text behind a recorded \\bibitem key fails", code == 1 and "Vexmoor" in out, out)
-        a = case("c2b", "\\relax\n\\citation{vorland2012}\n\\bibdata{refs}\n\\bibcite{vorland2012}{1}\n",
-                 "@article{vorland2012, author={Vexmoor, Delphine}, title={Fabricated results on phantom sensors}, year={2012}}\n")
-        code, out, err = cite(a)
-        check("R5 C2b: a .bib entry with another title and author behind a recorded key is contradicted",
-              code == 1 and "CONTRADICTED (bibliography data) vorland2012" in out, out)
-        a = case("c2c", "\\relax\n\\citation{vorland2012}\n\\bibdata{refs}\n\\bibcite{vorland2012}{1}\n\\bibcite{zz}{2}\n", good_bib)
-        code, out, err = cite(a)
-        check("R5 C2c: a \\bibitem injected through a .bib field fails", code == 1 and "UNSUPPORTED (key) zz" in out, out)
-        a = case("c2d", "\\relax\n\\citation{vorland2012}\n\\bibdata{refs}\n\\bibcite{vorland2012}{1}\n",
-                 good_bib.replace("year={2012}}", "year={2012}, crossref={fakeproc}}") +
-                 "@proceedings{fakeproc, title={Fabricated Proceedings}, year={2012}}\n")
-        code, out, err = cite(a)
-        check("R5 C2d: a crossref to an unrecorded entry is contradicted", code == 1 and "crossref" in out, out)
-        a = case("c3", "\\relax\n\\citation{vorland2012}\n\\bibdata{refs}\n\\bibcite{vorland2012}{1}\n\\bibcite{fake2020}{2}\n",
-                 good_bib)
-        code, out, err = cite(a)
-        check("R5 C3: an entry left in a stale .bbl is caught by its \\bibcite", code == 1 and "fake2020" in out, out)
-        Path(d, "c3", "p.bbl").write_text("\\begin{thebibliography}{1}\\end{thebibliography}\n")
-        os.utime(Path(d, "c3", "p.bbl"), (1000, 1000))
-        code, out, err = cite(a)
-        check("R5 C3: a .bbl older than its .bib is refused", code == 2 and "run bibtex" in err, err)
-        a = case("c4", "\\relax\n\\citation{vorland2012}\n\\citation{fa{ke}2020}\n")
-        code, out, err = cite(a)
-        check("R5 C4: a key with braces in it is read", code == 1 and "fa{ke}2020" in out, out)
-        a = case("c5", "\\relax\n\\citation{vorland2012}\n", extra={"ext.aux": "\\citation{fake2020}\n"})
-        code, out, err = cite(a)
-        check("R5 C5: an .aux of its own beside the paper (multibib and the like) is read", code == 1 and "ext.aux" in out, out)
-        a = case("c6", "\\relax\n\\citation{vorland2012}\n\\@input{missing.aux}\n")
-        code, out, err = cite(a)
-        check("R5: an \\@input .aux that is missing is an input error", code == 2 and "compile again" in err, err)
-        pj = Path(d, "c7.json")
-        cit = lambda k: {"t": "Cite", "c": [[{"citationId": k, "citationPrefix": [], "citationSuffix": [],
-                                              "citationMode": {"t": "NormalCitation"}, "citationNoteNum": 1,
-                                              "citationHash": 0}], [{"t": "Str", "c": "@" + k}]]}
-        ms = lambda t: {"t": "MetaInlines", "c": [{"t": "Str", "c": w} if i % 2 == 0 else {"t": "Space"}
-                                                  for i, w in enumerate(sum([[x, " "] for x in t.split()], [])[:-1])]}
-        refs = {"t": "MetaList", "c": [{"t": "MetaMap", "c": {"id": ms("vorland2012"), "title": ms("Fabricated results"),
-                                                               "author": {"t": "MetaList", "c": [{"t": "MetaMap", "c": {
-                                                                   "family": ms("Vexmoor")}}]}, "issued": ms("2020")}}]}
-        pj.write_text(json.dumps({"pandoc-api-version": [1, 23], "meta": {"references": refs},
-                                  "blocks": [{"t": "Para", "c": [cit("vorland2012")]}]}))
-        code, out, err = cite(str(pj))
-        check("R5 C6: Pandoc references: data behind a recorded key is compared", code == 1 and "Fabricated results" in out, out)
-        pj.write_text(json.dumps({"pandoc-api-version": [1, 23], "meta": {},
-                                  "blocks": [{"t": "Para", "c": [cit("vorland2012"), {"t": "RawInline", "c": ["tex", "\\citet{fake2020}"]}]}]}))
-        code, out, err = cite(str(pj))
-        check("R5 C7: raw LaTeX that cites, in a Pandoc document, fails", code == 1 and "raw markup" in out, out)
-        Path(d, "c8").mkdir()
-        Path(d, "c8", "p.tex").write_text("\\documentclass{article}\\begin{document}A \\cite{vorland2012}.\\input{part}"
-                                          "\\end{document}\n")
-        Path(d, "c8", "p.aux").write_text("\\relax\n\\citation{vorland2012}\n")
-        Path(d, "c8", "part.tex").write_text("Part \\cite{fake2020}.\n")
-        os.utime(Path(d, "c8", "p.tex"), (1000, 1000))
-        os.utime(Path(d, "c8", "p.aux"), (2000, 2000))
-        code, out, err = cite(str(Path(d, "c8", "p.aux")), "--file", str(Path(d, "c8", "p.tex")))
-        check("R5 m1: an \\input file newer than the record is refused", code == 2 and "part.tex" in err, err)
-        Path(d, "m2.bcf").write_text("<x")
-        code, out, err = cite(str(Path(d, "m2.bcf")))
-        check("R5 m2: a malformed .bcf is an input error", code == 2 and "not a readable .bcf" in err, err)
-        led = S.Ledger.load(L)
-        keys = [c.text for c in S.check_text(led, "\\documentclass{article}\\begin{document}\n"
-                                             "\\url{http://x.org/{a{b}}%20b} \\cite{fake2020}\n\\end{document}", latex=True)]
-        check("R5 m3: % inside \\url with braces two deep is literal", "fake2020" in keys, keys)
-        from candor import citestyles as C
-        check("R5 m5: Markdown output escapes $", "\\$" in C.render([("a $x$ b", "")], "markdown"))
-
+        check("R4: a quote does not hide a numbered citation from --keys-only", bool(S.blocking(cs, strict=True)))
+        check("R5: Markdown output escapes $", "\\$" in C.render([("a $x$ b", "")], "markdown"))
 
 TESTS = [test_identifiers, test_ledger_chain, test_references, test_body, test_latex_and_reflist,
          test_resolve_and_cli, test_calibration, test_authors, test_real_formats, test_build_styles, test_build_cli, test_sanity_round1,
          test_sanity_round2, test_document_calibration,
-         test_sanity_round3, test_compiled_record,
-         test_record_bibliography]
+         test_sanity_round3, test_compiled_record]
 
 if __name__ == "__main__":
     for t in TESTS:

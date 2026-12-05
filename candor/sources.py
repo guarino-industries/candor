@@ -1711,122 +1711,78 @@ def keys_from_record(path):
     raise LedgerError(f"{path}: a compiled record is a .aux, .bcf or Pandoc .json file")
 
 
-# ---- the bibliography data behind the keys (.bib, CSL-JSON, Pandoc 'references:')
-def _detex_field(v):
-    v = re.sub(r"\\[A-Za-z]+\s*", " ", v)
-    return " ".join(v.replace("{", "").replace("}", "").replace("~", " ").split())
+# ---- the bibliography behind the keys: it must be Candor's own build from the ledger
+def _bib_chunks(text):
+    """The entries of a .bib file as written by 'sources build --style bibtex': blocks between blank lines."""
+    return [c.strip() for c in re.split(r"\n[ \t]*\n", text.replace("\r\n", "\n").replace("\r", "\n").strip()) if c.strip()]
 
 
-def read_bib(path):
-    """{key: {field: value}} from a BibTeX file, with balanced braces; @string, @preamble and @comment skipped."""
-    text = Path(path).read_text(encoding="utf-8", errors="replace")
-    out = {}
-    for m in re.finditer(r"@\s*(\w+)\s*([{(])", text):
-        kind = m.group(1).lower()
-        if kind in ("string", "preamble", "comment"):
-            continue
-        if m.group(2) == "{":
-            body, _ = _braced(text, m.end() - 1)
-        else:
-            close = text.find(")\n", m.end())
-            body = text[m.end():close if close > 0 else len(text)]
-        if body is None or "," not in body:
-            continue
-        key, rest = body.split(",", 1)
-        fields, i = {}, 0
-        while i < len(rest):
-            fm = re.compile(r"\s*([\w\-:.]+)\s*=\s*").match(rest, i)
-            if not fm:
-                break
-            name, i = fm.group(1).lower(), fm.end()
-            if i < len(rest) and rest[i] == "{":
-                val, i = _braced(rest, i)
-                val = val or ""
-            elif i < len(rest) and rest[i] == '"':
-                j = i + 1
-                depth = 0
-                while j < len(rest) and not (rest[j] == '"' and depth == 0):
-                    depth += rest[j] == "{"
-                    depth -= rest[j] == "}"
-                    j += 1
-                val, i = rest[i + 1:j], j + 1
-            else:
-                vm = re.compile(r"[^,]*").match(rest, i)
-                val, i = vm.group(0).strip(), vm.end()
-            fields[name] = val
-            cm = re.compile(r"\s*(?:#[^,]*)?,?").match(rest, i)
-            i = cm.end() if cm else i + 1
-        out[key.strip()] = {"_type": kind, **fields}
+def check_bib_file(led, path):
+    """A .bib file is accepted only as Candor's own build from the ledger: every block must be, byte for byte,
+    the entry 'sources build --style bibtex' writes for a recorded key, each key once, and nothing else in
+    the file (no @string, @preamble, comment, crossref, extra field or second copy). Nothing in the file is
+    interpreted, so BibTeX's own reading of it cannot differ from what was checked. [findings]"""
+    from . import citestyles as C
+    p = Path(path)
+    text = p.read_text(encoding="utf-8", errors="replace")
+    out, seen = [], set()
+    for i, chunk in enumerate(_bib_chunks(text), 1):
+        m = re.match(r"@(\w+)\{([^,\s{}]+),\n", chunk + "\n")
+        key = m.group(2) if m else ""
+        where = f"{p.name}, block {i}"
+        if not m:
+            out.append(Citation(chunk[:80], "bibliography data", 0, CONTRADICTED,
+                                f"{where} is not an entry Candor wrote; build the file with 'sources build --style bibtex'"))
+        elif key not in led.entries:
+            out.append(Citation(key, "bibliography data", 0, CONTRADICTED,
+                                f"{where}: the key {key} is not in the ledger (keys are matched exactly, case included)"))
+        elif key in seen:
+            out.append(Citation(key, "bibliography data", 0, CONTRADICTED, f"{where}: {key} appears twice"))
+        elif chunk != C.bibtex(C._item(key, led.entries[key])).strip():
+            out.append(Citation(key, "bibliography data", 0, CONTRADICTED,
+                                f"{where}: the entry for {key} is not what the ledger gives (edited, or built before the "
+                                "ledger changed); rebuild it with 'sources build --style bibtex'"))
+        seen.add(key)
+    if not text.strip():
+        out.append(Citation(p.name, "bibliography data", 0, CONTRADICTED, f"{p.name} is empty"))
     return out
 
 
-def _bib_families(authors):
-    out = []
-    for a in re.split(r"\s+and\s+", authors.strip()):
-        a = a.strip()
-        if not a:
-            continue
-        if a.startswith("{") and a.endswith("}"):
-            out.append(_detex_field(a))
-        elif "," in a:
-            out.append(_detex_field(a.split(",")[0]))
-        else:
-            out.append(_detex_field(a).split()[-1] if _detex_field(a).split() else "")
+def check_csl_file(led, path):
+    """A CSL-JSON bibliography is accepted only as Candor's own build: every item must equal, as JSON, the item
+    'sources build --style csl-json' writes for a recorded id, each id once. [findings]"""
+    from . import citestyles as C
+    p = Path(path)
+    try:
+        items = json.loads(p.read_text(encoding="utf-8-sig"))
+    except ValueError as e:
+        raise LedgerError(f"{p}: not CSL-JSON ({e})") from None
+    if not isinstance(items, list):
+        return [Citation(p.name, "bibliography data", 0, CONTRADICTED, f"{p.name} is not a list of CSL-JSON items")]
+    out, seen = [], set()
+    for i, d in enumerate(items, 1):
+        key = str(d.get("id", "")) if isinstance(d, dict) else ""
+        where = f"{p.name}, item {i}"
+        if key not in led.entries:
+            out.append(Citation(key or "?", "bibliography data", 0, CONTRADICTED, f"{where}: the id {key!r} is not in the ledger"))
+        elif key in seen:
+            out.append(Citation(key, "bibliography data", 0, CONTRADICTED, f"{where}: {key} appears twice"))
+        elif d != C.csl_json(C._item(key, led.entries[key])):
+            out.append(Citation(key, "bibliography data", 0, CONTRADICTED,
+                                f"{where}: the item for {key} is not what the ledger gives; rebuild it with "
+                                "'sources build --style csl-json'"))
+        seen.add(key)
     return out
 
 
-def _from_csl(d):
-    au = []
-    for a in d.get("author") or []:
-        if isinstance(a, dict):
-            au.append(str(a.get("family") or a.get("literal") or ""))
-    yr = ""
-    iss = d.get("issued")
-    if isinstance(iss, dict) and iss.get("date-parts"):
-        try:
-            yr = str(iss["date-parts"][0][0])
-        except (IndexError, TypeError, KeyError):
-            yr = ""
-    elif isinstance(iss, (str, int)):
-        yr = str(iss)[:4]
-    return {"title": str(d.get("title") or ""), "year": yr, "families": au,
-            "container": str(d.get("container-title") or ""), "crossref": ""}
-
-
-def _from_bib(f):
-    yr = re.search(r"\d{4}", f.get("year", "") or f.get("date", ""))
-    return {"title": _detex_field(f.get("title", "")), "year": yr.group(0) if yr else "",
-            "families": _bib_families(f.get("author", "") or f.get("editor", "")),
-            "container": _detex_field(f.get("journal", "") or f.get("journaltitle", "") or f.get("booktitle", "")),
-            "crossref": (f.get("crossref", "") or f.get("xdata", "")).strip()}
-
-
-def _words(s):
-    return re.findall(r"[a-z0-9]+", fold(s))
-
-
-def compare_entry(led, key, data, where):
-    """The bibliography data for a recorded key against the ledger: title, year and author family names
-    must agree (word for word, case and accents aside), and a crossref must lead to a recorded key. The
-    journal is not compared, because abbreviated and full journal names both stand for one work."""
-    e = led.entries[key]
-    m = e.get("meta", {})
-    bad = []
-    if data.get("crossref") and data["crossref"] not in led.entries:
-        bad.append(f"it takes fields from {data['crossref']} by crossref, which is not in the ledger")
-    if m.get("title") and data.get("title") and _words(data["title"]) != _words(m["title"]):
-        bad.append(f"title {data['title']!r}, ledger has {m['title']!r}")
-    if m.get("title") and not data.get("title"):
-        bad.append("no title")
-    if m.get("year") and data.get("year") and data["year"] != m["year"]:
-        bad.append(f"year {data['year']}, ledger has {m['year']}")
-    rec = [fold(a["family"]) for a in m.get("authors") or []]
-    got = [fold(x) for x in data.get("families") or [] if x]
-    if rec and got and (got != rec if not m.get("authors_partial") else got[:len(rec)] != rec[:len(got)]):
-        bad.append(f"authors {', '.join(data['families'])}, ledger has {', '.join(a['family'] for a in m['authors'])}")
-    if bad:
-        return Citation(key, "bibliography data", 0, CONTRADICTED, f"{key} in {where}: " + "; ".join(bad))
-    return None
+def check_bibliography_file(led, path):
+    suf = Path(path).suffix.lower()
+    if suf == ".bib":
+        return check_bib_file(led, path)
+    if suf == ".json":
+        return check_csl_file(led, path)
+    return [Citation(Path(path).name, "bibliography data", 0, CONTRADICTED,
+                     f"{Path(path).name}: only a .bib or CSL-JSON file built by Candor is accepted")]
 
 
 def check_keys(led, keys):
@@ -1851,16 +1807,29 @@ def check_keys(led, keys):
     return out
 
 
+def _find_bib(name, base, bibs):
+    for cand in (base / name, Path(name)):
+        for c in (cand, cand.with_suffix(".bib")) if cand.suffix.lower() != ".bib" else (cand,):
+            if c.exists():
+                return c
+    for b in bibs:
+        if Path(b).name in (name, name + ".bib", Path(name).name, Path(name).name + ".bib"):
+            return Path(b)
+    return None
+
+
 def check_record(led, records, bibs=()):
-    """The whole guaranteed check for compiled records: (findings, notes).
-    Every key cited and every bibliography entry typeset (\\bibcite) must be a recorded key; the
-    bibliography data behind each key (the .bib files the .aux names, any given with bibs, a Pandoc
-    document's 'references:' and 'bibliography:') must agree with the ledger; raw LaTeX or HTML in a
-    Pandoc document that cites or lists sources, which the record cannot see, is contradicted; a
-    bibliography written by hand (\\bibcite with no \\bibdata) is reported, because its text is not in
-    the record. Raises LedgerError on an input that cannot be read."""
-    keys, notes, data, findings = [], [], {}, []
-    hand = False
+    """The whole guaranteed check for compiled records: (findings, notes). Every finding blocks.
+    - Every key cited and every bibliography entry typeset (\\bibcite) must be a recorded key.
+    - LaTeX: every typeset entry must come from BibTeX's .bbl (each \\bibcite key a \\bibitem of the .bbl,
+      typeset once), and the .bbl must be newer than its .bib files; a bibliography written by hand, or one
+      made by biblatex/biber, is outside this check and reported as not checked.
+    - Every bibliography file (named by \\bibdata, a Pandoc document's bibliography:, or --bib) must be
+      Candor's own build from the ledger, entry for entry. Pandoc's inline references: are refused, and so is
+      a Pandoc record with no bibliography file to check.
+    - Raw LaTeX or HTML in a Pandoc document that cites or lists sources is contradicted (the record cannot
+      see inside it). Raises LedgerError on an input that cannot be read."""
+    keys, notes, findings, bibfiles = [], [], [], []
     for r in records:
         r = Path(r)
         suf = r.suffix.lower()
@@ -1868,32 +1837,65 @@ def check_record(led, records, bibs=()):
             fam = [r] + aux_family(r)
             for a in fam[1:]:
                 notes.append(f"also read {a.name}: it holds citations of its own (multibib, bibunits and the like)")
-            any_bibdata = any_bibcite = False
-            bibfiles = []
             for a in fam:
-                ks = keys_from_aux(a)
-                keys += ks
-                for cmd, arg, n in _aux_items(a):
-                    if cmd == "bibcite":
-                        any_bibcite = True
-                    if cmd == "bibdata":
-                        any_bibdata = True
-                        for b in (x.strip() for x in arg.split(",") if x.strip()):
-                            bp = (a.parent / b).with_suffix(".bib") if not b.endswith(".bib") else a.parent / b
-                            if not bp.exists():
-                                raise LedgerError(f"{a.name}:{n} names the bibliography file {bp.name}, which is not "
-                                                  "beside it; give it with --bib")
-                            bibfiles.append(bp)
-                            for k, f in read_bib(bp).items():
-                                data.setdefault(k, (_from_bib(f), bp.name))
-                bbl = a.with_suffix(".bbl")
-                if bbl.exists() and any(bbl.stat().st_mtime < bp.stat().st_mtime for bp in bibfiles):
-                    raise LedgerError(f"{bbl.name} is older than {', '.join(bp.name for bp in bibfiles)}: the typeset "
-                                      "bibliography may not be what the .bib holds; run bibtex and LaTeX again")
-            if any_bibcite and not any_bibdata:
-                hand = True
+                keys += keys_from_aux(a)
+                items = _aux_items(a)
+                bibcites = [arg.strip() for c, arg, _ in items if c == "bibcite"]
+                datas = [arg for c, arg, _ in items if c == "bibdata"]
+                biblatex = any(c == "abx@aux@cite" for c, _, _ in items)
+                if biblatex:
+                    findings.append(Citation(a.name, "bibliography data", 0, NOT_CHECKED,
+                                             f"{a.name} was written by biblatex: its bibliography data (biber) is not "
+                                             "checked; use BibTeX with a .bib built by Candor"))
+                for k in sorted({k for k in bibcites if bibcites.count(k) > 1}):
+                    findings.append(Citation(k, "bibliography data", 0, CONTRADICTED,
+                                             f"{a.name}: the bibliography entry {k} is typeset more than once (a second "
+                                             "bibliography, written by hand or hidden in a box?)"))
+                if bibcites and not datas:
+                    findings.append(Citation(a.name, "bibliography data", 0, NOT_CHECKED,
+                                             f"{a.name}: the bibliography was written by hand (\\bibitem with no .bib), so "
+                                             "its text is not in the record; build a .bib with 'sources build --style "
+                                             "bibtex' and use BibTeX"))
+                for arg in datas:
+                    files = []
+                    for b in (x.strip() for x in arg.split(",") if x.strip()):
+                        bp = _find_bib(b, a.parent, bibs)
+                        if bp is None:
+                            raise LedgerError(f"{a.name} names the bibliography file {b}, which is not beside it; give it "
+                                              "with --bib")
+                        files.append(bp)
+                    bibfiles += files
+                    bbl = a.with_suffix(".bbl")
+                    if bibcites and not bbl.exists():
+                        raise LedgerError(f"{a.name} uses BibTeX but {bbl.name} is missing: run bibtex and LaTeX again")
+                    if bibcites:                     # the .bbl must be what LaTeX typeset: its .log shows it read
+                        log = a.with_suffix(".log")
+                        if not log.exists():
+                            raise LedgerError(f"{log.name} is missing: compile again (the log shows whether {bbl.name} "
+                                              "was typeset)")
+                        if not re.search(r"\(\S*" + re.escape(bbl.name), log.read_text(encoding="utf-8", errors="replace")):
+                            findings.append(Citation(bbl.name, "bibliography data", 0, CONTRADICTED,
+                                                     f"{log.name} shows that {bbl.name} was not read, so the typeset "
+                                                     "bibliography is not BibTeX's (written by hand?)"))
+                    if bbl.exists():
+                        if any(bbl.stat().st_mtime < f.stat().st_mtime for f in files):
+                            raise LedgerError(f"{bbl.name} is older than {', '.join(f.name for f in files)}: run bibtex "
+                                              "and LaTeX again")
+                        btext = bbl.read_text(encoding="utf-8", errors="replace")
+                        bkeys = []
+                        for m in re.finditer(r"\\bibitem\s*(?:\[[^\]]*\])?\s*\{", btext):
+                            arg2, _ = _braced(btext, m.end() - 1)
+                            if arg2 is not None:
+                                bkeys.append(arg2.strip())
+                        for k in dict.fromkeys(k for k in bibcites if k not in bkeys):
+                            findings.append(Citation(k, "bibliography data", 0, CONTRADICTED,
+                                                     f"{a.name}: the entry {k} was typeset, but it is not in {bbl.name} "
+                                                     "(a bibliography written by hand beside BibTeX's?)"))
         elif suf == ".bcf":
             keys += keys_from_bcf(r)
+            findings.append(Citation(r.name, "bibliography data", 0, NOT_CHECKED,
+                                     f"{r.name} is biber's: its bibliography data is not checked; use BibTeX with a .bib "
+                                     "built by Candor"))
         elif suf == ".json":
             ks, raw, meta = _read_pandoc(r)
             keys += ks
@@ -1901,60 +1903,28 @@ def check_record(led, records, bibs=()):
                 findings.append(Citation(body, "raw markup", 0, CONTRADICTED,
                                          f"raw LaTeX or HTML in the {where} cites or lists sources, which the Pandoc "
                                          "record cannot see; write the citation as [@key]"))
-            refs = meta.get("references")
-            if isinstance(refs, list):
-                for d in refs:
-                    if isinstance(d, dict) and d.get("id"):
-                        au = d.get("author") if isinstance(d.get("author"), list) else []
-                        iss = d.get("issued")
-                        yr = ""
-                        if isinstance(iss, dict):
-                            dp = iss.get("date-parts") or iss.get("year")
-                            yr = re.search(r"\d{4}", json.dumps(dp)).group(0) if dp and re.search(r"\d{4}", json.dumps(dp)) else ""
-                        elif isinstance(iss, (str, list)):
-                            mm = re.search(r"\d{4}", json.dumps(iss))
-                            yr = mm.group(0) if mm else ""
-                        data[d["id"]] = ({"title": str(d.get("title") or ""), "year": yr,
-                                          "families": [str(a.get("family") or a.get("literal") or "") for a in au
-                                                       if isinstance(a, dict)],
-                                          "container": str(d.get("container-title") or ""), "crossref": ""},
-                                         f"{r.name} references:")
+            if meta.get("references"):
+                findings.append(Citation(r.name, "bibliography data", 0, CONTRADICTED,
+                                         f"{r.name} defines references: in its metadata; give the bibliography as a "
+                                         "CSL-JSON file built by Candor instead"))
             bib = meta.get("bibliography")
+            pfiles = []
             for b in ([bib] if isinstance(bib, str) else bib if isinstance(bib, list) else []):
-                bp = (r.parent / b) if not Path(b).is_absolute() else Path(b)
-                if not bp.exists():
+                bp = _find_bib(str(b), r.parent, bibs) if not str(b).lower().endswith(".json") else \
+                    next((c for c in (r.parent / str(b), Path(str(b))) if c.exists()), None)
+                if bp is None:
                     raise LedgerError(f"{r.name} names the bibliography file {b}, which is not beside it; give it with --bib")
-                bibs = list(bibs) + [str(bp)]
+                pfiles.append(bp)
+            bibfiles += pfiles
+            if ks and not pfiles and not bibs:
+                findings.append(Citation(r.name, "bibliography data", 0, NOT_CHECKED,
+                                         f"{r.name} names no bibliography file, so what the citations print is not "
+                                         "checked; give the file passed to pandoc with --bib"))
         else:
             raise LedgerError(f"{r}: a compiled record is a .aux, .bcf or Pandoc .json file")
-    for b in bibs:
-        bp = Path(b)
-        if bp.suffix.lower() == ".bib":
-            for k, f in read_bib(bp).items():
-                data[k] = (_from_bib(f), bp.name)
-        elif bp.suffix.lower() in (".json", ".yaml", ".yml"):
-            if bp.suffix.lower() != ".json":
-                raise LedgerError(f"{bp}: give CSL-JSON (.json) or BibTeX (.bib); YAML is not read")
-            try:
-                items = json.loads(bp.read_text(encoding="utf-8-sig"))
-            except ValueError as e:
-                raise LedgerError(f"{bp}: not CSL-JSON ({e})") from None
-            for d in items if isinstance(items, list) else []:
-                if isinstance(d, dict) and d.get("id"):
-                    data[str(d["id"])] = (_from_csl(d), bp.name)
-        else:
-            raise LedgerError(f"{bp}: give a .bib or CSL-JSON .json bibliography file")
-    findings = check_keys(led, keys) + findings
-    for k in dict.fromkeys(k for k, _ in keys):
-        if k in led.entries and k in data:
-            c = compare_entry(led, k, *data[k])
-            if c:
-                findings.append(c)
-    if hand:
-        notes.append("the bibliography was written by hand (\\bibitem with no .bib): its keys are checked, but its text "
-                     "is not in the record; give the source with --file so each entry is read, or build it with "
-                     "'sources build --style bibtex'")
-    return findings, notes, hand
+    for f in dict.fromkeys([Path(b) for b in bibfiles] + [Path(b) for b in bibs]):
+        findings += check_bibliography_file(led, f)
+    return check_keys(led, keys) + findings, notes
 
 
 def check_text(led, text, latex=None, require_read=False, keys_only=False):

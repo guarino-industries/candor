@@ -370,8 +370,10 @@ def cmd_sources(args):
                     clash.append("authors")
                 if clash:
                     raise S.LedgerError("the registry disagrees with what you typed on " + ", ".join(clash) + ": registry has " +
-                                        json.dumps({k: reg.get(k) for k in clash if k != "authors"}, ensure_ascii=False) +
-                                        (f" and authors {[a['family'] for a in reg.get('authors', [])]}" if "authors" in clash else "")
+                                        (json.dumps({k: reg.get(k) for k in clash if k != "authors"}, ensure_ascii=False)
+                                         if set(clash) - {"authors"} else "") +
+                                        ((" and " if set(clash) - {"authors"} else "") +
+                                         f"authors {[a['family'] for a in reg.get('authors', [])]}" if "authors" in clash else "")
                                         + "; nothing written")
                 typed = sorted(k for k in meta if k not in reg and k not in ("alt_titles", "type"))
                 meta = {**reg, **meta}
@@ -546,8 +548,9 @@ def _cite_record(args, S):
     """The guaranteed check: every key in the compiled record (LaTeX .aux or biber .bcf, Pandoc JSON), every
     typeset bibliography entry, and the bibliography data behind each key, against the ledger. The source
     text, if given, is also read, best effort; what it finds wrong in a reference list blocks."""
-    if args.text:
-        print("candor cite: --record checks a compiled record; give the source as --file, not --text", file=sys.stderr)
+    if args.text or not args.file:
+        print("candor cite: --record needs the source it was compiled from, as --file (so a record older than the "
+              "source is refused)", file=sys.stderr)
         raise SystemExit(2)
     try:
         if not Path(args.ledger).exists():
@@ -563,7 +566,7 @@ def _cite_record(args, S):
                 if newer:
                     raise S.LedgerError(f"{r} is older than {', '.join(str(f) for f in newer)}: compile again so the "
                                         "record matches the text")
-        cites, notes, hand = S.check_record(led, args.record, args.bib)
+        cites, notes = S.check_record(led, args.record, args.bib)
     except (S.LedgerError, OSError, UnicodeDecodeError, ValueError) as e:
         print(f"candor cite: {e}", file=sys.stderr)
         raise SystemExit(2)
@@ -592,11 +595,7 @@ def _cite_record(args, S):
     if not any(c.kind == "cite-key" for c in cites):
         print("[candor] the compiled record holds no citation key: nothing was checked (exit 1)")
         raise SystemExit(1)
-    if hand and not args.file:
-        print("[candor] the bibliography was written by hand and its text is not in the record: give the source "
-              "with --file (exit 1)")
-        raise SystemExit(1)
-    bad = S.blocking(cites, require_read=args.require_read)
+    bad = S.blocking(cites, require_read=args.require_read, strict=True)     # everything the record check finds blocks
     bad += S.blocking(side, require_read=args.require_read, strict=args.strict or args.keys_only)
     if bad:
         raise SystemExit(1)
@@ -743,8 +742,8 @@ def build_parser():
                             "Pandoc JSON from 'pandoc -t json'); every key in it is checked against the ledger. "
                             "Repeatable. With --file, the source must not be newer than the record")
     pcite.add_argument("--bib", action="append", default=[],
-                       help="with --record: a bibliography file (.bib or CSL-JSON) whose entries must agree with the "
-                            "ledger; the .bib files an .aux names, and a Pandoc document's own, are read without it")
+                       help="with --record: a bibliography file given to pandoc on its command line (or a .bib the .aux "
+                            "names that is not beside it); every bibliography file must be Candor's own build")
     pcite.add_argument("--keys-only", dest="keys_only", action="store_true",
                        help="trust only keyed citations (\\cite{key}, [@key]): anything else the reader recognises as "
                             "citation-like (a bracket with a year, a numbered citation, a reference list, a DOI) blocks; "
