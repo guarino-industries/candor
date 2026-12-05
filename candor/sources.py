@@ -1854,7 +1854,7 @@ def _find_bib(name, base, bibs, bibtex=True):
     """The file BibTeX reads for a \\bibdata name: '.bib' is added unless the name already ends in '.bib'
     (so 'refs.json' means refs.json.bib and 'refs.BIB' means refs.BIB.bib, as BibTeX reads them)."""
     fname = name if (not bibtex or name.endswith(".bib")) else name + ".bib"
-    for c in (base / fname, Path(fname)):
+    for c in (base / fname,) + ((Path(fname),) if Path(fname).is_absolute() else ()):
         if c.exists():
             return c
     for b in bibs:
@@ -1869,7 +1869,7 @@ _TRIPWIRES = [
                 r"\\?(?:newblock|bibitem|@bibitem|@lbibitem|@biblabel|bibliography|bibliographystyle|thebibliography|"
                 r"bibcite|@cite|citation|BR@\w*|bibpreamble|"
                 r"@openbib@code|@bibsetup|@mkbibitem)\b"), "redefines how the bibliography or citations print"),
-    (re.compile(r"\\AtEndDocument\b|\\AtEndEnvironment\b|\\AtBeginEnvironment\b|\\(?:pre|ap)to\s*\{?\s*\\"
+    (re.compile(r"\\AtEndDocument\b|\\AtEndEnvironment\b|\\AtBeginEnvironment\b|\\AddToHook\b|\\(?:pre|ap)to\s*\{?\s*\\"
                 r"(?:thebibliography|bibitem|endthebibliography|newblock)"), "adds text through a document or environment hook"),
     (re.compile(r"\\(?:immediate\s*)?\\?(?:openout|write18)\b"), "writes files or runs commands while it compiles"),
 ]
@@ -1945,14 +1945,21 @@ def _rerun_bibtex(led, root, tree):
         except (OSError, subprocess.TimeoutExpired) as e:
             return None, f"bibtex could not be run here ({e})"
         out = t / "job" / (root.stem + ".bbl")
+        blg = t / "job" / (root.stem + ".blg")
+        miss = re.search(r"I couldn't open style file (\S+)", blg.read_text(errors="replace")) if blg.exists() else None
+        if miss:
+            return None, (f"the style {miss.group(1)} is not in the TeX distribution where the check runs, so the .bbl "
+                          "cannot be compared; use a distribution style")
         if not out.exists():
             return None, "bibtex wrote no .bbl from the ledger (an unknown style?), so the .bbl cannot be compared"
         return out.read_text(encoding="utf-8", errors="replace"), ""
 
 
-def _check_latex_job(led, root, log, findings, keys, notes, bibs, bibfiles):
-    """One BibTeX job: its .aux tree, its .bbl, and the .bbl compared with BibTeX's own run on the ledger."""
-    tree = aux_tree(root)
+def _check_latex_job(led, root, log, findings, keys, notes, bibs, bibfiles, exclude=()):
+    """One BibTeX job: its .aux tree, its .bbl, and the .bbl compared with BibTeX's own run on the ledger.
+    exclude: .aux files that are BibTeX jobs of their own (chapterbib), checked separately."""
+    ex = {Path(x).resolve() for x in exclude}
+    tree = [a for a in aux_tree(root) if a.resolve() not in ex]
     items = [(a, c, arg, n) for a in tree for c, arg, n in _aux_items(a)]
     for a in tree:
         keys += keys_from_aux(a, set(x.resolve() for x in tree if x != a))
@@ -1988,7 +1995,7 @@ def _check_latex_job(led, root, log, findings, keys, notes, bibs, bibfiles):
         raise LedgerError(f"{blg.name} is missing: run bibtex again")
     if root.stat().st_mtime < bbl.stat().st_mtime or log.stat().st_mtime < bbl.stat().st_mtime:
         raise LedgerError(f"{bbl.name} is newer than {root.name} or {log.name}: the paper was typeset from an older "
-                          "bibliography; run LaTeX again")
+                          "bibliography (run LaTeX again), or another paper shares this folder (keep one per folder)")
     if bbl.stat().st_mtime > blg.stat().st_mtime + 2:
         findings.append(Citation(bbl.name, "bibliography data", 0, CONTRADICTED,
                                  f"{bbl.name} was changed after BibTeX wrote it (it is newer than {blg.name}); run bibtex "
@@ -2027,8 +2034,10 @@ def _check_latex_job(led, root, log, findings, keys, notes, bibs, bibfiles):
 
 
 def _rerun_citeproc(led, record, source):
-    """The bibliography pandoc writes from the ledger's own CSL-JSON for the same source, as a JSON value,
-    to compare with the record's (a record made with --citeproc). (value, problem)."""
+    """The bibliography pandoc writes from the ledger's own CSL-JSON for the same document, as a JSON value, to
+    compare with the record's (a record made with --citeproc). Pandoc runs on the record itself, with its
+    bibliography replaced by the ledger's and nothing else changed, so metadata given on the command line
+    (-M, --metadata-file) and every input file are as they were. (value, problem)."""
     import shutil
     import subprocess
     import tempfile
@@ -2039,9 +2048,26 @@ def _rerun_citeproc(led, record, source):
     with tempfile.TemporaryDirectory() as t:
         lb = Path(t) / "ledger.json"
         lb.write_text(C.build(led, sorted(led.entries), style="csl-json")[0], encoding="utf-8")
+        with open(record, encoding="utf-8-sig") as f:
+            doc = json.load(f, object_pairs_hook=_no_dup_keys)
+
+        def strip_refs(x):
+            if isinstance(x, list):
+                return [strip_refs(v) for v in x if not (isinstance(v, dict) and v.get("t") == "Div" and isinstance(v.get("c"), list)
+                                                          and v["c"] and isinstance(v["c"][0], list) and v["c"][0]
+                                                          and v["c"][0][0] == "refs")]
+            if isinstance(x, dict):
+                return {k: strip_refs(v) for k, v in x.items()}
+            return x
+        doc = strip_refs(doc)
+        meta = doc.setdefault("meta", {})
+        meta["bibliography"] = {"t": "MetaInlines", "c": [{"t": "Str", "c": str(lb)}]}
+        meta.pop("references", None)
+        src = Path(t) / "record.json"
+        src.write_text(json.dumps(doc), encoding="utf-8")
         try:
-            r = subprocess.run([exe, str(Path(source).resolve()), "--citeproc", "--bibliography", str(lb), "-t", "json"],
-                               cwd=str(Path(source).resolve().parent), capture_output=True, timeout=120,
+            r = subprocess.run([exe, "-f", "json", str(src), "--citeproc", "-t", "json"],
+                               cwd=str(Path(record).resolve().parent), capture_output=True, timeout=120,
                                env={"PATH": os.environ.get("PATH", ""), "HOME": t, "LC_ALL": "C.UTF-8"})
         except (OSError, subprocess.TimeoutExpired) as e:
             return None, f"pandoc could not be run here ({e})"
@@ -2095,8 +2121,16 @@ def check_record(led, records, bibs=(), source=None):
                 raise LedgerError(f"{log.name} is missing: compile again")
             lt = log.read_text(encoding="utf-8", errors="replace")
             if "Fatal error occurred" in lt or "Emergency stop" in lt or not re.search(r"Output written on|No pages of output", lt):
-                raise LedgerError(f"{log.name} shows the last LaTeX run did not finish, so {r.name} and the PDF may be from "
-                                  "different runs; fix the error and compile again")
+                raise LedgerError(f"{log.name} shows the last LaTeX run did not finish (or ran in draft mode), so {r.name} "
+                                  "and the PDF may be from different runs; fix the error and compile again")
+            if re.search(r"Rerun to get|Label\(s\) may have changed|Rerun LaTeX", lt):
+                raise LedgerError(f"{log.name} says the citation labels changed in the last run, so the PDF may print "
+                                  "labels from an earlier build; run LaTeX again until it stops asking")
+            undef = re.findall(r"Citation [`']([^']*)' (?:on page \d+ )?undefined", lt)
+            for k in dict.fromkeys(undef):
+                findings.append(Citation(k, "cite-key", 0, CONTRADICTED,
+                                         f"{log.name}: the citation {k} is undefined, so the PDF prints [?] for it; run "
+                                         "bibtex and LaTeX again, or record the source"))
             if log.stat().st_mtime < r.stat().st_mtime:
                 raise LedgerError(f"{log.name} is older than {r.name}: compile again")
             tree = aux_tree(r)
@@ -2106,7 +2140,13 @@ def check_record(led, records, bibs=(), source=None):
                     findings.append(Citation(arg.strip() + ".bst", "build", 0, NOT_CHECKED,
                                              f"the paper's folder holds its own {arg.strip()}.bst, which decides what "
                                              "BibTeX prints; use a style from the TeX distribution"))
-            _check_latex_job(led, r, log, findings, keys, notes, bibs, bibfiles)
+            subjobs = [a for a in tree[1:] if a.with_suffix(".bbl").exists()
+                       and any(c == "bibdata" for c, _, _ in _aux_items(a))]          # chapterbib: one .bbl per part
+            sub_trees = [x for a in subjobs for x in aux_tree(a)]
+            _check_latex_job(led, r, log, findings, keys, notes, bibs, bibfiles, exclude=sub_trees)
+            for a in subjobs:
+                notes.append(f"{a.name} is a BibTeX job of its own ({a.with_suffix('.bbl').name})")
+                _check_latex_job(led, a, log, findings, keys, notes, bibs, bibfiles)
             for extra in aux_family(r):
                 if extra.resolve() in [a.resolve() for a in tree]:
                     continue

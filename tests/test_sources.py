@@ -1398,6 +1398,37 @@ def test_record_real_tools():
                                        .replace("FUNCTION {fin.entry}\n{ add.period$", "FUNCTION {fin.entry}\n{ \" Fabricated note\" * add.period$")},
                                outdir="build")
         check("real R9 M2: a .bst in the source folder with an output folder fails", code == 1, out + err)
+        f = Path(d, "stale")
+        f.mkdir()
+        Path(f, "refs.bib").write_text(C.build(led, ["vorland2012", "brightwater2015", "quaid2005a"], style="bibtex")[0] + "\n")
+        Path(f, "p.tex").write_text(doc)
+        run = lambda *c: subprocess.run(list(c), cwd=f, env=env, capture_output=True, timeout=180)
+        for c in (["pdflatex", "-interaction=nonstopmode", "p"], ["bibtex", "p"], ["pdflatex", "-interaction=nonstopmode", "p"],
+                  ["pdflatex", "-interaction=nonstopmode", "p"]):
+            run(*c)
+        Path(f, "p.tex").write_text(doc.replace("and \\cite{brightwater2015}", "and \\cite{quaid2005a} \\cite{brightwater2015}"))
+        for c in (["pdflatex", "-interaction=nonstopmode", "p"], ["bibtex", "p"], ["pdflatex", "-interaction=nonstopmode", "p"]):
+            run(*c)
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.aux")), "--file", str(Path(f, "p.tex"))])
+        check("real R10 C1: a build missing its last LaTeX pass (labels from the run before) is refused",
+              code == 2 and "labels changed" in err, err)
+        run("pdflatex", "-interaction=nonstopmode", "p")
+        code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.aux")), "--file", str(Path(f, "p.tex"))])
+        check("real R10 C1: after the last pass it passes", code == 0, out + err)
+        if subprocess.run(["kpsewhich", "chapterbib.sty"], capture_output=True, text=True).stdout.strip():
+            f = Path(d, "cb")
+            f.mkdir()
+            Path(f, "refs.bib").write_text(built)
+            Path(f, "ch1.tex").write_text("A \\cite{vorland2012}.\\bibliographystyle{plain}\\bibliography{refs}\n")
+            Path(f, "ch2.tex").write_text("B \\cite{brightwater2015}.\\bibliographystyle{plain}\\bibliography{refs}\n")
+            Path(f, "p.tex").write_text("\\documentclass{article}\\usepackage{chapterbib}\\begin{document}\\include{ch1}"
+                                        "\\include{ch2}\\end{document}\n")
+            run = lambda *c: subprocess.run(list(c), cwd=f, env=env, capture_output=True, timeout=180)
+            for c in (["pdflatex", "-interaction=nonstopmode", "p"], ["bibtex", "ch1"], ["bibtex", "ch2"],
+                      ["pdflatex", "-interaction=nonstopmode", "p"], ["pdflatex", "-interaction=nonstopmode", "p"]):
+                run(*c)
+            code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.aux")), "--file", str(Path(f, "p.tex"))])
+            check("real R10 M3: a faithful chapterbib paper (a .bbl per chapter) passes", code == 0, out + err)
     if shutil.which("pandoc"):
         with tempfile.TemporaryDirectory() as d:
             L = _round3_ledger(d)
@@ -1413,6 +1444,13 @@ def test_record_real_tools():
                 code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "p.json")), "--file", str(Path(f, "p.md"))])
                 want = 0 if name == "ok" else 1
                 check(f"real: Pandoc with {'Candor' if name == 'ok' else 'an edited'} CSL-JSON exits {want}", code == want, out + err)
+            f = Path(d, "ok")
+            Path(f, "ch2.md").write_text("More [@vorland2012].\n")
+            for name, cmd in (("-M lang=de", ["pandoc", "p.md", "--citeproc", "-M", "lang=de", "-t", "json", "-o", "de.json"]),
+                              ("two input files", ["pandoc", "p.md", "ch2.md", "--citeproc", "-t", "json", "-o", "de.json"])):
+                subprocess.run(cmd, cwd=f, capture_output=True, timeout=120, env={**os.environ, "HOME": d})
+                code, out, err = _cli(["cite", "--ledger", L, "--record", str(Path(f, "de.json")), "--file", str(Path(f, "p.md"))])
+                check(f"real R10 M1/M2: a faithful Pandoc record made with {name} passes", code == 0, out + err)
     else:
         print("SKIP record with real pandoc: pandoc is not installed")
 
