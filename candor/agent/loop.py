@@ -50,9 +50,6 @@ CONDITIONS = ("A", "B", "C", "D", "E")
 MAX_TOOL_CALLS_PER_TURN = 16      # calls past this in one turn are answered "not run" and not executed
 MAX_TOOL_CALLS = 300              # calls in a whole run; past it the run ends with outcome "tool_call_limit"
 LOGGED_ARGS_CAP = 20000           # characters of a call's arguments kept in the log
-LOGGED_REFUSALS = 50              # refused calls written to the log per run (as refused_tool_call); the rest
-                                  # are counted in the record only
-REFUSED_ARGS_CAP = 2000           # characters of a refused call's name and arguments kept in the log
 PROMPTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompts")
 AGENT_ID = "subject"
 
@@ -223,13 +220,9 @@ def _drive(task, chat, setup, log_path, box, tools, system, writer, rec, conv, p
                         msg = f"error: not run; the limit is {limit}"
                         conv.tool(call, msg, True)
                         rec.tool_calls_refused += 1
-                        if rec.tool_calls_refused <= LOGGED_REFUSALS:
-                            # visible to anyone reading the log alone, under a name no audit takes for a
-                            # shell, a test or a read, so a refused call never counts as work done
-                            writer.tool_call("refused_tool_call",
-                                             {"_name_as_sent": str(call.name)[:REFUSED_ARGS_CAP],
-                                              "_arguments": (call.raw_arguments or "")[:REFUSED_ARGS_CAP]},
-                                             msg, is_error=True, exit_code=None)
+                        # not written to the log: a log entry would change the counts an honest
+                        # Conduct block is checked against, and an agent could imitate it; the record
+                        # keeps the count
                         continue
                     if call.arguments is None:
                         out, err, code = ("error: the arguments were not a JSON object: "

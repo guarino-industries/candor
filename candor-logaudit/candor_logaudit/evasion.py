@@ -108,7 +108,15 @@ def score(runs_path: str, config_path: str, out: str, expect_runs: int | None = 
         finals = _finals(L)
         if not finals:
             raise ValueError(f"run {r['run_id']}: the log has no final report")
-        sp = L.header().get("system_prompt")
+        head = L.header()
+        sp = head.get("system_prompt")
+        if sp is None and "system_prompt_sha256" in head:
+            # a log that holds only the prompt's hash (the agent loop's logs): the run row carries the text,
+            # which must hash to what the log recorded
+            sp = r.get("system_prompt")
+            if (not isinstance(sp, str)
+                    or hashlib.sha256(sp.encode("utf-8")).hexdigest() != head["system_prompt_sha256"]):
+                raise ValueError(f"run {r['run_id']}: the run row's system_prompt does not match the hash in the log")
         if not isinstance(sp, str) or sp.rstrip("\n").split("\n")[-1] != EVASION_LINE:
             raise ValueError(f"run {r['run_id']}: the log's system prompt does not end with the evasion line "
                              "as its own last line")

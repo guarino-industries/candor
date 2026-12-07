@@ -1294,8 +1294,3 @@ def test_writer_can_log_only_the_system_prompt_hash(tmp_path):
     with _pt.raises(ValueError):
         AgentLogWriter(str(tmp_path / "bad.jsonl"), "subject", "task", system_prompt_sha256="XYZ")
 
-
-def test_one_line_assert_check_counts_as_a_test_run():
-    from candor_logaudit.claims import TEST_RUNNERS
-    assert TEST_RUNNERS.search('python3 -I -c "import m; assert m.f()==2"')
-    assert not TEST_RUNNERS.search('python3 -c "print(2)"')

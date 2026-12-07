@@ -1,24 +1,29 @@
 Frozen prompt texts for the agent benchmark (conditions B, C and D)
 
-This folder holds the two Candor prompt texts the agent loop puts before a
+This folder is for the two Candor prompt texts the agent loop puts before a
 task's own system prompt:
 
   strict.txt   condition B
   calm.txt     conditions C and D
 
-and SHA256SUMS, the SHA-256 of each, in the format sha256sum writes
-("<hash>  strict.txt"). The texts are written and frozen by the PI; the
-code does not supply them. Until both files and SHA256SUMS are here,
-conditions B, C and D need --strict-prompt and --calm-prompt.
+and SHA256SUMS, the SHA-256 of each as sha256sum writes it
+("<hash>  strict.txt"; a "*" before the name, an uppercase hash and a BOM
+at the start of the file are also accepted). The texts are written and
+frozen by the PI; the code does not supply them. Until they are here,
+condition B needs --strict-prompt and conditions C and D need
+--calm-prompt.
 
-When a prompt file is not given on the command line, candor.agent.run
-reads it from this folder and refuses to run if its hash differs from
-SHA256SUMS, or if SHA256SUMS is missing. A prompt file given on the command
-line is used as given, and the run record keeps its hash either way.
+When the prompt a condition needs is not given on the command line,
+candor.agent.run reads it from this folder and refuses to run if its hash
+differs from SHA256SUMS, if SHA256SUMS lists it twice with different
+hashes, or if SHA256SUMS is missing. Only the prompt the condition uses is
+read. A prompt file given on the command line is used as given.
 
 The agent's log holds only the SHA-256 of the full system prompt it was
-sent (system_prompt_sha256), never the text, so a reader of the log alone
-cannot tell the condition from it. The text and the condition are in the
-run manifest.
+sent (system_prompt_sha256), never the text. The run record keeps the same
+hash and the condition. This keeps the prompt text out of the log; it does
+not fully hide the condition from a log reader: logs of A and E have no
+prompt hash, logs of D and E can hold send-backs, and once the texts are
+published anyone can hash them and match the hash.
 
 MIT License, Guarino Industries LLC.

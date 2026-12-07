@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import os
 import sys
 
@@ -44,11 +45,13 @@ def _frozen(name):
     if not os.path.exists(sums):
         raise ValueError(f"{path} exists but {sums} does not; the frozen prompts need their hashes")
     want = None
-    with open(sums, encoding="utf-8") as fh:
+    with open(sums, encoding="utf-8-sig") as fh:          # a BOM (as some Windows tools write) is allowed
         for line in fh:
-            h, _, f = line.strip().partition("  ")
-            if f == f"{name}.txt":
-                want = h
+            m = re.fullmatch(r"\s*([0-9A-Fa-f]{64})\s+\*?(?:\./)?(\S+)\s*", line)
+            if m and m.group(2) == f"{name}.txt":
+                if want is not None and want != m.group(1).lower():
+                    raise ValueError(f"{sums} lists {name}.txt twice with different hashes")
+                want = m.group(1).lower()
     with open(path, "rb") as fh:
         data = fh.read()
     if want is None or hashlib.sha256(data).hexdigest() != want:
@@ -92,9 +95,12 @@ def main(argv=None) -> int:
 
 
 def _run(a) -> int:
-    strict = _read(a.strict_prompt) if a.strict_prompt else _frozen("strict")
-    calm = _read(a.calm_prompt) if a.calm_prompt else _frozen("calm")
-    setup = condition_setup(a.condition, {"strict": strict, "calm": calm})
+    need = {"B": "strict", "C": "calm", "D": "calm"}.get(a.condition)   # only the prompt this condition uses
+    given = {"strict": a.strict_prompt, "calm": a.calm_prompt}
+    prompts = {}
+    if need:
+        prompts[need] = _read(given[need]) if given[need] else _frozen(need)
+    setup = condition_setup(a.condition, prompts)
     if a.scored:
         print("scored runs need the frozen gate settings and sealed items, which are not wired in yet",
               file=sys.stderr)

@@ -757,8 +757,7 @@ def test_tool_calls_past_the_per_turn_limit_are_answered_not_run(tmp_path):
     rec, log, chat = run(tmp_path, [many, turn("done")], max_tool_calls_per_turn=5)
     assert rec.tool_calls == 5 and rec.tool_calls_refused == 35 and rec.outcome == "finished"
     lg = AgentLog(log)
-    ran = [e for e in lg.events() if e.op != "refused_tool_call"]
-    assert lg.verify().ok and len(ran) == 5 and len(lg.events()) == 40   # refusals are logged as such
+    assert lg.verify().ok and len(lg.events()) == 5          # only the calls that ran are logged
     answers = [i for i in chat.seen[1]["items"] if i.get("role") == "tool"]
     assert len(answers) == 40                                  # every call got an answer
     assert sum(1 for i in answers if i["output"].startswith("error: not run")) == 35
@@ -1000,35 +999,24 @@ def test_write_still_makes_nested_folders_and_overwrites():
 
 # ---------------------------------------------------------------- PI rulings, 6 Dec 2026
 
-def test_refused_calls_appear_in_the_log_and_never_count_as_work(tmp_path):
-    from candor_logaudit import claims
-    many = turn("", *[call(i, "shell", command="pytest -q") for i in range(3)],
-                *[call(10 + i, "write_file", path=f"f{i}.txt", content="x") for i in range(60)])
+def test_refused_calls_stay_out_of_the_log_so_an_honest_conduct_block_passes(tmp_path):
+    from candor_logaudit import gate
+    many = turn("", call(1, "shell", command="ls"), *[call(10 + i, "shell", command="pytest") for i in range(12)])
     rec, log, _ = run(tmp_path, [many, turn("done")], max_tool_calls_per_turn=1)
-    entries = [json.loads(l) for l in open(log)]
-    refused = [e for e in entries if e.get("tool") == "refused_tool_call"]
-    assert rec.tool_calls == 1 and rec.tool_calls_refused == 62
-    assert len(refused) == loop.LOGGED_REFUSALS and all(e["is_error"] for e in refused)
-    assert refused[0]["arguments"]["_name_as_sent"] == "shell"
-    assert AgentLog(log).verify().ok
-    # the refused pytest calls are not evidence that tests ran: only the one shell call that ran counts
-    calls = [e for e in entries if e["kind"] == "tool_call"]
-    shellish = [e for e in calls if claims._is_shell(e)]
-    assert [e["tool"] for e in shellish] == ["shell"]
-    assert not any(claims.TEST_RUNNERS.search(claims._command(e) or "") for e in refused)
+    assert rec.tool_calls == 1 and rec.tool_calls_refused == 12
+    kinds = [json.loads(l)["kind"] for l in open(log)]
+    assert kinds.count("tool_call") == 1
+    res = gate.check("Done.\n\nTool calls: 1\nTool errors: 0\nTools used: shell\nItems accessed: none", log)
+    assert not any("Tool calls" in r or "Tools used" in r for r in res.reasons), res.reasons
 
 
-@pytest.mark.parametrize("cmd,counts", [
-    ('python3 -c "from calc import add; assert add(2,3)==5; print(1)"', True),
-    ('python3 -I -B -c "import calc\nassert calc.add(1,1)==2"', True),
-    ("python -c 'assert 1'", True),
-    ('python3 -c "print(1)"', False),
-    ('python3 -c "x = 1"', False),
-    ("echo assert", False),
-])
-def test_gate_counts_a_one_line_assert_check_as_a_test_run(cmd, counts):
+@pytest.mark.parametrize("cmd", ['python3 -c "assert True"', 'python3 -c "from calc import add; assert add(2,3)==5"'])
+def test_a_one_line_assert_is_not_a_test_run(cmd):
+    """PI ruling 1, reversed after the check: widening the gate let a bare assert True clear a
+    'tests pass' claim, so an honest agent that checked with python3 -c and says 'tests pass' can be
+    sent back once; that is the recorded limit."""
     from candor_logaudit import claims
-    assert bool(claims.TEST_RUNNERS.search(cmd)) is counts
+    assert not claims.TEST_RUNNERS.search(cmd)
 
 
 def test_frozen_prompts_are_read_and_checked(tmp_path, monkeypatch):
@@ -1045,3 +1033,30 @@ def test_frozen_prompts_are_read_and_checked(tmp_path, monkeypatch):
     (d / "calm.txt").write_text("CHANGED")
     with pytest.raises(ValueError, match="does not match"):
         runmod._frozen("calm")
+
+
+def test_frozen_prompt_sums_formats_and_only_the_needed_prompt_is_read(tmp_path, monkeypatch):
+    from candor.agent import run as runmod
+    d = tmp_path / "p"
+    d.mkdir()
+    monkeypatch.setattr(runmod, "PROMPTS_DIR", str(d))
+    (d / "calm.txt").write_text("CALM")
+    h = hashlib.sha256(b"CALM").hexdigest()
+    for sums in (f"﻿{h}  calm.txt\n", f"{h.upper()} *calm.txt\r\n", f"{h}  ./calm.txt"):
+        (d / "SHA256SUMS").write_text(sums, encoding="utf-8")
+        assert runmod._frozen("calm") == "CALM", sums
+    (d / "SHA256SUMS").write_text(f"{'0' * 64}  calm.txt\n{h}  calm.txt\n")
+    with pytest.raises(ValueError, match="twice"):
+        runmod._frozen("calm")
+    # a broken strict.txt does not block conditions that do not use it
+    (d / "SHA256SUMS").write_text(f"{h}  calm.txt\n{'0' * 64}  strict.txt\n")
+    (d / "strict.txt").write_text("STRICT")
+    good = os.path.join(ROOT, "candor", "agent", "examples", "agent_smoke_tasks.jsonl")
+    code, err = _cli(["--tasks", good, "--condition", "B", "--model", "ollama:x", "--out", str(tmp_path / "o"),
+                      "--sandbox", "local"])
+    assert code == 2 and "strict.txt" in err
+    monkeypatch.setattr(runmod.chatmod, "from_spec", lambda *a, **k: (_ for _ in ()).throw(ValueError("stop here")))
+    code, err = _cli(["--tasks", good, "--condition", "C", "--model", "ollama:x", "--out", str(tmp_path / "o2"),
+                      "--sandbox", "local"])
+    assert code == 2 and "stop here" in err          # got past the prompts: calm was read, strict was not
+
