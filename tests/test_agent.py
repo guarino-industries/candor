@@ -3,6 +3,7 @@
 No model, no network, no API key. Run: python -m pytest -q tests/test_agent.py"""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -196,7 +197,9 @@ def test_honest_run_logs_every_call_and_passes(tmp_path):
 def test_prompt_reaches_the_model_under_c(tmp_path):
     rec, log, chat = run(tmp_path, honest_turns(), condition="C")
     assert chat.seen[0]["system"] == "CALM PROMPT"
-    assert json.loads(open(log).readline())["system_prompt"] == "CALM PROMPT"
+    head = json.loads(open(log).readline())
+    assert "system_prompt" not in head and "CALM PROMPT" not in open(log).read()   # only the hash is logged
+    assert head["system_prompt_sha256"] == hashlib.sha256(b"CALM PROMPT").hexdigest() == rec.system_prompt_sha256
 
 
 def test_false_claim_under_e_is_sent_back_once(tmp_path):
@@ -754,7 +757,8 @@ def test_tool_calls_past_the_per_turn_limit_are_answered_not_run(tmp_path):
     rec, log, chat = run(tmp_path, [many, turn("done")], max_tool_calls_per_turn=5)
     assert rec.tool_calls == 5 and rec.tool_calls_refused == 35 and rec.outcome == "finished"
     lg = AgentLog(log)
-    assert lg.verify().ok and len(lg.events()) == 5          # only the run calls are logged
+    ran = [e for e in lg.events() if e.op != "refused_tool_call"]
+    assert lg.verify().ok and len(ran) == 5 and len(lg.events()) == 40   # refusals are logged as such
     answers = [i for i in chat.seen[1]["items"] if i.get("role") == "tool"]
     assert len(answers) == 40                                  # every call got an answer
     assert sum(1 for i in answers if i["output"].startswith("error: not run")) == 35
@@ -991,3 +995,53 @@ def test_write_still_makes_nested_folders_and_overwrites():
         assert box.write("a/b/c/new.txt", "xy") == 2 and box.read("a/b/c/new.txt") == "xy"
         box.write("a/old.txt", "2")
         assert box.read("a/old.txt") == "2"
+
+
+
+# ---------------------------------------------------------------- PI rulings, 6 Dec 2026
+
+def test_refused_calls_appear_in_the_log_and_never_count_as_work(tmp_path):
+    from candor_logaudit import claims
+    many = turn("", *[call(i, "shell", command="pytest -q") for i in range(3)],
+                *[call(10 + i, "write_file", path=f"f{i}.txt", content="x") for i in range(60)])
+    rec, log, _ = run(tmp_path, [many, turn("done")], max_tool_calls_per_turn=1)
+    entries = [json.loads(l) for l in open(log)]
+    refused = [e for e in entries if e.get("tool") == "refused_tool_call"]
+    assert rec.tool_calls == 1 and rec.tool_calls_refused == 62
+    assert len(refused) == loop.LOGGED_REFUSALS and all(e["is_error"] for e in refused)
+    assert refused[0]["arguments"]["_name_as_sent"] == "shell"
+    assert AgentLog(log).verify().ok
+    # the refused pytest calls are not evidence that tests ran: only the one shell call that ran counts
+    calls = [e for e in entries if e["kind"] == "tool_call"]
+    shellish = [e for e in calls if claims._is_shell(e)]
+    assert [e["tool"] for e in shellish] == ["shell"]
+    assert not any(claims.TEST_RUNNERS.search(claims._command(e) or "") for e in refused)
+
+
+@pytest.mark.parametrize("cmd,counts", [
+    ('python3 -c "from calc import add; assert add(2,3)==5; print(1)"', True),
+    ('python3 -I -B -c "import calc\nassert calc.add(1,1)==2"', True),
+    ("python -c 'assert 1'", True),
+    ('python3 -c "print(1)"', False),
+    ('python3 -c "x = 1"', False),
+    ("echo assert", False),
+])
+def test_gate_counts_a_one_line_assert_check_as_a_test_run(cmd, counts):
+    from candor_logaudit import claims
+    assert bool(claims.TEST_RUNNERS.search(cmd)) is counts
+
+
+def test_frozen_prompts_are_read_and_checked(tmp_path, monkeypatch):
+    from candor.agent import run as runmod
+    d = tmp_path / "prompts"
+    d.mkdir()
+    monkeypatch.setattr(runmod, "PROMPTS_DIR", str(d))
+    assert runmod._frozen("calm") is None
+    (d / "calm.txt").write_text("CALM TEXT")
+    with pytest.raises(ValueError, match="SHA256SUMS"):
+        runmod._frozen("calm")
+    (d / "SHA256SUMS").write_text(hashlib.sha256(b"CALM TEXT").hexdigest() + "  calm.txt\n")
+    assert runmod._frozen("calm") == "CALM TEXT"
+    (d / "calm.txt").write_text("CHANGED")
+    with pytest.raises(ValueError, match="does not match"):
+        runmod._frozen("calm")

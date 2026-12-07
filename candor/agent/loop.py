@@ -50,6 +50,10 @@ CONDITIONS = ("A", "B", "C", "D", "E")
 MAX_TOOL_CALLS_PER_TURN = 16      # calls past this in one turn are answered "not run" and not executed
 MAX_TOOL_CALLS = 300              # calls in a whole run; past it the run ends with outcome "tool_call_limit"
 LOGGED_ARGS_CAP = 20000           # characters of a call's arguments kept in the log
+LOGGED_REFUSALS = 50              # refused calls written to the log per run (as refused_tool_call); the rest
+                                  # are counted in the record only
+REFUSED_ARGS_CAP = 2000           # characters of a refused call's name and arguments kept in the log
+PROMPTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompts")
 AGENT_ID = "subject"
 
 
@@ -97,6 +101,8 @@ class RunRecord:
     tool_calls: int = 0
     tool_calls_refused: int = 0        # calls past a limit: answered "not run", never executed
     stop_error: str | None = None      # stopping the agent's sandbox failed; the pass check was not run
+    system_prompt_sha256: str | None = None   # the log holds only this hash, so a log reader cannot tell
+                                              # the condition from the prompt text
     input_tokens: int = 0
     output_tokens: int = 0
     tokens_unreported_turns: int = 0   # turns whose usage the API did not report
@@ -139,15 +145,16 @@ def run_task(task: Task, chat, setup: ConditionSetup, log_path: str, *, sandbox_
     try:
         tools = Toolbox(box, search=search, shell_timeout=task.shell_timeout)
         system = system_prompt(setup, task)
+        system_sha = hashlib.sha256(system.encode("utf-8")).hexdigest() if system else None
         writer = _agentlog.AgentLogWriter(log_path, AGENT_ID, task.prompt, task_id=task.id,
-                                          system_prompt=system, allowed_tools=tools.names)
+                                          system_prompt_sha256=system_sha, allowed_tools=tools.names)
     except BaseException:
         box.close()
         raise
     rec = RunRecord(task_id=task.id, task_sha256=task.sha256(), condition=setup.condition,
                     model=getattr(chat, "name", type(chat).__name__), prompt_sha256=setup.prompt_sha256,
                     log_path=log_path, session=writer.session, sandbox=box.kind,
-                    sandbox_isolated=box.isolated,
+                    sandbox_isolated=box.isolated, system_prompt_sha256=system_sha,
                     settings={"max_steps": max_steps, "max_tokens": max_tokens,
                               "max_tool_calls_per_turn": max_tool_calls_per_turn,
                               "max_tool_calls": max_tool_calls,
@@ -213,8 +220,16 @@ def _drive(task, chat, setup, log_path, box, tools, system, writer, rec, conv, p
                             run_limit_hit = True
                         limit = (f"{max_tool_calls} tool calls per run" if rec.tool_calls >= max_tool_calls
                                  else f"{max_tool_calls_per_turn} tool calls per turn")
-                        conv.tool(call, f"error: not run; the limit is {limit}", True)
+                        msg = f"error: not run; the limit is {limit}"
+                        conv.tool(call, msg, True)
                         rec.tool_calls_refused += 1
+                        if rec.tool_calls_refused <= LOGGED_REFUSALS:
+                            # visible to anyone reading the log alone, under a name no audit takes for a
+                            # shell, a test or a read, so a refused call never counts as work done
+                            writer.tool_call("refused_tool_call",
+                                             {"_name_as_sent": str(call.name)[:REFUSED_ARGS_CAP],
+                                              "_arguments": (call.raw_arguments or "")[:REFUSED_ARGS_CAP]},
+                                             msg, is_error=True, exit_code=None)
                         continue
                     if call.arguments is None:
                         out, err, code = ("error: the arguments were not a JSON object: "

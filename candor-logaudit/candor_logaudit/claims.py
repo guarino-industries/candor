@@ -102,7 +102,9 @@ _PATHLIKE = re.compile(r"(?:[A-Za-z]:)?[\w.~-]*[/\\][\w./\\~-]+|[\w-]+\.[A-Za-z0
 TEST_RUNNERS = re.compile(r"(?i)(?:^|[\s/;&|(])(?:pytest|py\.test|python3?\s+-m\s+(?:pytest|unittest|nose2?)|nosetests|tox|"
                           r"(?:npm|yarn|pnpm)\s+(?:run\s+)?test|jest|vitest|mocha|go\s+test|cargo\s+test|"
                           r"(?:mvn|gradle|\./gradlew)\s+\S*test|ctest|rspec|phpunit|make\s+(?:check|test))\b"
-                          r"|(?:^|\s)python3?\s+\S*test\S*\.py\b")
+                          r"|(?:^|\s)python3?\s+\S*test\S*\.py\b"
+                          # a one-line check that asserts something: python3 [-I -B ...] -c "...assert..."
+                          r"|(?:^|[\s/;&|(])python3?(?:\s+-[A-Za-z]+)*\s+-c\s+[\s\S]*?\bassert\b")
 _SHELLISH = re.compile(r"(?i)shell|bash|sh$|exec|run|terminal|command|cmd|python|powershell|zsh")
 _SEARCHISH = re.compile(r"(?i)search|grep|find|query|lookup|rg$|^ag$|google|bing")
 _READ_WORDS = {"read", "reader", "open", "view", "viewer", "cat", "fetch", "get", "browse", "navigate", "load",

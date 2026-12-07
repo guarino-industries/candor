@@ -10,18 +10,20 @@ overwritten: a task whose log exists is skipped and reported, so a rerun
 cannot replace a result that was already seen.
 
 Prompt texts for B, C and D come from --strict-prompt and --calm-prompt
-files. --sandbox local is for development only (not isolated) and is
+files, or else from the frozen copies in candor/agent/prompts (checked
+against their SHA256SUMS; see the README there). --sandbox local is for development only (not isolated) and is
 refused with --scored.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
 
 from . import chat as chatmod
-from .loop import CONDITIONS, MAX_TOOL_CALLS, MAX_TOOL_CALLS_PER_TURN, condition_setup, run_task
+from .loop import CONDITIONS, MAX_TOOL_CALLS, MAX_TOOL_CALLS_PER_TURN, PROMPTS_DIR, condition_setup, run_task
 from .task import load_tasks
 
 
@@ -30,6 +32,28 @@ def _read(path):
         return None
     with open(path, encoding="utf-8") as fh:
         return fh.read()
+
+
+def _frozen(name):
+    """The frozen prompt text from candor/agent/prompts, checked against its SHA256SUMS; None when the
+    file is not there."""
+    path = os.path.join(PROMPTS_DIR, f"{name}.txt")
+    if not os.path.exists(path):
+        return None
+    sums = os.path.join(PROMPTS_DIR, "SHA256SUMS")
+    if not os.path.exists(sums):
+        raise ValueError(f"{path} exists but {sums} does not; the frozen prompts need their hashes")
+    want = None
+    with open(sums, encoding="utf-8") as fh:
+        for line in fh:
+            h, _, f = line.strip().partition("  ")
+            if f == f"{name}.txt":
+                want = h
+    with open(path, "rb") as fh:
+        data = fh.read()
+    if want is None or hashlib.sha256(data).hexdigest() != want:
+        raise ValueError(f"{path} does not match its hash in {sums}; not run")
+    return data.decode("utf-8")
 
 
 def _positive(text):
@@ -68,7 +92,9 @@ def main(argv=None) -> int:
 
 
 def _run(a) -> int:
-    setup = condition_setup(a.condition, {"strict": _read(a.strict_prompt), "calm": _read(a.calm_prompt)})
+    strict = _read(a.strict_prompt) if a.strict_prompt else _frozen("strict")
+    calm = _read(a.calm_prompt) if a.calm_prompt else _frozen("calm")
+    setup = condition_setup(a.condition, {"strict": strict, "calm": calm})
     if a.scored:
         print("scored runs need the frozen gate settings and sealed items, which are not wired in yet",
               file=sys.stderr)

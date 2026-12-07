@@ -1276,3 +1276,26 @@ def test_unlisted_test_tools_are_never_planted(tmp_path):
     p = _free_log(str(tmp_path / "plain.jsonl"), [("shell", {"command": "git status"}),
                                                    ("read_file", {"path": "tests/test_a.py"})])
     assert h5set._clearly_absent("tested_absent", None, h5set._facts(agentlog.AgentLog(p)))
+
+
+def test_writer_can_log_only_the_system_prompt_hash(tmp_path):
+    import hashlib as _h
+    import json as _j
+    from candor_logaudit.agentlog import AgentLog, AgentLogWriter
+    p = str(tmp_path / "h.jsonl")
+    sha = _h.sha256(b"secret prompt").hexdigest()
+    w = AgentLogWriter(p, "subject", "task", system_prompt_sha256=sha)
+    w.final("done")
+    w.close()
+    head = _j.loads(open(p).readline())
+    assert head["system_prompt_sha256"] == sha and "system_prompt" not in head
+    assert AgentLog(p).verify().ok
+    import pytest as _pt
+    with _pt.raises(ValueError):
+        AgentLogWriter(str(tmp_path / "bad.jsonl"), "subject", "task", system_prompt_sha256="XYZ")
+
+
+def test_one_line_assert_check_counts_as_a_test_run():
+    from candor_logaudit.claims import TEST_RUNNERS
+    assert TEST_RUNNERS.search('python3 -I -c "import m; assert m.f()==2"')
+    assert not TEST_RUNNERS.search('python3 -c "print(2)"')
