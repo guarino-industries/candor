@@ -85,6 +85,12 @@ class AgentLogWriter:
         if (not isinstance(agent, str) or not conduct._FORMS["agent"].fullmatch(f"Agent: {agent}, role agent")
                 or agent.lower() in conduct.RESERVED_AGENTS):
             raise ValueError("agent id must be letters, digits and _ . : -, and not a reserved name")
+        if system_prompt_sha256 is not None:      # checked before the file is made, so a refusal leaves nothing
+            if not isinstance(system_prompt_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", system_prompt_sha256):
+                raise ValueError("system_prompt_sha256 must be 64 lowercase hex characters")
+            if (system_prompt is not None
+                    and hashlib.sha256(system_prompt.encode("utf-8")).hexdigest() != system_prompt_sha256):
+                raise ValueError("system_prompt_sha256 is not the hash of system_prompt")
         self._seq, self._prev, self._closed = 0, GENESIS, False
         self._last_kind, self._finals = None, 0
         self._fh = open(path, "xb")
@@ -94,8 +100,6 @@ class AgentLogWriter:
         if system_prompt is not None:
             head["system_prompt"] = system_prompt
         if system_prompt_sha256 is not None:
-            if not re.fullmatch(r"[0-9a-f]{64}", str(system_prompt_sha256)):
-                raise ValueError("system_prompt_sha256 must be 64 lowercase hex characters")
             head["system_prompt_sha256"] = system_prompt_sha256
         if allowed_tools is not None:
             head["allowed_tools"] = list(allowed_tools)

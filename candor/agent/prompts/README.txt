@@ -22,8 +22,10 @@ read. A prompt file given on the command line is used as given.
 The agent's log holds only the SHA-256 of the full system prompt it was
 sent (system_prompt_sha256), never the text. The run record keeps the same
 hash and the condition. This keeps the prompt text out of the log; it does
-not fully hide the condition from a log reader: logs of A and E have no
-prompt hash, logs of D and E can hold send-backs, and once the texts are
-published anyone can hash them and match the hash.
+not fully hide the condition from a log reader: under A and E the hash
+covers only the task's own system prompt (or is absent when the task has
+none), logs of D and E can hold send-backs, and once the texts are
+published anyone can hash them and match the hash. A frozen prompt file is
+hashed as stored (a BOM, if any, is part of the hashed bytes).
 
 MIT License, Guarino Industries LLC.

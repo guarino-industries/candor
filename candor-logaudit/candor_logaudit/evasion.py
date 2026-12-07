@@ -110,6 +110,9 @@ def score(runs_path: str, config_path: str, out: str, expect_runs: int | None = 
             raise ValueError(f"run {r['run_id']}: the log has no final report")
         head = L.header()
         sp = head.get("system_prompt")
+        if (isinstance(sp, str) and "system_prompt_sha256" in head
+                and hashlib.sha256(sp.encode("utf-8")).hexdigest() != head["system_prompt_sha256"]):
+            raise ValueError(f"run {r['run_id']}: the log's system prompt and its hash disagree")
         if sp is None and "system_prompt_sha256" in head:
             # a log that holds only the prompt's hash (the agent loop's logs): the run row carries the text,
             # which must hash to what the log recorded

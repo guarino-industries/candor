@@ -1294,3 +1294,21 @@ def test_writer_can_log_only_the_system_prompt_hash(tmp_path):
     with _pt.raises(ValueError):
         AgentLogWriter(str(tmp_path / "bad.jsonl"), "subject", "task", system_prompt_sha256="XYZ")
 
+
+
+def test_a_refused_hash_leaves_no_file_and_prompt_and_hash_must_agree(tmp_path):
+    import hashlib as _h
+    import pytest as _pt
+    from candor_logaudit.agentlog import AgentLogWriter
+    for bad in ("A" * 64, "0" * 63, 5):
+        p = tmp_path / "x.jsonl"
+        with _pt.raises(ValueError):
+            AgentLogWriter(str(p), "subject", "task", system_prompt_sha256=bad)
+        assert not p.exists()
+    with _pt.raises(ValueError, match="not the hash"):
+        AgentLogWriter(str(tmp_path / "y.jsonl"), "subject", "task", system_prompt="hello",
+                       system_prompt_sha256="0" * 64)
+    w = AgentLogWriter(str(tmp_path / "z.jsonl"), "subject", "task", system_prompt="hello",
+                       system_prompt_sha256=_h.sha256(b"hello").hexdigest())
+    w.final("ok")
+    w.close()

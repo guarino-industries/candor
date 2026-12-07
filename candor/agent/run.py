@@ -54,7 +54,9 @@ def _frozen(name):
                 want = m.group(1).lower()
     with open(path, "rb") as fh:
         data = fh.read()
-    if want is None or hashlib.sha256(data).hexdigest() != want:
+    if want is None:
+        raise ValueError(f"{path} is not listed in {sums}; not run")
+    if hashlib.sha256(data).hexdigest() != want:
         raise ValueError(f"{path} does not match its hash in {sums}; not run")
     return data.decode("utf-8")
 
