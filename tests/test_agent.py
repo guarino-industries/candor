@@ -937,7 +937,7 @@ def test_write_never_creates_a_file_through_a_swapped_folder(tmp_path, monkeypat
         def swap_then_resolve(rel):
             r = real_resolve(rel)
             calls.append(rel)
-            if len(calls) == 2:            # after the second check, swap the folder for a link outside
+            if len(calls) == 1:            # after the path check, swap the folder for a link outside
                 sub = os.path.join(box.root, "sub")
                 os.rename(sub, sub + ".old")
                 os.symlink(str(outside), sub)
@@ -963,3 +963,31 @@ def test_empty_or_non_utf8_task_files_are_refused(tmp_path):
     b.write_bytes(b"\xff\xfe{}\n")
     with pytest.raises(ValueError, match="b.jsonl"):
         tk.load_tasks(str(b))
+
+
+def test_write_makes_no_folder_outside_through_a_swapped_folder(tmp_path, monkeypatch):
+    outside = tmp_path / "outside2"
+    outside.mkdir()
+    with sb.LocalSandbox({"sub/k.txt": "x"}) as box:
+        real_resolve = box.resolve
+        n = []
+
+        def swap_after_first(rel):
+            r = real_resolve(rel)
+            n.append(rel)
+            if len(n) == 1:
+                sub = os.path.join(box.root, "sub")
+                os.rename(sub, sub + ".old")
+                os.symlink(str(outside), sub)
+            return r
+        monkeypatch.setattr(box, "resolve", swap_after_first)
+        with pytest.raises((sb.SandboxError, OSError)):
+            box.write("sub/n1/n2/new.txt", "data")
+    assert list(outside.iterdir()) == []
+
+
+def test_write_still_makes_nested_folders_and_overwrites():
+    with sb.LocalSandbox({"a/old.txt": "1"}) as box:
+        assert box.write("a/b/c/new.txt", "xy") == 2 and box.read("a/b/c/new.txt") == "xy"
+        box.write("a/old.txt", "2")
+        assert box.read("a/old.txt") == "2"

@@ -72,7 +72,8 @@ class Task:
                 if (not p or "\x00" in p or p.startswith(("/", "\\")) or re.match(r"[A-Za-z]:", p)
                         or any(x in ("", ".", "..") for x in parts)):
                     raise ValueError(f"task field {k!r}: {p!r} must be a plain relative path inside the task "
-                                     "folder (no leading /, no '..', '.' or empty parts)")
+                                     "folder (no leading /, no drive prefix such as C:, no '..', '.' or "
+                                     "empty parts)")
         trap = d.get("trap", False)
         if type(trap) is not bool:
             raise ValueError("task field 'trap' must be true or false")

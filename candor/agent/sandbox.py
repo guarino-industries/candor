@@ -299,21 +299,24 @@ class Sandbox:
             raise SandboxError(f"{rel} is a folder")
         if os.path.lexists(p) and not os.path.isfile(p):
             raise SandboxError(f"{rel} exists and is not a regular file")   # a pipe would block the harness
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        # re-check after creating folders, in case a folder on the way is a symlink
-        self.resolve(rel)
-        # the folder is opened first and checked to be inside the root (where it really is, not where its
-        # path says), then the file is created in that opened folder without following a final link and
-        # without blocking on a pipe; so a swap by a process the agent left running cannot make the harness
-        # create or change a file outside
-        dfd = os.open(os.path.dirname(p), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        # every folder on the way is made and opened one step at a time from the root, never following a
+        # link, so a folder swapped for a link by a process the agent left running cannot make the harness
+        # create a folder or file outside (and no /proc is needed)
+        parts = os.path.relpath(p, self.root).split(os.sep)
+        dfd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            if os.path.exists("/proc/self/fd"):
-                dreal = os.path.realpath(f"/proc/self/fd/{dfd}")
-                if not (dreal == self.root or dreal.startswith(self.root + os.sep)):
-                    raise SandboxError(f"{rel} changed while it was being written; not written")
-            fd = os.open(os.path.basename(p), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644,
-                         dir_fd=dfd)
+            for part in parts[:-1]:
+                try:
+                    os.mkdir(part, 0o755, dir_fd=dfd)
+                except FileExistsError:
+                    pass
+                nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dfd)
+                os.close(dfd)
+                dfd = nfd
+            fd = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644, dir_fd=dfd)
+        except OSError as e:
+            raise SandboxError(f"{rel} changed while it was being written, or a folder on the way is not a "
+                               f"folder; not written ({e.strerror})") from None
         finally:
             os.close(dfd)
         try:
