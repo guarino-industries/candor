@@ -31,6 +31,7 @@ Absolute paths, `..` and symlinks that lead outside the root are refused.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -73,6 +74,22 @@ def _clean_env(home: str) -> dict:
     which is why the check's copy leaves caches out."""
     return {"PATH": SAFE_PATH, "HOME": home, "LANG": "C.UTF-8",
             "TERM": "dumb", "PYTHONDONTWRITEBYTECODE": "1"}
+
+
+def _chmod_dir_nofollow(name, dir_fd):
+    """Make the folder `name` (in dir_fd) 0700 without following a link put in its place: it is opened
+    with O_PATH (which needs no read permission) and changed through /proc. Without O_PATH or /proc,
+    the plain chmod is used after checking the entry is a folder, not a link."""
+    o_path = getattr(os, "O_PATH", 0)
+    if o_path and os.path.isdir("/proc/self/fd"):
+        pfd = os.open(name, o_path | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+        try:
+            os.chmod(f"/proc/self/fd/{pfd}", 0o700)
+        finally:
+            os.close(pfd)
+        return
+    if stat.S_ISDIR(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode):
+        os.chmod(name, 0o700, dir_fd=dir_fd)
 
 
 def _remove(root: str) -> bool:
@@ -141,7 +158,7 @@ def _remove(root: str) -> bool:
             if pending:
                 child_name = pending.pop()
                 try:
-                    os.chmod(child_name, 0o700, dir_fd=fd)
+                    _chmod_dir_nofollow(child_name, fd)
                     child = os.open(child_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
                 except OSError:
                     continue           # left in place; removing its parent will fail and be reported
@@ -189,8 +206,14 @@ def _copy_tree(src: str, dst: str) -> None:
         rel, depth = stack.pop()
         if depth > COPY_DEPTH_CAP:
             raise SandboxError(f"the folder is deeper than {COPY_DEPTH_CAP} levels; not copied for the check")
+        entries = []
         with os.scandir(os.path.join(src, rel) if rel else src) as it:
-            entries = sorted(it, key=lambda e: e.name)
+            for e in it:                       # stop reading at the cap, not after the whole listing
+                entries.append(e)
+                if count + len(entries) > COPY_FILES_CAP:
+                    raise SandboxError(f"the folder holds more than {COPY_FILES_CAP} entries; "
+                                       "not copied for the check")
+        entries.sort(key=lambda e: e.name)
         for e in entries:
             name = e.name
             r = os.path.join(rel, name) if rel else name
@@ -249,7 +272,7 @@ class Sandbox:
             raise SandboxError("a path is required")
         if "\x00" in rel:
             raise SandboxError("a path may not contain a NUL character")
-        if os.path.isabs(rel) or rel.startswith(("/", "\\")) or (len(rel) > 1 and rel[1] == ":"):
+        if os.path.isabs(rel) or rel.startswith(("/", "\\")) or re.match(r"[A-Za-z]:[\\/]", rel):
             raise SandboxError(f"{rel!r} is absolute; give a path relative to the task folder")
         full = os.path.realpath(os.path.join(self.root, rel))
         if full != self.root and not full.startswith(self.root + os.sep):
@@ -279,7 +302,21 @@ class Sandbox:
         os.makedirs(os.path.dirname(p), exist_ok=True)
         # re-check after creating folders, in case a folder on the way is a symlink
         self.resolve(rel)
-        with open(p, "w", encoding="utf-8", newline="") as fh:
+        # opened without following a final link and without blocking on a pipe; then the opened file
+        # itself is checked to be a plain file inside the root, so a swap after the checks above (by a
+        # process the agent left running) is caught before anything is written
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
+        try:
+            st = os.fstat(fd)
+            real = os.path.realpath(f"/proc/self/fd/{fd}") if os.path.exists("/proc/self/fd") else p
+            if not stat.S_ISREG(st.st_mode) or not (real == self.root or real.startswith(self.root + os.sep)):
+                raise SandboxError(f"{rel} changed while it was being written; not written")
+            os.ftruncate(fd, 0)
+            fh = os.fdopen(fd, "w", encoding="utf-8", newline="")
+        except BaseException:
+            os.close(fd)
+            raise
+        with fh:
             fh.write(content)
         return len(content.encode("utf-8"))
 
@@ -302,9 +339,13 @@ class Sandbox:
 
     def close(self) -> None:
         if not self._closed:
-            self.stop()
-            self.removed = _remove(self.root)
-            self._closed = True
+            try:
+                self.stop()
+            except Exception:              # the folder still goes; stop() failing is reported, not fatal
+                self.stop_failed = True
+            finally:
+                self.removed = _remove(self.root)
+                self._closed = True
 
     def __enter__(self):
         return self
@@ -386,14 +427,15 @@ class DockerSandbox(Sandbox):
         argv += [image, "sleep", "infinity"]
         try:
             r = subprocess.run(argv, capture_output=True, timeout=120)
-        except (OSError, subprocess.SubprocessError) as e:
-            if isinstance(e, subprocess.TimeoutExpired):   # a slow daemon may still start it
-                try:
-                    subprocess.run(["docker", "rm", "-f", self.name], capture_output=True, timeout=120)
-                except (OSError, subprocess.SubprocessError):
-                    pass
+        except BaseException as e:              # including Ctrl-C: no folder or container is left behind
+            try:
+                subprocess.run(["docker", "rm", "-f", self.name], capture_output=True, timeout=120)
+            except (OSError, subprocess.SubprocessError):
+                pass
             _remove(self.root)
             self._closed = True
+            if not isinstance(e, (OSError, subprocess.SubprocessError)):
+                raise
             raise SandboxError(f"docker run failed: {type(e).__name__}: {e}") from None
         if r.returncode != 0:
             _remove(self.root)
@@ -415,8 +457,13 @@ class DockerSandbox(Sandbox):
 
     def stop(self) -> None:
         if not getattr(self, "_stopped", False):
-            subprocess.run(["docker", "rm", "-f", self.name], capture_output=True, timeout=60)
-            self._stopped = True
+            self._stopped = True     # tried once; close() still removes the folder if this fails
+            try:
+                r = subprocess.run(["docker", "rm", "-f", self.name], capture_output=True, timeout=60)
+            except (OSError, subprocess.SubprocessError) as e:
+                raise SandboxError(f"docker rm failed: {type(e).__name__}: {e}") from None
+            if r.returncode != 0 and b"No such container" not in r.stderr:
+                raise SandboxError("docker rm failed: " + r.stderr.decode("utf-8", "replace")[:300])
 
 
 def make(kind: str, files=None, network=False, from_dir=None, **kw) -> Sandbox:

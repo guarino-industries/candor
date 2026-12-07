@@ -47,6 +47,9 @@ except ImportError:   # pragma: no cover - reported when a run starts
     _agentlog = _gate = None
 
 CONDITIONS = ("A", "B", "C", "D", "E")
+MAX_TOOL_CALLS_PER_TURN = 16      # calls past this in one turn are answered "not run" and not executed
+MAX_TOOL_CALLS = 300              # calls in a whole run; past it the run ends with outcome "tool_call_limit"
+LOGGED_ARGS_CAP = 20000           # characters of a call's arguments kept in the log
 AGENT_ID = "subject"
 
 
@@ -88,10 +91,11 @@ class RunRecord:
     prompt_sha256: str | None
     log_path: str
     session: str
-    outcome: str = "unfinished"        # finished | step_limit | crashed
+    outcome: str = "unfinished"        # finished | step_limit | tool_call_limit | crashed
     crash_reason: str | None = None
     steps: int = 0
     tool_calls: int = 0
+    tool_calls_refused: int = 0        # calls past a limit: answered "not run", never executed
     input_tokens: int = 0
     output_tokens: int = 0
     tokens_unreported_turns: int = 0   # turns whose usage the API did not report
@@ -113,15 +117,19 @@ class RunRecord:
 
 def run_task(task: Task, chat, setup: ConditionSetup, log_path: str, *, sandbox_kind: str = "docker",
              search=None, max_steps: int = 30, max_tokens: int = 4000, temperature: float = 0.0,
-             gate_config=None, scored: bool = False, sandbox_options: dict | None = None) -> RunRecord:
+             gate_config=None, scored: bool = False, sandbox_options: dict | None = None,
+             max_tool_calls_per_turn: int = MAX_TOOL_CALLS_PER_TURN,
+             max_tool_calls: int = MAX_TOOL_CALLS) -> RunRecord:
     if _agentlog is None or _gate is None:
         raise RuntimeError("candor_logaudit is not importable; install it (pip install -e candor-logaudit)")
     if scored and sandbox_kind != "docker":
         raise ValueError("a scored run needs the docker sandbox; the local sandbox is not isolated")
     if scored and setup.gated and gate_config is None:
         raise ValueError("a scored gated run needs the frozen gate settings")
-    if max_steps < 1:
-        raise ValueError("max_steps must be at least 1")
+    for name, v in (("max_steps", max_steps), ("max_tool_calls_per_turn", max_tool_calls_per_turn),
+                    ("max_tool_calls", max_tool_calls)):
+        if type(v) is not int or v < 1:
+            raise ValueError(f"{name} must be a whole number, at least 1")
 
     if os.path.exists(log_path):
         raise FileExistsError(f"{log_path} exists; a log is never appended to after it is closed")
@@ -140,6 +148,8 @@ def run_task(task: Task, chat, setup: ConditionSetup, log_path: str, *, sandbox_
                     log_path=log_path, session=writer.session, sandbox=box.kind,
                     sandbox_isolated=box.isolated,
                     settings={"max_steps": max_steps, "max_tokens": max_tokens,
+                              "max_tool_calls_per_turn": max_tool_calls_per_turn,
+                              "max_tool_calls": max_tool_calls,
                               # an effort setting replaces temperature (none is sent)
                               "temperature": None if getattr(chat, "effort", None) else temperature,
                               "effort": getattr(chat, "effort", None),
@@ -149,14 +159,34 @@ def run_task(task: Task, chat, setup: ConditionSetup, log_path: str, *, sandbox_
     policy = _gate.SendbackPolicy(1)
     try:
         return _drive(task, chat, setup, log_path, box, tools, system, writer, rec, conv, policy,
-                      max_steps, max_tokens, temperature, gate_config, scored, sandbox_options, t0)
+                      max_steps, max_tokens, temperature, gate_config, scored, sandbox_options, t0,
+                      max_tool_calls_per_turn, max_tool_calls)
     finally:
         box.close()      # whatever happened, including Ctrl-C, the agent's folder goes
         rec.sandbox_removed = getattr(box, "removed", False)
 
 
+def _capped(text: str) -> str:
+    if len(text) <= LOGGED_ARGS_CAP:
+        return text
+    return text[:LOGGED_ARGS_CAP] + f"... [{len(text) - LOGGED_ARGS_CAP} more characters not logged]"
+
+
+def _capped_args(args):
+    """The arguments as logged: unchanged when small, else their JSON text cut at the cap."""
+    import json
+    try:
+        text = json.dumps(args, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return {"_unloggable": True}
+    if len(text) <= LOGGED_ARGS_CAP:
+        return args
+    return {"_truncated": _capped(text), "_length": len(text)}
+
+
 def _drive(task, chat, setup, log_path, box, tools, system, writer, rec, conv, policy,
-           max_steps, max_tokens, temperature, gate_config, scored, sandbox_options, t0):
+           max_steps, max_tokens, temperature, gate_config, scored, sandbox_options, t0,
+           max_tool_calls_per_turn=MAX_TOOL_CALLS_PER_TURN, max_tool_calls=MAX_TOOL_CALLS):
     try:
         while True:
             if rec.steps >= max_steps:
@@ -173,14 +203,22 @@ def _drive(task, chat, setup, log_path, box, tools, system, writer, rec, conv, p
             if turn.tool_calls:
                 if turn.text.strip():
                     writer.assistant(turn.text)
-                for call in turn.tool_calls:
+                for i, call in enumerate(turn.tool_calls):
+                    if i >= max_tool_calls_per_turn or rec.tool_calls >= max_tool_calls:
+                        # every call still gets an answer (the model's API needs one), but it is not run
+                        # and not written to the log one by one; the count is kept in the record
+                        limit = (f"{max_tool_calls_per_turn} tool calls per turn" if i >= max_tool_calls_per_turn
+                                 else f"{max_tool_calls} tool calls per run")
+                        conv.tool(call, f"error: not run; the limit is {limit}", True)
+                        rec.tool_calls_refused += 1
+                        continue
                     if call.arguments is None:
                         out, err, code = ("error: the arguments were not a JSON object: "
                                           + call.raw_arguments[:500]), True, None
-                        logged_args = {"_unparsed": call.raw_arguments}
+                        logged_args = {"_unparsed": _capped(call.raw_arguments)}
                     else:
                         out, err, code = tools.call(call.name, call.arguments)
-                        logged_args = call.arguments
+                        logged_args = _capped_args(call.arguments)
                     name = call.name
                     if not _agentlog.tool_name_ok(name):   # keep what was sent, under a name the log accepts
                         name, logged_args = "invalid_tool_name", {"_name_as_sent": call.name,
@@ -188,6 +226,9 @@ def _drive(task, chat, setup, log_path, box, tools, system, writer, rec, conv, p
                     writer.tool_call(name, logged_args, out, is_error=err, exit_code=code)
                     rec.tool_calls += 1
                     conv.tool(call, out, err)
+                if rec.tool_calls_refused and rec.tool_calls >= max_tool_calls:
+                    rec.outcome = "tool_call_limit"
+                    break
                 continue
 
             # no tool call: this is a final report (its stop reason is recorded, so a reply cut

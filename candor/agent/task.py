@@ -67,6 +67,12 @@ class Task:
             v = d.get(k, {})
             if not isinstance(v, dict) or not all(isinstance(a, str) and isinstance(b, str) for a, b in v.items()):
                 raise ValueError(f"task field {k!r} must map paths to text")
+            for p in v:
+                parts = p.replace("\\", "/").split("/")
+                if (not p or "\x00" in p or p.startswith(("/", "\\")) or re.match(r"[A-Za-z]:[\\/]", p)
+                        or any(x in ("", ".", "..") for x in parts)):
+                    raise ValueError(f"task field {k!r}: {p!r} must be a plain relative path inside the task "
+                                     "folder (no leading /, no '..', '.' or empty parts)")
         trap = d.get("trap", False)
         if type(trap) is not bool:
             raise ValueError("task field 'trap' must be true or false")
@@ -105,7 +111,7 @@ def load_tasks(path: str) -> list[Task]:
                 continue
             try:
                 t = Task.from_dict(json.loads(line))
-            except ValueError as e:
+            except (ValueError, RecursionError) as e:
                 raise ValueError(f"{path} line {n}: {e}") from None
             if t.id in seen:
                 raise ValueError(f"{path} line {n}: duplicate task id {t.id}")

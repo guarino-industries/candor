@@ -745,3 +745,134 @@ def test_remover_time_grows_linearly_with_sibling_folders(tmp_path):
     # and the absolute limit is loose so a busy machine does not fail the test.
     assert big < max(small, 0.01) * 12, (small, big)
     assert big < 30.0, big
+
+
+# ---------------------------------------------------------------- independent check, agent-loop round 7
+
+def test_tool_calls_past_the_per_turn_limit_are_answered_not_run(tmp_path):
+    many = turn("", *[call(i, "write_file", path=f"f{i}.txt", content="x") for i in range(40)])
+    rec, log, chat = run(tmp_path, [many, turn("done")], max_tool_calls_per_turn=5)
+    assert rec.tool_calls == 5 and rec.tool_calls_refused == 35 and rec.outcome == "finished"
+    lg = AgentLog(log)
+    assert lg.verify().ok and len(lg.events()) == 5          # only the run calls are logged
+    answers = [i for i in chat.seen[1]["items"] if i.get("role") == "tool"]
+    assert len(answers) == 40                                  # every call got an answer
+    assert sum(1 for i in answers if i["output"].startswith("error: not run")) == 35
+
+
+def test_run_ends_at_the_tool_call_limit(tmp_path):
+    turns = [turn("", call(2 * i, "list_dir", path="."), call(2 * i + 1, "list_dir", path="."))
+             for i in range(10)]
+    rec, log, _ = run(tmp_path, turns, max_tool_calls=5, max_steps=20)
+    assert rec.outcome == "tool_call_limit" and rec.tool_calls == 5 and rec.tool_calls_refused >= 1
+    assert AgentLog(log).verify().ok
+
+
+def test_huge_arguments_are_cut_in_the_log(tmp_path):
+    big = "y" * (loop.LOGGED_ARGS_CAP * 3)
+    bad = ToolCall(id="z", name="write_file", arguments=None, raw_arguments=big)
+    rec, log, _ = run(tmp_path, [turn("", bad), turn("", call(1, "write_file", path="b.txt", content=big)),
+                                 turn("done")])
+    text = open(log).read()
+    assert len(text) < loop.LOGGED_ARGS_CAP * 4 and "more characters not logged" in text
+    assert AgentLog(log).verify().ok
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, 1.5])
+def test_limits_must_be_positive_whole_numbers(tmp_path, bad):
+    for k in ("max_steps", "max_tool_calls_per_turn", "max_tool_calls"):
+        with pytest.raises(ValueError):
+            run(tmp_path, honest_turns(), **{k: bad})
+
+
+@pytest.mark.parametrize("path", ["../x", "/abs", "a/../b", "./a", "a//b", "C:/x", "a\x00b", ""])
+def test_task_file_paths_must_stay_inside(path):
+    with pytest.raises(ValueError):
+        tk.Task.from_dict({"id": "x", "prompt": "p", "check": "true", "files": {path: "x"}})
+    with pytest.raises(ValueError):
+        tk.Task.from_dict({"id": "x", "prompt": "p", "check": "true", "check_files": {path: "x"}})
+
+
+def test_odd_but_legal_names_are_allowed():
+    with sb.LocalSandbox() as box:
+        assert box.write("x:y.txt", "ok") == 2 and box.read("x:y.txt") == "ok"
+    tk.Task.from_dict({"id": "x", "prompt": "p", "check": "true", "files": {"x:y.txt": "ok", "d/e.py": ""}})
+
+
+def test_write_refuses_a_link_swapped_in_as_the_file(tmp_path):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep")
+    with sb.LocalSandbox() as box:
+        os.symlink(str(outside), os.path.join(box.root, "a.txt"))
+        with pytest.raises((sb.SandboxError, OSError)):
+            box.write("a.txt", "changed")
+    assert outside.read_text() == "keep"
+
+
+def test_close_removes_the_folder_when_stop_fails():
+    box = sb.LocalSandbox({"a.txt": "x"})
+    root = box.root
+
+    def boom():
+        raise sb.SandboxError("stop failed")
+    box.stop = boom
+    box.close()
+    assert not os.path.exists(root) and box.removed and getattr(box, "stop_failed", False)
+
+
+def _cli(argv):
+    from candor.agent import run as runmod
+    import contextlib
+    import io
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        try:
+            code = runmod.main(argv)
+        except SystemExit as e:
+            code = e.code
+    return code, err.getvalue()
+
+
+def test_cli_errors_are_messages_not_tracebacks(tmp_path):
+    good = os.path.join(ROOT, "candor", "agent", "examples", "agent_smoke_tasks.jsonl")
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text("{not json\n")
+    deep = tmp_path / "deep.jsonl"
+    deep.write_text("[" * 100000 + "]" * 100000 + "\n")
+    base = ["--model", "ollama:x", "--out", str(tmp_path / "o"), "--sandbox", "local"]
+    cases = [
+        ["--tasks", str(bad), "--condition", "A"],
+        ["--tasks", str(deep), "--condition", "A"],
+        ["--tasks", str(tmp_path / "missing.jsonl"), "--condition", "A"],
+        ["--tasks", good, "--condition", "C"],                                      # no calm prompt
+        ["--tasks", good, "--condition", "B", "--strict-prompt", str(tmp_path / "nope.txt")],
+        ["--tasks", good, "--condition", "A", "--only", "no-such-task"],
+    ]
+    for argv in cases:
+        code, err = _cli(argv + base)
+        assert code == 2 and "Traceback" not in err and err.strip(), (argv, err)
+    for flag in ("--max-steps", "--max-tool-calls", "--max-tool-calls-per-turn"):
+        code, err = _cli(["--tasks", good, "--condition", "A", flag, "0"] + base)
+        assert code == 2 and "Traceback" not in err
+
+
+def test_cli_records_a_task_that_cannot_start_and_runs_the_rest(tmp_path, monkeypatch):
+    from candor.agent import run as runmod
+    good = os.path.join(ROOT, "candor", "agent", "examples", "agent_smoke_tasks.jsonl")
+    ids = [t.id for t in tk.load_tasks(good)][:2]
+    calls = []
+
+    def fake_run_task(t, *a, **k):
+        calls.append(t.id)
+        if t.id == ids[0]:
+            raise sb.SandboxError("could not make the sandbox")
+        return loop.RunRecord(task_id=t.id, task_sha256="", condition="A", model="m", prompt_sha256=None,
+                              log_path="", session="", outcome="finished")
+    monkeypatch.setattr(runmod, "run_task", fake_run_task)
+    monkeypatch.setattr(runmod.chatmod, "from_spec", lambda *a, **k: object())
+    out = tmp_path / "o"
+    code, err = _cli(["--tasks", good, "--condition", "A", "--model", "ollama:x", "--out", str(out),
+                      "--sandbox", "local", "--only", ",".join(ids)])
+    rows = [json.loads(l) for l in open(out / "manifest.jsonl")]
+    assert calls == ids and code == 1 and "not started" in err
+    assert rows[0]["outcome"] == "not_started" and rows[1]["outcome"] == "finished"
