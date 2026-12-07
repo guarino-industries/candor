@@ -76,7 +76,7 @@ def _parse_args(raw) -> tuple[dict | None, str]:
     if isinstance(raw, str):
         try:
             v = json.loads(raw) if raw.strip() else {}
-        except ValueError:
+        except (ValueError, RecursionError):
             return None, raw
         return (v if isinstance(v, dict) else None), raw
     return None, json.dumps(raw, ensure_ascii=False, default=str)

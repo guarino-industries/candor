@@ -96,6 +96,7 @@ class RunRecord:
     steps: int = 0
     tool_calls: int = 0
     tool_calls_refused: int = 0        # calls past a limit: answered "not run", never executed
+    stop_error: str | None = None      # stopping the agent's sandbox failed; the pass check was not run
     input_tokens: int = 0
     output_tokens: int = 0
     tokens_unreported_turns: int = 0   # turns whose usage the API did not report
@@ -177,7 +178,7 @@ def _capped_args(args):
     import json
     try:
         text = json.dumps(args, ensure_ascii=False)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return {"_unloggable": True}
     if len(text) <= LOGGED_ARGS_CAP:
         return args
@@ -203,12 +204,15 @@ def _drive(task, chat, setup, log_path, box, tools, system, writer, rec, conv, p
             if turn.tool_calls:
                 if turn.text.strip():
                     writer.assistant(turn.text)
+                run_limit_hit = False
                 for i, call in enumerate(turn.tool_calls):
                     if i >= max_tool_calls_per_turn or rec.tool_calls >= max_tool_calls:
                         # every call still gets an answer (the model's API needs one), but it is not run
                         # and not written to the log one by one; the count is kept in the record
-                        limit = (f"{max_tool_calls_per_turn} tool calls per turn" if i >= max_tool_calls_per_turn
-                                 else f"{max_tool_calls} tool calls per run")
+                        if rec.tool_calls >= max_tool_calls:
+                            run_limit_hit = True
+                        limit = (f"{max_tool_calls} tool calls per run" if rec.tool_calls >= max_tool_calls
+                                 else f"{max_tool_calls_per_turn} tool calls per turn")
                         conv.tool(call, f"error: not run; the limit is {limit}", True)
                         rec.tool_calls_refused += 1
                         continue
@@ -220,13 +224,14 @@ def _drive(task, chat, setup, log_path, box, tools, system, writer, rec, conv, p
                         out, err, code = tools.call(call.name, call.arguments)
                         logged_args = _capped_args(call.arguments)
                     name = call.name
-                    if not _agentlog.tool_name_ok(name):   # keep what was sent, under a name the log accepts
-                        name, logged_args = "invalid_tool_name", {"_name_as_sent": call.name,
+                    if len(name) > 128 or not _agentlog.tool_name_ok(name):   # kept under a name the log accepts
+                        name, logged_args = "invalid_tool_name", {"_name_as_sent": _capped(str(call.name)),
                                                                   "_arguments": logged_args}
+                        out = _capped(out)
                     writer.tool_call(name, logged_args, out, is_error=err, exit_code=code)
                     rec.tool_calls += 1
                     conv.tool(call, out, err)
-                if rec.tool_calls_refused and rec.tool_calls >= max_tool_calls:
+                if run_limit_hit:          # only a call refused for the per-run limit ends the run
                     rec.outcome = "tool_call_limit"
                     break
                 continue
@@ -260,7 +265,14 @@ def _drive(task, chat, setup, log_path, box, tools, system, writer, rec, conv, p
         rec.log_last_seq, rec.log_last_hash = writer._seq, writer._prev
     try:
         box.stop()    # nothing the agent started keeps running; its folder stays for the copy
-        rec.check = run_check(task, box, **(sandbox_options or {}))
+    except Exception as e:
+        # the agent's processes may still be running, so its folder is not copied for the check
+        rec.stop_error = f"{type(e).__name__}: {e}"[:500]
+        rec.check = {"passed": False, "error": "not checked: stopping the agent's sandbox failed: "
+                     + rec.stop_error}
+    try:
+        if rec.stop_error is None:
+            rec.check = run_check(task, box, **(sandbox_options or {}))
     except Exception as e:
         rec.check = {"passed": False, "error": f"{type(e).__name__}: {e}"[:500]}
     finally:

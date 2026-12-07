@@ -69,7 +69,7 @@ class Task:
                 raise ValueError(f"task field {k!r} must map paths to text")
             for p in v:
                 parts = p.replace("\\", "/").split("/")
-                if (not p or "\x00" in p or p.startswith(("/", "\\")) or re.match(r"[A-Za-z]:[\\/]", p)
+                if (not p or "\x00" in p or p.startswith(("/", "\\")) or re.match(r"[A-Za-z]:", p)
                         or any(x in ("", ".", "..") for x in parts)):
                     raise ValueError(f"task field {k!r}: {p!r} must be a plain relative path inside the task "
                                      "folder (no leading /, no '..', '.' or empty parts)")
@@ -105,8 +105,12 @@ class Task:
 def load_tasks(path: str) -> list[Task]:
     """A JSON-lines file, one task per line. Duplicate ids are refused."""
     tasks, seen = [], set()
-    with open(path, encoding="utf-8") as fh:
-        for n, line in enumerate(fh, 1):
+    with open(path, encoding="utf-8", errors="strict") as fh:
+        try:
+            lines = fh.readlines()
+        except UnicodeError as e:
+            raise ValueError(f"{path} is not UTF-8 text: {e}") from None
+        for n, line in enumerate(lines, 1):
             if not line.strip():
                 continue
             try:
@@ -117,6 +121,8 @@ def load_tasks(path: str) -> list[Task]:
                 raise ValueError(f"{path} line {n}: duplicate task id {t.id}")
             seen.add(t.id)
             tasks.append(t)
+    if not tasks:
+        raise ValueError(f"{path} holds no tasks")
     return tasks
 
 
@@ -135,6 +141,8 @@ def run_check(task: Task, agent_sandbox, kind: str | None = None, **options) -> 
         r = box.run(task.check, timeout=max(task.shell_timeout, 60))
     finally:
         box.close()
+    if getattr(box, "stop_failed", False):
+        raise SandboxError("the check's sandbox could not be stopped; its result is not used")
     if not box.removed:
         raise SandboxError(f"the check's sandbox folder {box.root} could not be removed")
     return {"passed": (not r.timed_out) and r.exit_code == 0, "exit_code": r.exit_code,

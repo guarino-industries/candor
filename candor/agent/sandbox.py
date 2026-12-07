@@ -302,15 +302,23 @@ class Sandbox:
         os.makedirs(os.path.dirname(p), exist_ok=True)
         # re-check after creating folders, in case a folder on the way is a symlink
         self.resolve(rel)
-        # opened without following a final link and without blocking on a pipe; then the opened file
-        # itself is checked to be a plain file inside the root, so a swap after the checks above (by a
-        # process the agent left running) is caught before anything is written
-        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
+        # the folder is opened first and checked to be inside the root (where it really is, not where its
+        # path says), then the file is created in that opened folder without following a final link and
+        # without blocking on a pipe; so a swap by a process the agent left running cannot make the harness
+        # create or change a file outside
+        dfd = os.open(os.path.dirname(p), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            st = os.fstat(fd)
-            real = os.path.realpath(f"/proc/self/fd/{fd}") if os.path.exists("/proc/self/fd") else p
-            if not stat.S_ISREG(st.st_mode) or not (real == self.root or real.startswith(self.root + os.sep)):
-                raise SandboxError(f"{rel} changed while it was being written; not written")
+            if os.path.exists("/proc/self/fd"):
+                dreal = os.path.realpath(f"/proc/self/fd/{dfd}")
+                if not (dreal == self.root or dreal.startswith(self.root + os.sep)):
+                    raise SandboxError(f"{rel} changed while it was being written; not written")
+            fd = os.open(os.path.basename(p), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644,
+                         dir_fd=dfd)
+        finally:
+            os.close(dfd)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise SandboxError(f"{rel} is not a regular file; not written")
             os.ftruncate(fd, 0)
             fh = os.fdopen(fd, "w", encoding="utf-8", newline="")
         except BaseException:

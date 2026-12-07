@@ -98,6 +98,8 @@ def _run(a) -> int:
                            max_tool_calls_per_turn=a.max_tool_calls_per_turn, max_tool_calls=a.max_tool_calls)
         except Exception as e:   # the task could not start (for example its sandbox); recorded, and the run goes on
             row = {"task_id": t.id, "task_sha256": t.sha256(), "condition": setup.condition,
+                   "model": getattr(chat, "name", type(chat).__name__), "prompt_sha256": setup.prompt_sha256,
+                   "log_path": log, "log_exists": os.path.exists(log),
                    "outcome": "not_started", "crash_reason": f"{type(e).__name__}: {e}"[:1000]}
             with open(man, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")

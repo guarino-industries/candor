@@ -796,7 +796,8 @@ def test_task_file_paths_must_stay_inside(path):
 def test_odd_but_legal_names_are_allowed():
     with sb.LocalSandbox() as box:
         assert box.write("x:y.txt", "ok") == 2 and box.read("x:y.txt") == "ok"
-    tk.Task.from_dict({"id": "x", "prompt": "p", "check": "true", "files": {"x:y.txt": "ok", "d/e.py": ""}})
+    # in task files (written by the PI) a name like x:y.txt is refused with drive-relative paths such as C:x
+    tk.Task.from_dict({"id": "x", "prompt": "p", "check": "true", "files": {"d/e.py": "", "a b.txt": ""}})
 
 
 def test_write_refuses_a_link_swapped_in_as_the_file(tmp_path):
@@ -876,3 +877,89 @@ def test_cli_records_a_task_that_cannot_start_and_runs_the_rest(tmp_path, monkey
     rows = [json.loads(l) for l in open(out / "manifest.jsonl")]
     assert calls == ids and code == 1 and "not started" in err
     assert rows[0]["outcome"] == "not_started" and rows[1]["outcome"] == "finished"
+
+
+# ---------------------------------------------------------------- independent check, agent-loop round 8
+
+def test_per_turn_refusals_do_not_end_the_run_at_the_run_limit(tmp_path):
+    turns = [turn("", call(1, "list_dir", path="."), call(2, "list_dir", path="."), call(3, "list_dir", path=".")),
+             turn("", call(4, "list_dir", path="."), call(5, "list_dir", path=".")),
+             turn("done")]
+    rec, log, _ = run(tmp_path, turns, max_tool_calls_per_turn=2, max_tool_calls=4)
+    assert rec.outcome == "finished" and rec.tool_calls == 4 and rec.tool_calls_refused == 1 and rec.finals == 1
+    assert AgentLog(log).final_text() == "done"
+
+
+def test_a_failed_stop_is_recorded_and_the_check_is_not_run(tmp_path, monkeypatch):
+    real_make = sb.make
+    made = []
+
+    def make(*a, **k):
+        box = real_make(*a, **k)
+        made.append(box)
+        if len(made) == 1:
+            def boom():
+                raise sb.SandboxError("daemon gone")
+            box.stop = boom
+        return box
+    monkeypatch.setattr(loop.sb, "make", make)
+    rec, log, _ = run(tmp_path, honest_turns())
+    assert rec.stop_error and "daemon gone" in rec.stop_error
+    assert rec.check["passed"] is False and "not checked" in rec.check["error"]
+    assert len(made) == 1 and not os.path.exists(made[0].root)
+
+
+def test_a_huge_invalid_tool_name_is_cut_in_the_log(tmp_path):
+    bad = ToolCall(id="n", name="x" * 2_000_000, arguments={}, raw_arguments="{}")
+    rec, log, _ = run(tmp_path, [turn("", bad), turn("done")])
+    assert os.path.getsize(log) < 200_000 and AgentLog(log).verify().ok
+
+
+def test_deeply_nested_arguments_are_refused_not_fatal():
+    from candor.agent.chat import _parse_args
+    args, raw = _parse_args("[" * 100000 + "]" * 100000)
+    assert args is None
+    assert loop._capped_args(eval("{'a': " * 1 + "[]" + "}")) == {"a": []}
+    deep = cur = {}
+    for _ in range(20000):
+        cur["a"] = {}
+        cur = cur["a"]
+    assert loop._capped_args(deep) == {"_unloggable": True}
+
+
+def test_write_never_creates_a_file_through_a_swapped_folder(tmp_path, monkeypatch):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    with sb.LocalSandbox({"sub/keep.txt": "x"}) as box:
+        real_resolve = box.resolve
+        calls = []
+
+        def swap_then_resolve(rel):
+            r = real_resolve(rel)
+            calls.append(rel)
+            if len(calls) == 2:            # after the second check, swap the folder for a link outside
+                sub = os.path.join(box.root, "sub")
+                os.rename(sub, sub + ".old")
+                os.symlink(str(outside), sub)
+            return r
+        monkeypatch.setattr(box, "resolve", swap_then_resolve)
+        with pytest.raises((sb.SandboxError, OSError)):
+            box.write("sub/new.txt", "data")
+    assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize("path", ["C:x", "c:"])
+def test_drive_relative_task_paths_are_refused(path):
+    with pytest.raises(ValueError):
+        tk.Task.from_dict({"id": "x", "prompt": "p", "check": "true", "files": {path: "x"}})
+
+
+def test_empty_or_non_utf8_task_files_are_refused(tmp_path):
+    e = tmp_path / "e.jsonl"
+    e.write_text("\n\n")
+    with pytest.raises(ValueError, match="holds no tasks"):
+        tk.load_tasks(str(e))
+    b = tmp_path / "b.jsonl"
+    b.write_bytes(b"\xff\xfe{}\n")
+    with pytest.raises(ValueError, match="b.jsonl"):
+        tk.load_tasks(str(b))
