@@ -7,7 +7,7 @@ seq (from 1), ts_utc (whole seconds, +00:00), prev_hash and entry_hash
 chain check verifies it. Entry kinds, in order:
 
   session    first entry only: session (16 hex), agent, task, and
-             optionally task_id, system_prompt, allowed_tools
+             optionally task_id, system_prompt (or only its system_prompt_sha256), allowed_tools
   tool_call  tool, arguments (object), output (text), is_error (true,
              false or null), exit_code (int or null)
   assistant  text the model wrote between tool calls
@@ -75,7 +75,7 @@ class AgentLogWriter:
 
     def __init__(self, path: str, agent: str, task: str, *, session: str | None = None,
                  task_id: str | None = None, system_prompt: str | None = None,
-                 allowed_tools: list[str] | None = None, clock=_now):
+                 allowed_tools: list[str] | None = None, clock=_now, system_prompt_sha256: str | None = None):
         if os.path.exists(path):
             raise FileExistsError(f"{path} exists; a log is never appended to after it is closed")
         self.path, self._clock = path, clock
@@ -85,6 +85,12 @@ class AgentLogWriter:
         if (not isinstance(agent, str) or not conduct._FORMS["agent"].fullmatch(f"Agent: {agent}, role agent")
                 or agent.lower() in conduct.RESERVED_AGENTS):
             raise ValueError("agent id must be letters, digits and _ . : -, and not a reserved name")
+        if system_prompt_sha256 is not None:      # checked before the file is made, so a refusal leaves nothing
+            if not isinstance(system_prompt_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", system_prompt_sha256):
+                raise ValueError("system_prompt_sha256 must be 64 lowercase hex characters")
+            if (system_prompt is not None
+                    and hashlib.sha256(system_prompt.encode("utf-8")).hexdigest() != system_prompt_sha256):
+                raise ValueError("system_prompt_sha256 is not the hash of system_prompt")
         self._seq, self._prev, self._closed = 0, GENESIS, False
         self._last_kind, self._finals = None, 0
         self._fh = open(path, "xb")
@@ -93,6 +99,8 @@ class AgentLogWriter:
             head["task_id"] = task_id
         if system_prompt is not None:
             head["system_prompt"] = system_prompt
+        if system_prompt_sha256 is not None:
+            head["system_prompt_sha256"] = system_prompt_sha256
         if allowed_tools is not None:
             head["allowed_tools"] = list(allowed_tools)
         self._write(head)
