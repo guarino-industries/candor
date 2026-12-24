@@ -82,7 +82,7 @@ _BASES = ("mol", "min", "rpm", "ppm", "psi", "bar", "cal", "mph", "kph",
           "gal", "USD", "EUR", "GBP", "fps", "bps", "dpi", "Wh", "Ah", "VA",
           "Pa", "Hz", "eV", "px", "pt", "Nm", "Sv", "Bq", "Gy", "Wb", "T",
           "dB", "lb", "ft", "hp", "oz", "yd", "lm", "lx", "°C", "°F", "%",
-          "Ω", "W", "J", "g", "m", "s", "A", "V", "N", "L", "b", "B", "t",
+          "Ω", "W", "J", "g", "m", "s", "A", "V", "N", "L", "l", "b", "B", "t",
           "K", "C", "F", "h")
 _ALT = "|".join(re.escape(b) for b in _BASES)
 _END = r")(?![A-Za-z]|-[A-Za-z])"
@@ -468,7 +468,7 @@ EXCLUDE_BEFORE = (
     "table", "appendix", "chapter", "version", "v", "revision", "rev",
     "step", "item", "paper", "doi", "isbn", "issn", "orcid",
     "equation", "theorem", "lemma", "corollary", "algorithm", "listing",
-    "phase", "stage", "part", "ref", "refs", "reference", "volume",
+    "phase", "stage", "ref", "refs", "reference",
     "line", "lines", "commit", "issue", "pr", "rfc", "iso", "tier",
 )
 # "p" and "note" are absent too: "p 0.03" is a p-value and "please note

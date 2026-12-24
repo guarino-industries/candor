@@ -4803,6 +4803,9 @@ def test_provenance():
           ([c.label for c in check_text("We ran step 999 times.", "x 1")],
            _one("a 10-minute run", "x 1"), _one("the 2020 W motor", "x 1"))
           == ([UNMATCHED], UNMATCHED, UNMATCHED))
+    check("'volume' and 'part' are not label words, and ml is a unit",
+          (_one("A volume 300 ml flask", "x 1"), _one("a volume 300 was sold", "x 1"),
+           _one("It holds 300 ml", "v 0.3 L")) == (UNMATCHED, UNMATCHED, TRACE_MATCHED))
     try:
         check_text("5", None)
         _raised = False
