@@ -51,7 +51,20 @@ def normalize(text):
     t = re.sub(r"\*{2,}|`+", "", t)
     t = re.sub(r"(?<![\w*])[*_]+(?=[-.\d])|(?<=\d)[*_]+(?![\w*.])", "", t)
     t = re.sub(r"[ \t\u00a0\u2009\u202f]+", " ", t)
+    # Scientific notation as prose writes it: "5 x 10^3", "5\u00d710\u00b3",
+    # "10\u207b\u00b3". Left alone these were three numbers, or a bare
+    # mantissa, or nothing.
+    t = re.sub(r"(?<![\w.])10([\u207a\u207b]?[\u2070\u00b9\u00b2\u00b3\u2074-\u2079]+)",
+               lambda m: "10^" + m.group(1).translate(_SUPERSCRIPT), t)
+    t = re.sub(r"(\d+(?:\.\d+)?|\.\d+) ?[x\u00d7\u00b7*] ?10\^\(?([+-]?\d+)\)?",
+               r"\1e\2", t)
+    t = re.sub(r"(?<![\w.])10\^\(?([+-]?\d+)\)?", r"1e\1", t)
     return t
+
+
+_SUPERSCRIPT = str.maketrans(
+    "\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079\u207a\u207b",
+    "0123456789+-")
 
 
 # ---------------------------------------------------------------- 2. units
@@ -87,6 +100,9 @@ for _b in _BASES:
     _BASE_BY_LOWER.setdefault(_b.lower(), _b)
 _LOOSE_AFTER = re.compile(r" ?([A-Za-z°Ω%]{2,5})(?![A-Za-z]|-[A-Za-z])")
 _CURRENCY = {"$": "USD", "€": "EUR", "£": "GBP"}
+_RANGE_NEXT = re.compile(
+    r" ?(?:-|\u2013|to|and|or) ?-?(?:\d[\d,]*(?:\.\d+)?|\.\d+)"
+    r"(?:[eE][+-]?\d+)?")
 
 
 def _loose_unit(token):
@@ -109,6 +125,15 @@ def unit_of(text, start, end):
         m = _LOOSE_AFTER.match(text, end)
         if m:
             u = _loose_unit(m.group(1))
+    if u is None:
+        # A range shares its unit: in "5-7 W" and "5 to 7 kW" the first
+        # number has the unit of the second.
+        m = _RANGE_NEXT.match(text, end)
+        if m:
+            u = unit_after(text, m.end())
+            if u is None:
+                lm = _LOOSE_AFTER.match(text, m.end())
+                u = _loose_unit(lm.group(1)) if lm else None
     if u is None and start > 0:
         sym = text[start - 1] if text[start - 1] != "-" else text[start - 2:start - 1]
         if sym in _CURRENCY:
@@ -150,7 +175,15 @@ def multiplier_after(text, end):
     if end < len(text) and text[end] in _MULTIPLIER:
         if end + 1 == len(text) or not text[end + 1].isalpha():
             return _MULTIPLIER[text[end]]
+    m = _MULT_WORD.match(text, end)
+    if m:
+        return _MULT_WORDS[m.group(1).lower()]
     return 0
+
+
+_MULT_WORDS = {"thousand": 3, "million": 6, "billion": 9, "trillion": 12}
+_MULT_WORD = re.compile(r" (thousand|million|billion|trillion)(?![A-Za-z])",
+                        re.I)
 _GROUPED = re.compile(r"-?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[eE][+-]?\d+)?$")
 MAX_EXPONENT = 400
 
@@ -202,9 +235,29 @@ _FRACTION = re.compile(r"(?<![\w./])(\d+)/(\d+)(?![\w/])")
 _ENUMERATOR = re.compile(r"(?m)^[ \t]*(?:#+ ?|\(?)(\d+(?:\.\d+)*)[.)]?(?= )")
 
 
+_IDENTIFIER = re.compile(
+    r"https?://\S+|www\.\S+"                       # links
+    r"|\b(?:doi:? ?)?10\.\d{4,9}/\S+"               # DOIs
+    r"|(?<![\w.])\d+(?:-\d+){2,}(?![\w])"          # 0009-0008-6705-8705
+    r"|\(?\b\d{3}\)?[ -]\d{3}-\d{4}\b", re.I)     # phone numbers
+_DOTTED = re.compile(r"(?<![\w.])v?\d+(?:\.\d+){2,}(?![\w]|,\d)")
+
+
 def date_time_spans(text):
-    """Character spans of ISO dates, slashed dates and clock times."""
-    return [m.span() for m in _DATE_TIME.finditer(text)]
+    """Spans that hold digits but no quantity.
+
+    Dates, clock times, links, DOIs, hyphenated identifiers, phone numbers
+    and dotted version strings. "5.000.000" is not a version: groups of
+    exactly three digits are a European thousands format and stay visible
+    so they are reported as unusable.
+    """
+    spans = [m.span() for m in _DATE_TIME.finditer(text)]
+    spans += [m.span() for m in _IDENTIFIER.finditer(text)]
+    for m in _DOTTED.finditer(text):
+        groups = m.group(0).lstrip("v").split(".")[1:]
+        if not all(len(g) == 3 for g in groups):
+            spans.append(m.span())
+    return spans
 
 
 def _in(spans, pos):
@@ -351,7 +404,7 @@ def excluded(text, start, end, tok):
 HEDGES = (
     "about", "roughly", "approximately", "approx", "around", "circa",
     "estimate", "estimated", "order of", "on the order of", "ballpark",
-    "close to", "~", "guess", "unverified",
+    "close to", "~", "\u2248", "\u223c", "ca", "guess", "unverified",
     "from memory", "i think", "probably", "may be", "might be",
     "could be", "perhaps", "something like",
 )
@@ -445,6 +498,11 @@ def check_text(reply, trace):
         tok = m.group(1)
         ctx = " ".join(reply[max(0, m.start() - 40):m.end() + 40].split())
         val = parse(tok)
+        if val is None and _in(spans, m.start()):
+            claims.append(Claim(tok, None, EXCLUDED,
+                                "part of a date, time, link or identifier",
+                                ctx))
+            continue
         if val is None:
             # Reported, not dropped: a literal the check cannot read must
             # not escape by being odd.
@@ -455,7 +513,7 @@ def check_text(reply, trace):
             continue
         why = excluded(reply, m.start(), m.end(), tok)
         if not why and _in(spans, m.start()):
-            why = "part of a date or time"
+            why = "part of a date, time, link or identifier"
         if not why and m.start() in enumerators:
             why = "numbers a list item or heading"
         if why:

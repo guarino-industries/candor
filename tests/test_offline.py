@@ -4593,8 +4593,10 @@ def test_provenance():
           _one("It failed in 2000 trials.", "x 1") == UNMATCHED)
     check("a vulgar fraction creates no numbers",
           check_text("About \u00bd of it.", "x 1") == [])
-    check("a superscript exponent creates no bare mantissa",
-          check_text("It is 10\u207b\u00b3 m.", "x 1") == [])
+    check("a superscript exponent is read as one number",
+          ([c.text for c in check_text("It is 10\u207b\u00b3 m.", "x 1")],
+           _one("It is 10\u207b\u00b3 m.", "d 0.001 m"))
+          == (["1e-3"], TRACE_MATCHED))
     check("a European decimal is reported, not read as English",
           [(c.text, c.label) for c in check_text(
               "Total 5.000,00 W.", "t 5 W")] == [("5.000,00", UNMATCHED)])
@@ -4645,6 +4647,35 @@ def test_provenance():
     check("an ordinary word after a number is not a unit",
           check_text("We need 5 of them.", "n 5 W")[0].reason
           == "in the trace, no unit to compare")
+
+    # Third round of the author's adversarial pass.
+    check("a range shares its unit",
+          ([c.label for c in check_text("Between 5-7 W.", "p 5 J")],
+           [c.label for c in check_text("From 5 to 7 kW.", "p 5 W")])
+          == ([UNMATCHED, UNMATCHED], [UNMATCHED, UNMATCHED]))
+    check("a range still matches on the right unit",
+          [c.label for c in check_text("Between 5-7 W.", "p 5 W and 7 W")]
+          == [TRACE_MATCHED, TRACE_MATCHED])
+    check("scientific notation written out is one number",
+          (_one("It is 5 \u00d7 10^3 W.", "p 5000 W"),
+           _one("It is 5\u00d710\u00b3 W.", "p 5000 W"),
+           _one("It is 5 x 10^3 W.", "p 7000 W"))
+          == (TRACE_MATCHED, TRACE_MATCHED, UNMATCHED))
+    check("a multiplier word scales the number",
+          (_one("It has 5 million rows.", "n 5000000"),
+           _one("It has 5 million rows.", "n 5")) == (TRACE_MATCHED, UNMATCHED))
+    check("an approximately-equal sign is a hedge",
+          _one("It is \u2248 999 W.", "x 1") == HEDGED)
+    check("links, DOIs, identifiers and versions are not quantities",
+          {c.label for c in check_text(
+              "See doi:10.1145/1978942.1979308 and "
+              "https://example.com/v2/items/4321, ID 0009-0008-6705-8705, "
+              "Python 3.11.4, call (442) 599-0230.", "x 1")} == {EXCLUDED})
+    check("they add nothing to the trace either",
+          trace_numbers("GET https://x.org/a/4321 doi:10.1145/1978942 ok 7")
+          == [7])
+    check("European thousands are not mistaken for a version",
+          _one("Total 5.000.000 W.", "t 5 W") == UNMATCHED)
 
     # THE MEASURED LIMIT, kept as a test so it cannot be quietly forgotten:
     # a number that was computed and then attached to the wrong quantity
