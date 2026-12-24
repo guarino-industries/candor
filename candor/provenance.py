@@ -335,6 +335,7 @@ _ENUMERATOR = re.compile(
 
 _IDENTIFIER = re.compile(
     r"https?://\S+|www\.\S+"                       # links
+    r"|\barXiv:\S+|\b0x[0-9A-Fa-f]+\b"             # arXiv ids, hex
     r"|\b(?:doi:? ?)?10\.\d{4,9}/\S+"               # DOIs
     r"|(?<![\w.])\d+(?:-\d+){2,}(?![\w])"          # 0009-0008-6705-8705
     r"|\(?\b\d{3}\)?[ -]\d{3}-\d{4}\b", re.I)     # phone numbers
@@ -466,6 +467,8 @@ EXCLUDE_BEFORE = (
     "section", "sections", "page", "pages", "pp", "figure", "fig",
     "table", "appendix", "chapter", "version", "v", "revision", "rev",
     "step", "item", "paper", "doi", "isbn", "issn", "orcid",
+    "equation", "theorem", "lemma", "corollary", "algorithm", "listing",
+    "phase", "stage", "part", "ref", "refs", "reference", "volume",
     "line", "lines", "commit", "issue", "pr", "rfc", "iso", "tier",
 )
 # "p" and "note" are absent too: "p 0.03" is a p-value and "please note
@@ -475,7 +478,7 @@ EXCLUDE_BEFORE = (
 ABBREV_BEFORE = ("no.", "nos.", "fig.", "figs.", "p.", "pp.", "vol.",
                  "vols.", "ch.", "chap.", "sec.", "secs.",
                  "para.", "pt.", "ed.", "eq.", "eqn.", "ref.", "refs.")
-_LABEL = re.compile(r"([a-z]+\.?) ?#? ?$")
+_LABEL = re.compile(r"([a-z]+\.?) ?#? ?[(\[]?$")
 _YEAR = re.compile(r"(?:19|20)\d{2}")
 _MONTHS = ("january|february|march|april|may|june|july|august|september"
            "|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept"
@@ -493,6 +496,10 @@ _YEAR_AFTER = re.compile(
 _NAME_BEFORE = re.compile(
     r"(?:[a-z,;] |[(\[])([A-Z][A-Za-z'-]+),? [(\[]?$"
     r"|(?:^|[.!?\n] )([A-Z][A-Za-z'-]+) [(\[]$")
+# "the 2020 study", "Q3 2024 revenue"
+_YEAR_STUDY = re.compile(
+    r" (?:study|paper|report|survey|edition|release|revenue|results"
+    r"|election|season|budget|census|review|update|conference)\b", re.I)
 _NOT_A_NAME = {"total", "result", "results", "count", "sum", "output",
                "input", "value", "number", "score", "model", "size",
                "batch", "rate", "level", "code", "error", "status", "port",
@@ -507,14 +514,30 @@ def excluded(text, start, end, tok, unit):
     5 W" a label. Exclusion is the dangerous direction, because an
     excluded number is not checked, so every rule here is narrow.
     """
-    if unit:
+    # A single letter against the digits ("Figure 2a") is a sub-label, not a
+    # unit, so it does not stop a label from being recognised.
+    sublabel = bool(unit and unit[1].startswith("?") and len(unit[1]) == 2)
+    if unit and not sublabel:
         return None
     before = text[max(0, start - 30):start]
+    # "GPT-4", "COVID-19", "top-5": a number hyphenated onto a word is part
+    # of a name. "10-minute" is the other way round and stays a quantity.
+    if re.search(r"[A-Za-z]-$", before):
+        return "part of a hyphenated name"
+    if re.match(r" times\b", text[end:end + 7]):
+        return None                      # "step 999 times" is a count
     m = _LABEL.search(before.lower())
     if m:
         word = m.group(1)
         if word in ABBREV_BEFORE or word in EXCLUDE_BEFORE:
             return f"names a thing, after {word!r}"
+    if sublabel:
+        return None
+    if _YEAR.fullmatch(tok) and re.search(r"(?:copyright|©) ?$", before, re.I):
+        return "year"
+    if _YEAR.fullmatch(tok) and _YEAR_STUDY.match(text, end) \
+            and re.search(r"\b(?:the|a|an|our|their|q[1-4]|fy) $", before, re.I):
+        return "year"
     if _YEAR.fullmatch(tok) and _YEAR_AFTER.match(text, end):
         if _YEAR_BEFORE.search(before):
             return "year"
@@ -652,6 +675,8 @@ def _fraction_claim(reply, m, tok, val, den_tok, nums, ntrace, ctx):
 
 def check_text(reply, trace):
     """Check every number in `reply` against the session `trace`."""
+    if not isinstance(reply, str) or not isinstance(trace, str):
+        raise TypeError("check_text needs the text and the trace as strings")
     reply = normalize(reply)
     ntrace = normalize(trace)
     nums = trace_numbers(trace, with_units=True)
@@ -668,6 +693,7 @@ def check_text(reply, trace):
             fractions[fm.start(1)] = fm.group(2)
             denominators.add(fm.start(2))
     claims = []
+    label_end = None
     for m in _NUM.finditer(reply):
         if m.start() in denominators:
             continue
@@ -708,9 +734,14 @@ def check_text(reply, trace):
         # excluded even then. "# 999 W peak" is not.
         if not why and kind and (kind == "list" or unit is None or "." in tok):
             why = "numbers a list item or heading"
+        if (not why and label_end is not None and unit is None
+                and re.fullmatch(r" ?[-\u2013] ?", reply[label_end:m.start()])):
+            why = "end of a label range"          # "pp. 12-15"
         if why:
             claims.append(Claim(tok, val, EXCLUDED, why, ctx))
+            label_end = after if why.startswith(("names a thing", "end of")) else None
             continue
+        label_end = None
         hit = find_match(val, tok, unit, nums, mult)
         if hit:
             claims.append(Claim(tok, val, TRACE_MATCHED, hit[2], ctx,

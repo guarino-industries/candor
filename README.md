@@ -215,7 +215,9 @@ when it is a count, and some citation forms ("the 2020 study") are
 flagged. A compound unit is read whole ("m/s" is not "m"). A fraction
 matches a trace value to within one per cent, or the same pair written
 together in the trace ("3 of 5"). An acronym after a number ("5 API
-calls") is read as a word. Bound claims ("more than 500 W") are compared as plain numbers.
+calls") is read as a word. A number hyphenated onto a word ("GPT-4",
+"top-5") is part of a name. Glued forms such as "4K" and "2x4" and
+ratios such as "3:1" are still flagged as unmatched numbers. Bound claims ("more than 500 W") are compared as plain numbers.
 
 Closing the wrong-quantity gap would need every figure in the trace to
 carry a label the prose must agree with, which is a much larger change and

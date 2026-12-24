@@ -4791,6 +4791,25 @@ def test_provenance():
               "Smith (2020) found it. See (Jones, 2019; others).", "x 1")}
            == {EXCLUDED}))
 
+    # Noise from the same check: names, labels and citations flagged as
+    # unmatched quantities. Safe direction, but noise gets a check ignored.
+    check("names, labels and identifiers are not quantities",
+          {c.label for c in check_text(
+              "GPT-4 and COVID-19 in Equation (7), Figure 2a, Theorem 1.2, "
+              "pp. 12-15, ref [12], Phase 2, arXiv:2503.03750, mask 0x1F, "
+              "the 2020 study, Q3 2024 revenue, Copyright 2024 ACME, "
+              "[Smith 2020].", "x 9")} == {EXCLUDED})
+    check("a quantity near those forms is still checked",
+          ([c.label for c in check_text("We ran step 999 times.", "x 1")],
+           _one("a 10-minute run", "x 1"), _one("the 2020 W motor", "x 1"))
+          == ([UNMATCHED], UNMATCHED, UNMATCHED))
+    try:
+        check_text("5", None)
+        _raised = False
+    except TypeError:
+        _raised = True
+    check("a non-string trace is a clear TypeError", _raised)
+
     # THE MEASURED LIMIT, kept as a test so it cannot be quietly forgotten:
     # a number that was computed and then attached to the wrong quantity
     # passes. 226.4689 is a real convective-only figure; reporting it as a
