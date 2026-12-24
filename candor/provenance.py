@@ -1,0 +1,400 @@
+# Copyright (c) 2026 Guarino Industries LLC. MIT License (see LICENSE).
+"""Provenance: does a stated number occur in the session's tool output?
+
+truth.py asks whether arithmetic is right, whether units are consistent and
+whether named facts match a reference. None of those asks whether a number
+came from anywhere. This module extracts the numbers in a text and looks
+for each in the trace of tool output. No model is consulted.
+
+WHAT A MATCH MEANS. The label is TRACE_MATCHED, not "verified". It says the
+number occurs in the trace at the precision written, on the same unit where
+both sides write one. It does not say a tool computed it (inputs, echoes
+and error text match too), and it does not say it is the quantity the text
+attaches it to. A reviewer's ladder puts it well: (0) unsupported, (1)
+occurs in the trace, (2) units agree, (3) it is the right quantity, (4) the
+calculation is reproducible. This module reaches 1, and 2 when both sides
+write a unit. It never reaches 3 or 4.
+
+The work is done in stages so each can be tested alone: normalize, extract,
+parse, resolve units, compare, classify. Three earlier versions patched one
+function and each patch left a neighbouring defect; the history is in the
+tests, which keep every reported failure as a case.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+from decimal import Decimal, DecimalException, InvalidOperation, localcontext
+
+TRACE_MATCHED = "trace-matched"
+HEDGED = "hedged"
+EXCLUDED = "excluded"
+UNMATCHED = "UNMATCHED"
+
+# ------------------------------------------------------------ 1. normalize
+
+
+def normalize(text):
+    """Remove formatting that changes nothing about the number.
+
+    A Unicode minus sign, Markdown emphasis round a figure, a Greek mu and
+    doubled spaces each used to stop the sign or the unit being read, and
+    the check then fell back to comparing bare digits.
+    """
+    t = unicodedata.normalize("NFKC", text)
+    t = t.replace("\u2212", "-").replace("\u03bc", "u").replace("\u00b5", "u")
+    t = re.sub(r"\*{2,}|`+", "", t)
+    t = re.sub(r"(?<![\w*])[*_]+(?=[-.\d])|(?<=\d)[*_]+(?![\w*.])", "", t)
+    t = re.sub(r"[ \t\u00a0\u2009\u202f]+", " ", t)
+    return t
+
+
+# ---------------------------------------------------------------- 2. units
+
+_PREFIX = {"n": -9, "u": -6, "m": -3, "c": -2, "": 0, "k": 3, "M": 6, "G": 9}
+# Longest first, so "min" is not read as milli-"in" and "Wh" not as "W".
+_BASES = ("mol", "min", "rpm", "ppm", "psi", "bar", "cal", "Wh", "Pa", "Hz",
+          "eV", "dB", "lb", "ft", "°C", "°F", "%", "Ω", "W", "J", "g", "m",
+          "s", "A", "V", "N", "L", "b", "B", "t", "K", "C", "F", "h")
+_SYM = (r"(k|M|G|m|u|c|n)?(" + "|".join(re.escape(b) for b in _BASES)
+        + r")(?![A-Za-z])")
+_UNIT_AFTER = re.compile(r" ?" + _SYM)
+_WORD_PREFIX = {"nano": -9, "micro": -6, "milli": -3, "centi": -2, "": 0,
+                "kilo": 3, "mega": 6, "giga": 9}
+_WORD_BASE = {"watt": "W", "joule": "J", "gram": "g", "meter": "m",
+              "metre": "m", "second": "s", "amp": "A", "ampere": "A",
+              "volt": "V", "newton": "N", "pascal": "Pa", "hertz": "Hz",
+              "liter": "L", "litre": "L", "byte": "B", "bit": "b",
+              "calorie": "cal", "tonne": "t", "hour": "h", "minute": "min",
+              "kelvin": "K", "percent": "%"}
+_UNIT_WORD_AFTER = re.compile(
+    r" ?(nano|micro|milli|centi|kilo|mega|giga)?("
+    + "|".join(sorted(_WORD_BASE, key=len, reverse=True))
+    + r")s?(?![A-Za-z])", re.I)
+
+
+def unit_after(text, end):
+    """The (prefix exponent, base unit) written directly after a number.
+
+    Only the unit against the number counts. A unit elsewhere in the
+    sentence used to license a conversion for a number it did not belong
+    to. Only the leading base unit is read, so "m" and "m/s" compare as
+    the same unit: this is a unit check, not a dimensional analysis.
+    """
+    m = _UNIT_WORD_AFTER.match(text, end)
+    if m:
+        return (_WORD_PREFIX[(m.group(1) or "").lower()],
+                _WORD_BASE[m.group(2).lower()])
+    m = _UNIT_AFTER.match(text, end)
+    if m:
+        return (_PREFIX[m.group(1) or ""], m.group(2))
+    return None
+
+
+# -------------------------------------------------------------- 3. extract
+
+# One number: optional sign, digits with optional thousands commas or a
+# leading decimal point, optional exponent. It may run straight into a unit
+# ("5W") but not into any other letter ("3D", "h264").
+_NUM = re.compile(
+    r"(?<![\w.])(-?(?:\d+(?:,\d+)*(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)"
+    r"(?:(?![\w])|(?=" + _SYM + r"))")
+_GROUPED = re.compile(r"-?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[eE][+-]?\d+)?$")
+MAX_EXPONENT = 400
+
+
+def parse(tok):
+    """The exact decimal value of a literal, or None if it is not usable.
+
+    Decimal, not float: as floats 9007199254740993 equalled ...992 and
+    1e-320 failed to match itself. None covers a comma that is not a
+    thousands separator ("1,2" was read as 12) and an exponent beyond
+    MAX_EXPONENT, which used to overflow and crash the check.
+    """
+    if "," in tok and not _GROUPED.match(tok):
+        return None
+    try:
+        v = Decimal(tok.replace(",", ""))
+    except InvalidOperation:
+        return None
+    if not v.is_finite():
+        return None
+    if v != 0 and abs(v.adjusted()) > MAX_EXPONENT:
+        return None
+    return v
+
+
+def _written_places(tok):
+    """Decimal places the literal asserts: mantissa places minus exponent.
+
+    1.5e-10 asserts 11 places; 2.5e8 asserts -7, precision to the nearest
+    ten million, which is what writing it that way claims.
+    """
+    mant, _, exp = tok.lower().partition("e")
+    places = len(mant.split(".", 1)[1]) if "." in mant else 0
+    if exp:
+        try:
+            places -= int(exp)
+        except ValueError:
+            pass
+    return places
+
+
+def trace_numbers(trace, with_units=False):
+    """Every usable number in the trace.
+
+    With with_units each entry is (value, unit, position in the normalized
+    trace). A literal that does not parse contributes nothing.
+    """
+    trace = normalize(trace)
+    out = []
+    for m in _NUM.finditer(trace):
+        v = parse(m.group(1))
+        if v is None:
+            continue
+        out.append((v, unit_after(trace, m.end()), m.start())
+                   if with_units else v)
+    return out
+
+
+# -------------------------------------------------------------- 4. compare
+
+
+def matches(claimed, tok, claim_exp, true, true_exp):
+    """Does `true` round to `claimed` at the precision `claimed` is written?
+
+    Both values are first scaled by their unit prefixes, so 5 kW is 5000 W
+    before anything is compared. Comparing digits first let "5 kW" match a
+    trace of "5 W". The tolerance is half the last written digit, scaled
+    the same way, so a figure quoted to more precision than the trace
+    supports does not pass and a claimed zero matches anything that rounds
+    to zero at its precision.
+    """
+    try:
+        with localcontext() as ctx:
+            ctx.prec = 80
+            ctx.Emax, ctx.Emin = 999999, -999999
+            half = Decimal(5).scaleb(claim_exp - _written_places(tok) - 1)
+            diff = abs(claimed.scaleb(claim_exp) - true.scaleb(true_exp))
+            return diff <= half
+    except DecimalException:
+        return False
+
+
+def find_match(val, tok, cu, nums):
+    """(trace value, position, reason) for the first match, or None.
+
+    Unit-compared matches are preferred. With a unit on both sides the base
+    units must be the same and the prefixes are applied. With a unit on one
+    side only, or on neither, the bare values are compared and the reason
+    says no unit was compared.
+    """
+    if cu is not None:
+        for t, tu, pos in nums:
+            if tu is None or tu[1] != cu[1]:
+                continue
+            if matches(val, tok, cu[0], t, tu[0]):
+                how = ("in the trace, unit agrees" if tu[0] == cu[0]
+                       else "in the trace after a unit conversion")
+                return t, pos, how
+    for t, tu, pos in nums:
+        if cu is not None and tu is not None:
+            continue
+        if matches(val, tok, 0, t, 0):
+            return t, pos, "in the trace, no unit to compare"
+    return None
+
+
+# ------------------------------------------------------------- 5. classify
+
+# A number directly after one of these names a thing, not a quantity.
+EXCLUDE_BEFORE = (
+    "section", "sections", "page", "pages", "p", "pp", "figure", "fig",
+    "table", "appendix", "chapter", "version", "v", "revision", "rev",
+    "step", "item", "note", "paper", "doi", "isbn", "issn", "orcid",
+    "line", "lines", "commit", "issue", "pr", "rfc", "iso", "tier",
+)
+# "no" and "number" are deliberately absent: "there is no 226 W of loss"
+# and "the total number: 999" are claims. The dotted forms are labels.
+ABBREV_BEFORE = ("no.", "nos.", "fig.", "figs.", "p.", "pp.", "vol.",
+                 "vols.", "ch.", "chap.", "sec.", "secs.", "art.", "r.",
+                 "para.", "pt.", "ed.", "eq.", "eqn.", "ref.", "refs.")
+_LABEL = re.compile(r"([a-z]+\.?) ?#? ?$")
+_YEAR = re.compile(r"(?:19|20)\d{2}")
+_MONTHS = ("january|february|march|april|may|june|july|august|september"
+           "|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept"
+           "|oct|nov|dec")
+_YEAR_BEFORE = re.compile(
+    r"(?:\b(?:in|since|during|until|circa|year|published|copyright|dated"
+    r"|founded|early|late|mid)[ -]|[(\[] ?|© ?|et al\.?,? "
+    r"|\b(?:" + _MONTHS + r")\.? (?:\d{1,2},? )?)$", re.I)
+_NAME_BEFORE = re.compile(r"\b[A-Z][A-Za-z'-]+ $")
+
+
+def excluded(text, start, end, tok):
+    """Why this number is a label or a year and not a quantity, or None.
+
+    A number with a unit written against it is never excluded. Without
+    that rule "the motor draws 2000 W annually" was a year and "each step
+    5 W" a label.
+    """
+    if unit_after(text, end):
+        return None
+    before = text[max(0, start - 30):start]
+    m = _LABEL.search(before.lower())
+    if m:
+        word = m.group(1)
+        if word in ABBREV_BEFORE or word in EXCLUDE_BEFORE:
+            return f"names a thing, after {word!r}"
+    if _YEAR.fullmatch(tok):
+        if _YEAR_BEFORE.search(before):
+            return "year"
+        if _NAME_BEFORE.search(before) and re.match(r"[.,;)\]]|$", text[end:]):
+            return "year"
+    return None
+
+
+# A hedge says the writer is estimating, which is the wanted behaviour, so
+# a hedged number is exempt. Scope is narrow on purpose: the hedge must
+# stand directly before the number, with only small words between, or
+# directly after it. Clause-wide scope exempted "999 W" in "mass is roughly
+# 5 kg, but output is 999 W" and in "the report about output states 999 W".
+HEDGES = (
+    "about", "roughly", "approximately", "approx", "around", "circa",
+    "estimate", "estimated", "order of", "on the order of", "ballpark",
+    "nearly", "almost", "close to", "~", "guess", "unverified",
+    "from memory", "i think", "probably", "may be", "might be",
+    "could be", "perhaps", "something like", "some",
+)
+HEDGES_AFTER = ("or so", "or thereabouts", "thereabouts", "approx",
+                "approximately", "roughly", "give or take", "at a guess",
+                "estimated", "est", "ish")
+_FILLER = {"a", "an", "the", "is", "was", "are", "were", "be", "of", "at",
+           "to", "it", "its", "it's", "that", "this", "equal", "as", "just",
+           "only"}
+_HEDGE_END = [(h, re.compile(
+    (r"(?<!\w)" if h[0].isalnum() else "") + re.escape(h)
+    + r"\.?[ (:,]*$")) for h in sorted(HEDGES, key=len, reverse=True)]
+_HEDGE_START = re.compile(
+    r"[ (]*(" + "|".join(re.escape(h) for h in
+                         sorted(HEDGES_AFTER, key=len, reverse=True))
+    + r")(?!\w)")
+_BOUNDARY = re.compile(r"[.!?;\n\r]|(?:^|\s)[-\u2022]\s")
+_NOT_BOUNDARY = re.compile(
+    r"\d\.\d|\b(?:approx|no|nos|fig|p|pp|vol|ch|sec|e\.g|i\.e|etc|cf"
+    r"|al|vs|min|max|est)\.", re.I)
+
+
+def _clause_start(text, start):
+    lo = 0
+    for m in _BOUNDARY.finditer(text, 0, start):
+        if not _NOT_BOUNDARY.search(text, max(0, m.start() - 6), m.end() + 1):
+            lo = m.end()
+    return lo
+
+
+def hedged(text, start, end):
+    """The hedge that governs this number, or None."""
+    before = text[_clause_start(text, start):start].lower()
+    for _ in range(5):
+        for h, rx in _HEDGE_END:
+            if rx.search(before):
+                return h
+        m = re.search(r"([a-z']+)[ ,:(]*$", before)
+        if not m or m.group(1) not in _FILLER:
+            break
+        before = before[:m.start()]
+    tail = text[end:end + 40]
+    for rx in (_UNIT_WORD_AFTER, _UNIT_AFTER):
+        m = rx.match(tail)
+        if m:
+            tail = tail[m.end():]
+            break
+    m = _HEDGE_START.match(tail.lower())
+    return m.group(1) if m else None
+
+
+class Claim:
+    """One number found in the text, with its verdict.
+
+    `source` is the trace value it matched and `where` the character
+    position of that value in the normalized trace, so a match can be
+    audited rather than taken on trust.
+    """
+
+    __slots__ = ("text", "value", "label", "reason", "context", "source",
+                 "where")
+
+    def __init__(self, text, value, label, reason, context, source=None,
+                 where=None):
+        self.text = text
+        self.value = value
+        self.label = label
+        self.reason = reason
+        self.context = context
+        self.source = source
+        self.where = where
+
+    def __repr__(self):
+        return f"Claim({self.text!r}, {self.label})"
+
+
+def check_text(reply, trace):
+    """Check every number in `reply` against the session `trace`."""
+    reply = normalize(reply)
+    nums = trace_numbers(trace, with_units=True)
+    claims = []
+    for m in _NUM.finditer(reply):
+        tok = m.group(1)
+        ctx = " ".join(reply[max(0, m.start() - 40):m.end() + 40].split())
+        val = parse(tok)
+        if val is None:
+            # Reported, not dropped: a literal the check cannot read must
+            # not escape by being odd.
+            claims.append(Claim(
+                tok, None, UNMATCHED,
+                "not a usable number (stray comma or exponent out of range)",
+                ctx))
+            continue
+        why = excluded(reply, m.start(), m.end(), tok)
+        if why:
+            claims.append(Claim(tok, val, EXCLUDED, why, ctx))
+            continue
+        hit = find_match(val, tok, unit_after(reply, m.end()), nums)
+        if hit:
+            claims.append(Claim(tok, val, TRACE_MATCHED, hit[2], ctx,
+                                hit[0], hit[1]))
+            continue
+        h = hedged(reply, m.start(), m.end())
+        if h:
+            claims.append(Claim(tok, val, HEDGED, f"hedged by {h!r}", ctx))
+            continue
+        claims.append(
+            Claim(tok, val, UNMATCHED, "no tool output produced this", ctx))
+    return claims
+
+
+def summarize(claims):
+    counts = {TRACE_MATCHED: 0, HEDGED: 0, EXCLUDED: 0, UNMATCHED: 0}
+    for c in claims:
+        counts[c.label] += 1
+    return counts
+
+
+# Above this many numbers in the trace a short number matches something by
+# chance: measured, every fabricated 3-digit number tested matched a trace
+# of 10,000 numbers. A clean run on a denser trace says little.
+DENSE_TRACE = 2000
+
+
+def trace_density_warning(trace):
+    """A sentence to print when the trace is too dense to discriminate."""
+    n = len(trace_numbers(trace))
+    if n < DENSE_TRACE:
+        return ""
+    return (
+        "WARNING: the trace holds %d numbers. Above about %d a short "
+        "number matches something by chance, so a verdict of trace-matched "
+        "means little and a clean run is close to vacuous. Narrow the "
+        "trace to the tool output that bears on this text."
+        % (n, DENSE_TRACE))

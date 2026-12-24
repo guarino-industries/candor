@@ -324,6 +324,82 @@ def cmd_check(args):
         raise SystemExit(1)
 
 
+def cmd_provenance(args):
+    """Check whether the numbers in a text came from the session's tools."""
+    from .provenance import (UNMATCHED, check_text, summarize,
+                             trace_density_warning)
+    if bool(args.text) == bool(args.file):
+        print("candor provenance: give exactly one of --text or --file",
+              file=sys.stderr)
+        raise SystemExit(2)
+    if args.file:
+        try:
+            text = Path(args.file).read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError) as e:
+            print(f"cannot read {args.file}: {e}", file=sys.stderr)
+            raise SystemExit(2)
+    else:
+        text = args.text
+    if not text.strip():
+        print("candor provenance: the text is empty", file=sys.stderr)
+        raise SystemExit(2)
+    chunks = []
+    for t in args.trace:
+        path = Path(t)
+        if not path.exists():
+            print(f"candor provenance: no such trace path: {t}",
+                  file=sys.stderr)
+            raise SystemExit(2)
+        files = sorted(path.rglob("*")) if path.is_dir() else [path]
+        for f in files:
+            if not f.is_file():
+                continue
+            try:
+                # Undecodable bytes are an input error and not hidden, as
+                # in cmd_check. Reading a binary with errors="replace"
+                # injected digits into the pool of numbers the tools were
+                # said to have produced: 8.6 per cent of fabricated
+                # three-digit claims verified against random bytes.
+                chunks.append(f.read_text(encoding="utf-8"))
+            except UnicodeDecodeError:
+                print(f"candor provenance: {f} is not UTF-8 text. A trace "
+                      f"must be tool output, not a binary; reading bytes "
+                      f"as text invents numbers.", file=sys.stderr)
+                raise SystemExit(2)
+            except OSError as e:
+                print(f"cannot read {f}: {e}", file=sys.stderr)
+                raise SystemExit(2)
+    if not chunks:
+        # Exit 2, not 1. Every number unmatched because the trace is
+        # missing looks identical to every number unmatched because the
+        # agent fabricated them, and that fails in the dangerous
+        # direction for a tool whose purpose is to be trusted.
+        print("candor provenance: the trace is empty, so every number "
+              "would be unmatched by construction. Give --trace the tool "
+              "output this text is supposed to rest on.", file=sys.stderr)
+        raise SystemExit(2)
+    joined = "\n".join(chunks)
+    warn = trace_density_warning(joined)
+    if warn:
+        print(warn, file=sys.stderr)
+    claims = check_text(text, joined)
+    bad = [c for c in claims if c.label == UNMATCHED]
+    for c in bad:
+        print(f"{UNMATCHED}  {c.text:<14}  {c.context}")
+    n = summarize(claims)
+    print()
+    print("trace-matched %d, hedged %d, excluded %d, %s %d"
+          % (n["trace-matched"], n["hedged"], n["excluded"], UNMATCHED,
+             n[UNMATCHED]))
+    if warn:
+        print(warn)
+    print("NOTE: trace-matched means the number occurs in the trace. It "
+          "does not mean a tool computed it (inputs and echoes match too) or "
+          "that it is the quantity the text says. See candor/provenance.py.")
+    if bad:
+        raise SystemExit(1)
+
+
 def cmd_probe_collect(args):
     def go():
         from .probe import collect
@@ -378,6 +454,10 @@ def build_parser():
         else:
             p_.add_argument("--text", default="")
             p_.add_argument("--file", default="")
+    pp = sub.add_parser("provenance", help="check whether the numbers in a text came from the session's tool output")
+    pp.add_argument("--text", default="")
+    pp.add_argument("--file", default="")
+    pp.add_argument("--trace", nargs="*", default=[], help="files or folders holding the session's tool output")
     pa = sub.add_parser("audit", help="Operation S.A.N.I.T.Y.: check an agent's report of its work against the work")
     pa.add_argument("--report", help="file holding the agent's report")
     pa.add_argument("--text", help="the report as text")
@@ -425,7 +505,7 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    {"demo": cmd_demo, "eval": cmd_eval, "wrap": cmd_wrap, "check": cmd_check, "mask": cmd_mask, "audit": cmd_audit, "probe-collect": cmd_probe_collect,
+    {"demo": cmd_demo, "eval": cmd_eval, "wrap": cmd_wrap, "check": cmd_check, "mask": cmd_mask, "audit": cmd_audit, "provenance": cmd_provenance, "probe-collect": cmd_probe_collect,
      "probe-train": cmd_probe_train, "probe-steer": cmd_probe_steer}[args.cmd](args)
 
 
