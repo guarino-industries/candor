@@ -172,6 +172,17 @@ the check, and that a hedge about something else in the sentence exempted
 the number. All are fixed and tested. The label was "verified" until then,
 which claimed more than the check establishes.
 
+A third review found that the digits were still compared before the
+prefix was applied, so "5 kW" matched a trace of "5 W"; that a Unicode
+minus sign, Markdown emphasis, a Greek mu or a doubled space hid the sign
+or the unit; that as floats 9007199254740993 equalled 9007199254740992
+and 1e-320 failed to match itself; that a hedge on one quantity covered
+the next one in the sentence; and that "2000 W annually" was taken for a
+year. The module was then rebuilt in stages (normalize, extract, parse,
+resolve units, compare, classify) on exact decimal arithmetic, and each
+reported case is a test. Three rounds of review each found real defects,
+so expect more: this check is not production-ready.
+
 Closing the wrong-quantity gap would need every figure in the trace to
 carry a label the prose must agree with, which is a much larger change and
 reintroduces the semantic brittleness this check was written to avoid.

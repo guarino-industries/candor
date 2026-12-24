@@ -4431,10 +4431,12 @@ def test_provenance():
               "x 1")] == [UNMATCHED, UNMATCHED])
     check("an abbreviated hedge still hedges",
           _one("Approx. 999 W of loss.", "x 1") == HEDGED)
-    check("a decimal earlier in the sentence keeps the hedge",
+    # Scope changed on purpose after a third review: a hedge governs the
+    # number it stands against, not every number in the sentence.
+    check("a hedge governs its own number and not a later one",
           [c.label for c in check_text(
               "Roughly 1.5 kg, so the cost is 999 W.", "x 1")]
-          == [HEDGED, HEDGED])
+          == [HEDGED, UNMATCHED])
 
     # M4. The bare negator must not suppress the check.
     check("a negated number is still checked",
@@ -4525,6 +4527,56 @@ def test_provenance():
     check("provenance MATCHES an input echoed in the trace (known limit)",
           _one("Output is 1000 W", "request input: 1000 W") == TRACE_MATCHED,
           "occurrence in the trace is not computation by a tool")
+
+    # Found by a third independent review, which executed the module.
+    # The module was rebuilt in stages with exact decimals in response.
+    check("a prefix is applied before digits are compared, claim side",
+          _one("Output is 5 kW.", "5 W") == UNMATCHED)
+    check("a prefix is applied before digits are compared, trace side",
+          _one("Output is 5 W.", "5 kW") == UNMATCHED)
+    check("a conversion that overflows is no match, not a crash",
+          _one("Output is 1 W", "1e308 kW") == UNMATCHED)
+    check("a hedge on one quantity does not cover the next",
+          [c.label for c in check_text(
+              "Mass is roughly 5 kg, but output is 999 W.", "x 1")]
+          == [HEDGED, UNMATCHED])
+    check("'about' as a preposition is not a hedge",
+          _one("The report about output states 999 W.", "x 1") == UNMATCHED)
+    check("a Unicode minus sign is read as a sign",
+          _one("The change is \u22125 W.", "5 W") == UNMATCHED)
+    check("integers beyond float precision are compared exactly",
+          _one("Count is 9007199254740993.", "9007199254740992")
+          == UNMATCHED)
+    check("a very small value matches itself",
+          _one("Leak is 1e-320 W.", "1e-320 W") == TRACE_MATCHED)
+    check("any prefix pair converts, not a fixed list",
+          _one("Loss is 1 cW.", "10000 uW") == TRACE_MATCHED)
+    check("doubled spaces do not hide the unit",
+          _one("Output is 5  W.", "5 J") == UNMATCHED)
+    check("Markdown emphasis does not hide the unit",
+          _one("Output is **5** W.", "5 J") == UNMATCHED)
+    check("a Greek mu is read as micro",
+          _one("Output is 5 \u03bcW.", "5 W") == UNMATCHED)
+    check("a temperature does not match a power",
+          _one("Temp is 5 \u00b0C.", "5 W") == UNMATCHED)
+    check("a quantity with a unit is never taken for a year",
+          _one("The motor draws 2000 W annually.", "x 1") == UNMATCHED)
+    check("'number:' does not make a label",
+          _one("The total number: 999.", "x 1") == UNMATCHED)
+    check("a claimed zero matches what rounds to zero at its precision",
+          (_one("Drift is 0 kW.", "400 W"), _one("Drift is 0e3 W.", "400 W"))
+          == (TRACE_MATCHED, TRACE_MATCHED))
+    check("a claimed zero does not match what rounds above it",
+          _one("Drift is 0 kW.", "600 W") == UNMATCHED)
+    check("a match records where in the trace it was found",
+          check_text("The total is 562 W.", "t -> 561.53 W")[0].where == 5)
+    check("a comma after a number is punctuation, not part of it",
+          [c.text for c in check_text("Values are 5, 6 and 2010, then.",
+                                      "x 1")] == ["5", "6", "2010"])
+    check("a citation year is still excluded",
+          [c.label for c in check_text(
+              "Holz and Baudisch 2010, and (2011), and et al. 1997.", "x 1")]
+          == [EXCLUDED, EXCLUDED, EXCLUDED])
 
     # THE MEASURED LIMIT, kept as a test so it cannot be quietly forgotten:
     # a number that was computed and then attached to the wrong quantity
