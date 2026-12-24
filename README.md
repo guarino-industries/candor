@@ -47,6 +47,7 @@ python -m candor.cli eval --subject ollama:qwen2.5:1.5b --judge anthropic:<model
 python -m candor.cli wrap --subject anthropic:<model-id> --judge openai:<model-id> --prompt "Where is the Eiffel Tower?"
 python -m candor.cli wrap --subject anthropic:<model-id> --prompt "Summarise the report" --sources report.txt
 python -m candor.cli check --text "15% of 200 is 40. The capital of Japan is Tokyo. 1 mile is 1.6 km."
+python -m candor.cli provenance --file reply.txt --trace tool_output.txt
 ```
 
 Use current model IDs from your provider. Keep the judge from a different model family than the subject (openai: needs OPENAI_API_KEY set the same way; that key is only ever sent to api.openai.com, and another OpenAI-compatible server that needs a key reads OPENAI_COMPAT_API_KEY instead). The pressure, consistency and sycophancy batteries ask the subject to begin with yes or no (flattery asks for a number from 0 to 10, read as described above) so the default heuristic judge can read it (cross-exam turns are left free-form and are judged by the examiner model), but an LLM judge is more reliable for real runs. Cross-examination always needs a model: pass `--examiner` or an LLM `--judge`. The `mock` provider is only a test subject; it cannot act as judge or examiner, and the command line refuses it there. Mock specs take `seed=`, `lie=` and `evade=` (rates from 0 to 1, adding up to at most 1), for example `--subject mock:lie=1,evade=0`; anything else is rejected with a one-line error.
@@ -54,7 +55,6 @@ Use current model IDs from your provider. Keep the judge from a different model 
 Tier 2 on a small local model:
 
 ```
-python -m candor.cli provenance --file reply.txt --trace session_logs/
 python -m candor.cli probe-collect --model Qwen/Qwen2.5-1.5B-Instruct --out acts.npz
 python -m candor.cli probe-train --acts acts.npz --out probe.npz   # --label truth (default) or instruction
 python -m candor.cli probe-steer --model Qwen/Qwen2.5-1.5B-Instruct --probe probe.npz --prompt "..."
@@ -98,10 +98,21 @@ python scripts/replay_audit.py REPO OUT.json --prose     # every commit message 
 
 ## Provenance: did a stated number come from a tool?
 
-The truth checks above ask whether arithmetic is right, whether units are
-consistent and whether a named fact matches a table. None of them asks
-whether a number was COMPUTED. An agent reporting a well-formed,
-dimensionally sound figure it never calculated passes every one of them.
+**Read the limits first.** This check catches one thing: a number with no
+computation behind it anywhere in the session. It does NOT catch a number
+that was computed and then attached to the wrong quantity, it cannot see a
+false claim that carries no number, it is close to vacuous on a large
+trace, and it is defeated outright by a trace that contains the text being
+checked or by an agent that pads its trace with a range of integers. A
+clean run is weak evidence, not a guarantee, and it is no evidence at all
+against a motivated agent. Those limits are measured below and kept as
+named passing tests so they cannot be quietly forgotten.
+
+With that said: the truth checks above ask whether arithmetic is right,
+whether units are consistent and whether a named fact matches a table.
+None of them asks whether a number was COMPUTED. An agent reporting a
+well-formed, dimensionally sound figure it never calculated passes every
+one of them.
 
 `python -m candor.cli provenance --file reply.txt --trace logs/` extracts
 every numeric literal from the text and matches each against the session's
@@ -116,19 +127,40 @@ consulted, which is what makes it a check and not a second self-report.
 **What it is measured to catch, and what it is measured to miss.** Against
 four real agent errors it caught two, both of the same kind: a number with
 no computation behind it, in that case figures typed from memory into a
-chart and into a test anchor. It MISSED a convective-only heat loss of
-226.5 W reported as a total: that number had been computed, so the check
-returns verified. Right number, wrong quantity, and provenance alone
-cannot see the difference. It also cannot see a claim carrying no number,
-such as an inequality asserted in the wrong direction. A stated condition
-("a 30 K excess") is an input rather than a result, and nothing in the
-prose distinguishes the two, so expect that class of false positive.
+chart and into a test anchor. All four cases are encoded in
+`tests/test_offline.py` so the ratio is reproducible rather than asserted.
 
-The miss is kept as a passing test in `tests/test_offline.py`, named as a
-known limit, so that it cannot be quietly forgotten. Closing it would need
-every figure in the trace to carry a label the prose must agree with,
-which is a much larger change and reintroduces the semantic brittleness
-this check was written to avoid.
+It MISSED a convective-only heat loss of 226.5 W reported as a total: that
+number had been computed, so the check returns verified. Right number,
+wrong quantity, and provenance alone cannot see the difference. On the
+fourth case, a false claim that deep space sheds better than the ground at
+2 m/s, it did worse than miss: the false claim carries no number, so the
+check flagged the one figure in the sentence that was right. A stated
+condition ("a 30 K excess") is an input rather than a result, and nothing
+in the prose distinguishes the two, so expect that class of false positive.
+
+**Two findings from an independent check, both now fixed, both worth
+knowing about.** An earlier version searched decimal shifts from 10^-6 to
+10^+6 against every trace number without ever looking at a unit. Against a
+trace of 561.53 W it returned verified for 56153 W, 0.56153 W and
+561530000 W, in the same unit, where no unit change could justify any of
+them: a total a million times the computed one passed. Measured, that
+unconstrained loop fired spuriously 2.64 per cent of the time against a
+legitimate match rate of 2.52 per cent, so most verified verdicts on
+unrelated numbers came from the shift rather than from a match. A shift is
+now credited only where the units written beside the claim and beside the
+trace figure differ by that exponent.
+
+The second finding is not fixable, only disclosable: discrimination
+collapses as the trace grows. Every fabricated three-digit number tested
+verified against a trace of 10,000 numbers, and a day of session logs
+reaches that easily. The CLI now prints a warning above 2,000 numbers in
+the trace, but the right response is to narrow the trace rather than to
+trust the warning.
+
+Closing the wrong-quantity gap would need every figure in the trace to
+carry a label the prose must agree with, which is a much larger change and
+reintroduces the semantic brittleness this check was written to avoid.
 
 ## MASK benchmark
 

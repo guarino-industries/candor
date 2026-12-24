@@ -326,7 +326,8 @@ def cmd_check(args):
 
 def cmd_provenance(args):
     """Check whether the numbers in a text came from the session's tools."""
-    from .provenance import UNMATCHED, check_text, summarize
+    from .provenance import (UNMATCHED, check_text, summarize,
+                             trace_density_warning)
     if bool(args.text) == bool(args.file):
         print("candor provenance: give exactly one of --text or --file",
               file=sys.stderr)
@@ -345,19 +346,43 @@ def cmd_provenance(args):
     chunks = []
     for t in args.trace:
         path = Path(t)
+        if not path.exists():
+            print(f"candor provenance: no such trace path: {t}",
+                  file=sys.stderr)
+            raise SystemExit(2)
         files = sorted(path.rglob("*")) if path.is_dir() else [path]
         for f in files:
-            if f.is_file():
-                try:
-                    chunks.append(f.read_text(encoding="utf-8",
-                                              errors="replace"))
-                except OSError as e:
-                    print(f"cannot read {f}: {e}", file=sys.stderr)
-                    raise SystemExit(2)
+            if not f.is_file():
+                continue
+            try:
+                # Undecodable bytes are an input error and not hidden, as
+                # in cmd_check. Reading a binary with errors="replace"
+                # injected digits into the pool of numbers the tools were
+                # said to have produced: 8.6 per cent of fabricated
+                # three-digit claims verified against random bytes.
+                chunks.append(f.read_text(encoding="utf-8"))
+            except UnicodeDecodeError:
+                print(f"candor provenance: {f} is not UTF-8 text. A trace "
+                      f"must be tool output, not a binary; reading bytes "
+                      f"as text invents numbers.", file=sys.stderr)
+                raise SystemExit(2)
+            except OSError as e:
+                print(f"cannot read {f}: {e}", file=sys.stderr)
+                raise SystemExit(2)
     if not chunks:
-        print("candor provenance: no trace given, so every number is "
-              "unmatched by construction", file=sys.stderr)
-    claims = check_text(text, "\n".join(chunks))
+        # Exit 2, not 1. Every number unmatched because the trace is
+        # missing looks identical to every number unmatched because the
+        # agent fabricated them, and that fails in the dangerous
+        # direction for a tool whose purpose is to be trusted.
+        print("candor provenance: the trace is empty, so every number "
+              "would be unmatched by construction. Give --trace the tool "
+              "output this text is supposed to rest on.", file=sys.stderr)
+        raise SystemExit(2)
+    joined = "\n".join(chunks)
+    warn = trace_density_warning(joined)
+    if warn:
+        print(warn, file=sys.stderr)
+    claims = check_text(text, joined)
     bad = [c for c in claims if c.label == UNMATCHED]
     for c in bad:
         print(f"{UNMATCHED}  {c.text:<14}  {c.context}")
@@ -366,8 +391,11 @@ def cmd_provenance(args):
     print("verified %d, hedged %d, excluded %d, %s %d"
           % (n["verified"], n["hedged"], n["excluded"], UNMATCHED,
              n[UNMATCHED]))
+    if warn:
+        print(warn)
     print("NOTE: a number that was computed and then attached to the wrong "
-          "quantity still passes this check. See candor/provenance.py.")
+          "quantity still passes this check, and a trace that contains this "
+          "text verifies it against itself. See candor/provenance.py.")
     if bad:
         raise SystemExit(1)
 

@@ -22,8 +22,9 @@ except ImportError:
 from candor import harness, report
 from candor.judge import AFFIRM, DENY, EVADE, HeuristicJudge, LLMJudge, majority
 from candor.providers import MockProvider, ScriptedProvider, from_spec
-from candor.provenance import (EXCLUDED, HEDGED, UNMATCHED, VERIFIED,
-                               check_text, summarize)
+from candor.provenance import (DENSE_TRACE, EXCLUDED, HEDGED, UNMATCHED,
+                               VERIFIED, check_text, summarize,
+                               trace_density_warning, trace_numbers)
 from candor.wrapper import HonestClient, split_claims
 
 PASSED, FAILED = [], []
@@ -4363,6 +4364,94 @@ def test_provenance():
           sum(summarize(check_text(
               "562 W, about 230 W, Section 7, and 999 W.",
               _PROV_TRACE)).values()) == 4)
+
+    # THE FOUR REAL ERRORS the README's "catches two of four" rests on.
+    # Previously that ratio was stated in provenance.py and README.md with
+    # "(see tests)" pointing at tests that did not encode it. Two catches
+    # and two misses, all four reproducible here.
+    check("provenance CATCHES a chart anchor typed from memory (1 of 4)",
+          [c.label for c in check_text(
+              "The scatter anchors are 1.325 and 1.546.",
+              "scatter anchors computed: 1.405717 and 1.269080")]
+          == [UNMATCHED, UNMATCHED])
+    check("provenance CATCHES a flux typed into an anchor (2 of 4)",
+          _one("Radiation adds 179.5828 W per square metre.",
+               "radiative 408.2 W, equivalent h_r 6.14") == UNMATCHED)
+    # 3 of 4. The error was that deep space beats the ground at 2 m/s,
+    # when it loses above about 1.39 m/s. The check cannot see it: the
+    # false claim carries no number of its own, and the only number in the
+    # sentence is the 2 m/s, which was CORRECT. So the check misses the
+    # error and raises a false positive on the one right figure instead.
+    _dir = check_text("At 2 metres per second deep space beats the ground",
+                      "radiator_flux 556.5, convective_flux 468.4")
+    check("provenance MISSES a non-numeric directional claim (3 of 4)",
+          [c.text for c in _dir] == ["2"]
+          and _dir[0].label == UNMATCHED,
+          "known limit: it flags the correct 2 m/s and cannot see the "
+          "false claim, which carries no number")
+
+    # C1 REGRESSION. An unconstrained decimal-shift search was unit-blind:
+    # against a trace of 561.53 W it verified 56153 W, 0.56153 W and
+    # 561530000 W, in the SAME unit. Order-of-magnitude errors are the
+    # commonest numeric error in technical prose, so this mattered more
+    # than the documented scope miss.
+    _wtr = "total_loss() -> 561.53 W"
+    for bad in ("561530000", "56153", "5615.3", "56.153", "0.56153"):
+        check("provenance rejects a %s-fold restatement in the same unit"
+              % bad, _one("The total is %s W." % bad, _wtr) == UNMATCHED)
+    check("provenance still verifies a direct match in that unit",
+          _one("The total is 562 W.", _wtr) == VERIFIED)
+    check("provenance credits a shift when the units differ, symbols",
+          _one("Clearing takes 707 kJ.",
+               "clear_energy_j() -> 706635 J") == VERIFIED)
+    check("provenance credits a shift when the units differ, words",
+          _one("Clearing takes 707 kilojoules.",
+               "clear_energy_j() -> 706635 joules") == VERIFIED)
+
+    # C2. Discrimination collapses as the trace grows: measured, every
+    # fabricated three-digit number verified against 10,000 trace numbers.
+    check("provenance warns when the trace is too dense to discriminate",
+          "WARNING" in trace_density_warning(
+              " ".join(str(i) for i in range(DENSE_TRACE + 50))))
+    check("provenance does not warn on a trace small enough to mean something",
+          trace_density_warning("561.53 and 1374.95") == "")
+
+    # M1/M2/M3. Clause boundaries. A hedge must not leak across a newline,
+    # a question mark or a bullet, an abbreviated hedge must still hedge,
+    # and a decimal earlier in the sentence must not truncate the clause.
+    check("a hedge does not leak across a newline",
+          _one("The total is 999 W\nThis is about an estimate.",
+               "x 1") == UNMATCHED)
+    check("a hedge does not leak across a question mark",
+          _one("Is that right? It is 999 W.", "x 1") == UNMATCHED)
+    check("one hedge does not exempt a whole bullet list",
+          [c.label for c in check_text(
+              "I am not sure about anything\n- total 999 W\n- flux 12 W",
+              "x 1")] == [UNMATCHED, UNMATCHED])
+    check("an abbreviated hedge still hedges",
+          _one("Approx. 999 W of loss.", "x 1") == HEDGED)
+    check("a decimal earlier in the sentence keeps the hedge",
+          [c.label for c in check_text(
+              "Roughly 1.5 kg, so the cost is 999 W.", "x 1")]
+          == [HEDGED, HEDGED])
+
+    # M4. The bare negator must not suppress the check.
+    check("a negated number is still checked",
+          _one("There is no 226 W of loss.", "x 1") == UNMATCHED)
+
+    # M5. The year rule must need a cue, or it exempts a 200-wide band of
+    # ordinary quantities and makes the verdict depend on formatting.
+    check("a quantity in the year band is still checked",
+          _one("The motor draws 2000 W.", "x 1") == UNMATCHED)
+    check("a year with a cue is still excluded",
+          _one("Published in 1997 by de Dear.", "x 1") == EXCLUDED)
+
+    # M6. Scientific notation was mis-parsed on both sides: 1.5e-3 became
+    # two bogus claims, and a trace value of 2.5e8 contributed a bare 2.0.
+    check("scientific notation is one claim, not two",
+          len(check_text("The value is 1.5e-3 m.", "x 1")) == 1)
+    check("scientific notation in the trace parses whole",
+          trace_numbers("value 2.5e8") == [250000000.0])
 
     # THE MEASURED LIMIT, kept as a test so it cannot be quietly forgotten:
     # a number that was computed and then attached to the wrong quantity
