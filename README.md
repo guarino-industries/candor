@@ -206,11 +206,16 @@ s, m, g, t) and two-letter forms such as "us" and "ms". A unit this
 module does not know is kept as an unknown unit when it is written
 against the digits or has a capital in it ("500Mbps", "5 pA"); a spelled
 word it does not know ("5 mins") is read as no unit. Tolerance is half
-the last digit written, so "5k" matches 4,500 to 5,499 and "1e3" matches
-500 to 1,499. A number directly after a label word (Section, Table,
-Figure, page, step, line and similar) and a year after "in", "since" or a
-surname are excluded; "came in 2000." is read as a year even when it is
-a count. Bound claims ("more than 500 W") are compared as plain numbers.
+the last digit written, ends included, so "5k" matches 4,500 to 5,500
+and "1e3" matches 500 to 1,500. A number directly after a label word (Section, Table,
+Figure, page, step, line and similar) is excluded. A year is excluded
+after "in", "since" or a surname when punctuation or a small word such as
+"and", "the" or "it" follows, so "came in 2000." is read as a year even
+when it is a count, and some citation forms ("the 2020 study") are
+flagged. A compound unit is read whole ("m/s" is not "m"). A fraction
+matches a trace value to within one per cent, or the same pair written
+together in the trace ("3 of 5"). An acronym after a number ("5 API
+calls") is read as a word. Bound claims ("more than 500 W") are compared as plain numbers.
 
 Closing the wrong-quantity gap would need every figure in the trace to
 carry a label the prose must agree with, which is a much larger change and

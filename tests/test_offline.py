@@ -4749,6 +4749,48 @@ def test_provenance():
           _one("It is 777 W.", " ".join(str(i) for i in range(1000)))
           == TRACE_MATCHED)
 
+    # From the follow-up check of 0990b99. The first two were regressions
+    # from that commit's own fixes.
+    check("two unrelated trace numbers do not make a fraction",
+          (_one("It is 1/2", "exit 1\nline 2"),
+           _one("It is 7/8", "8 files, 7 W"), _one("It is 5/0", "5 0"))
+          == (UNMATCHED, UNMATCHED, UNMATCHED))
+    check("the same pair written in the trace does",
+          (_one("Got 3/5 pass", "passed 3 of 5"), _one("Got 3/5 pass", "3/5 ok"))
+          == (TRACE_MATCHED, TRACE_MATCHED))
+    check("a small fraction does not match every small number",
+          (_one("It is 1/500", "0.0001"), _one("It is 1/1000", "0.004"),
+           _one("It is 3/4", "0.75 W")) == (UNMATCHED, UNMATCHED, TRACE_MATCHED))
+    for unit in ("Nm", "Sv", "Bq", "T", "fps", "ps", "px", "pt", "GiB", "TB",
+                 "hrs", "secs"):
+        check("5 %s does not match 5 W" % unit,
+              _one("It is 5 %s" % unit, "5 W") == UNMATCHED)
+    check("an acronym after a number is a word, not a unit",
+          ([c.label for c in check_text("We saw 5 AND then 6", "5 W 6 W")],
+           _one("There are 5 API calls", "calls: 5 ms"))
+          == ([TRACE_MATCHED, TRACE_MATCHED], TRACE_MATCHED))
+    check("16G and 512D are quantities; 3D is a word",
+          ([c.label for c in check_text("It used 16G and 512D vectors", "x 1")],
+           check_text("a 3D model", "x 1")) == ([UNMATCHED, UNMATCHED], []))
+    check("a digit with a superscript or fraction sign is reported",
+          (_one("It is 5\u00b2", "x 5"), _one("It is 5\u00bd W", "x 5"))
+          == (UNMATCHED, UNMATCHED))
+    check("a compound unit is not its first symbol",
+          (_one("It is 5 m/s", "5 m"), _one("It is 5 W/m2", "5 W"))
+          == (UNMATCHED, UNMATCHED))
+    check("compound units agree across spellings",
+          (_one("It is 5 W/m\u00b2", "5 W/m^2"),
+           _one("It is 5 m/s", "v 5 metres per second"),
+           _one("Speed 5 km/h", "v 5000 m/h"))
+          == (TRACE_MATCHED, TRACE_MATCHED, TRACE_MATCHED))
+    check("strikethrough is not a tilde hedge",
+          (_one("It is ~~old~~ 600 W", "x 1"), _one("It is ~600 W", "x 1"))
+          == (UNMATCHED, HEDGED))
+    check("common citation forms are excluded",
+          ({c.label for c in check_text(
+              "Smith (2020) found it. See (Jones, 2019; others).", "x 1")}
+           == {EXCLUDED}))
+
     # THE MEASURED LIMIT, kept as a test so it cannot be quietly forgotten:
     # a number that was computed and then attached to the wrong quantity
     # passes. 226.4689 is a real convective-only figure; reporting it as a
