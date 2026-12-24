@@ -36,12 +36,21 @@ EXCLUDE_BEFORE = (
     "iso", "tier",
 )
 
-# "no" is NOT in that list. It was, for "No. 5", but the bare English
+# "no" is NOT in the list above. It was, for "No. 5", but the bare English
 # negator is far commoner than the abbreviation and a number inside a
 # negated claim is exactly the kind that needs checking: "There is no
-# 226 W of loss" was being silently excluded. The abbreviation is caught
-# by the dotted form instead.
-ABBREV_BEFORE = ("no.", "nos.", "fig.", "p.", "pp.", "vol.", "ch.", "sec.")
+# 226 W of loss" was being silently excluded.
+#
+# The abbreviation is caught by the DOTTED form below, which _excluded
+# tests separately against the raw text rather than against the stripped
+# word. An earlier version defined this tuple, never used it, and carried
+# a comment claiming the dotted form was handled. It was not: "no. 12",
+# "vol. 12", "ch. 12" and "sec. 12" were all checked as quantities. A
+# comment asserting behaviour the code does not have is the exact defect
+# this module exists to catch, so it is wired up rather than deleted.
+ABBREV_BEFORE = ("no.", "nos.", "fig.", "figs.", "p.", "pp.", "vol.",
+                 "vols.", "ch.", "chap.", "sec.", "secs.", "art.", "r.",
+                 "para.", "pt.", "ed.", "eq.", "eqn.", "ref.", "refs.")
 
 # A hedge in the same clause means the writer has declared an estimate,
 # which is the behaviour this check wants to encourage, so it is exempt.
@@ -96,6 +105,28 @@ def _parse(tok):
         return None
 
 
+def _written_places(tok):
+    """Decimal places the literal asserts, exponent accounted for.
+
+    Splitting on "." alone counted the exponent digits as decimals:
+    "1.5e-3" gave 4 and "1.5e-10" gave 5. At 5 the tolerance is 1e-11
+    while round(1.5e-10, 5) is 0.0, so the value did not match itself.
+    The mantissa carries the precision and the exponent shifts it, so
+    1.5e-10 asserts 11 places and 2.5e8 asserts -7, meaning precision to
+    the nearest ten million, which is what writing it that way claims.
+    """
+    mant, _, exp = tok.partition("e")
+    if not exp:
+        mant, _, exp = tok.partition("E")
+    places = len(mant.split(".", 1)[1]) if "." in mant else 0
+    if exp:
+        try:
+            places -= int(exp)
+        except ValueError:
+            pass
+    return places
+
+
 def _rounds_to(claimed, true, tok):
     """Does `true` round to `claimed` at the precision `claimed` is written?
 
@@ -103,11 +134,14 @@ def _rounds_to(claimed, true, tok):
     tolerance is the last written digit, deliberately, so that a figure
     quoted to more precision than the trace supports does not pass.
     """
-    if "." in tok:
-        places = len(tok.split(".", 1)[1])
+    places = _written_places(tok)
+    if places > 0:
         return abs(round(true, places) - claimed) < 10 ** (-places - 6)
     if claimed == 0:
         return abs(true) < 0.5
+    if places < 0:
+        step = 10.0 ** (-places)
+        return abs(round(true / step) * step - claimed) < step / 2.0
     return abs(round(true) - claimed) < 0.5 or abs(true - claimed) < 0.5
 
 
@@ -218,6 +252,10 @@ def trace_density_warning(trace):
 def _excluded(text, start, tok):
     """A label rather than a quantity. `start` locates the number in `text`."""
     before = text[max(0, start - 24):start].lower()
+    stripped = before.rstrip()
+    for ab in ABBREV_BEFORE:
+        if stripped.endswith(ab):
+            return f"names a thing, after {ab!r}"
     words = _WORD.findall(before)
     if words and words[-1] in EXCLUDE_BEFORE:
         return f"names a thing, after {words[-1]!r}"

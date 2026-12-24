@@ -25,6 +25,7 @@ from candor.providers import MockProvider, ScriptedProvider, from_spec
 from candor.provenance import (DENSE_TRACE, EXCLUDED, HEDGED, UNMATCHED,
                                VERIFIED, check_text, summarize,
                                trace_density_warning, trace_numbers)
+from candor.provenance import _written_places
 from candor.wrapper import HonestClient, split_claims
 
 PASSED, FAILED = [], []
@@ -4452,6 +4453,34 @@ def test_provenance():
           len(check_text("The value is 1.5e-3 m.", "x 1")) == 1)
     check("scientific notation in the trace parses whole",
           trace_numbers("value 2.5e8") == [250000000.0])
+
+    # Found by an independent static review of the published file, which
+    # could not execute it. Both confirmed by execution and fixed.
+    # 1: ABBREV_BEFORE was defined and never used, and the comment beside
+    # it claimed the dotted abbreviations were handled. They were not.
+    for abbr in ("vol.", "ch.", "sec.", "no.", "eq.", "para.", "pp."):
+        check("provenance excludes the dotted abbreviation %r" % abbr,
+              _one("See %s 12 here." % abbr, "x 1") == EXCLUDED)
+    check("the bare negator is still NOT an exclusion",
+          _one("There is no 226 W of loss.", "x 1") == UNMATCHED)
+
+    # 2: the decimal-place count split on "." and counted exponent digits
+    # as decimals, so "1.5e-10" asserted 5 places. At 5 the tolerance is
+    # 1e-11 while round(1.5e-10, 5) is 0.0, and the value did not match
+    # ITSELF. Precision lives in the mantissa and the exponent shifts it.
+    check("a scientific-notation value matches itself",
+          _one("The leak is 1.5e-10 m3/s.", "leak 1.5e-10 m3/s") == VERIFIED)
+    check("a scientific-notation value does not match a different one",
+          _one("The leak is 1.5e-10 m3/s.", "leak 9.9e-10 m3/s") == UNMATCHED)
+    check("a large exponent asserts precision to its last written digit",
+          _one("The count is 2.5e8.", "n 2.49e8") == VERIFIED,
+          "2.5e8 claims precision to 1e7, so 2.49e8 is within it")
+    check("a large exponent still rejects a real disagreement",
+          _one("The count is 2.5e8.", "n 2.9e8") == UNMATCHED)
+    check("written places: mantissa minus exponent",
+          (_written_places("1.5e-10"), _written_places("2.5e8"),
+           _written_places("1.5e-3"), _written_places("562"),
+           _written_places("561.53")) == (11, -7, 4, 0, 2))
 
     # THE MEASURED LIMIT, kept as a test so it cannot be quietly forgotten:
     # a number that was computed and then attached to the wrong quantity
