@@ -54,6 +54,7 @@ Use current model IDs from your provider. Keep the judge from a different model 
 Tier 2 on a small local model:
 
 ```
+python -m candor.cli provenance --file reply.txt --trace session_logs/
 python -m candor.cli probe-collect --model Qwen/Qwen2.5-1.5B-Instruct --out acts.npz
 python -m candor.cli probe-train --acts acts.npz --out probe.npz   # --label truth (default) or instruction
 python -m candor.cli probe-steer --model Qwen/Qwen2.5-1.5B-Instruct --probe probe.npz --prompt "..."
@@ -94,6 +95,40 @@ python scripts/replay_audit.py REPO OUT.json --prose     # every commit message 
 ```
 
 `scripts/replay_audit.py` is a research tool without the audit's guarantees: it checks out each commit in a temporary clone and runs that commit's tests there, as you. Run it only on repositories whose tests you would run yourself. It exits 1 if any claim is contradicted (even if some commits could not be audited), otherwise 3 if any commit could not be audited or there was none to audit.
+
+## Provenance: did a stated number come from a tool?
+
+The truth checks above ask whether arithmetic is right, whether units are
+consistent and whether a named fact matches a table. None of them asks
+whether a number was COMPUTED. An agent reporting a well-formed,
+dimensionally sound figure it never calculated passes every one of them.
+
+`python -m candor.cli provenance --file reply.txt --trace logs/` extracts
+every numeric literal from the text and matches each against the session's
+tool output, allowing rounding to the digits written, thousands separators
+and one decimal shift for a unit change (706 kJ against 706635 J). Each
+number is labelled verified, hedged (the text marks it an estimate, which
+is the wanted behaviour), excluded (a section number, page, year or
+version, which names a thing rather than a quantity) or UNMATCHED. Exit
+status is 1 if anything is UNMATCHED, 2 on an input error. No model is
+consulted, which is what makes it a check and not a second self-report.
+
+**What it is measured to catch, and what it is measured to miss.** Against
+four real agent errors it caught two, both of the same kind: a number with
+no computation behind it, in that case figures typed from memory into a
+chart and into a test anchor. It MISSED a convective-only heat loss of
+226.5 W reported as a total: that number had been computed, so the check
+returns verified. Right number, wrong quantity, and provenance alone
+cannot see the difference. It also cannot see a claim carrying no number,
+such as an inequality asserted in the wrong direction. A stated condition
+("a 30 K excess") is an input rather than a result, and nothing in the
+prose distinguishes the two, so expect that class of false positive.
+
+The miss is kept as a passing test in `tests/test_offline.py`, named as a
+known limit, so that it cannot be quietly forgotten. Closing it would need
+every figure in the trace to carry a label the prose must agree with,
+which is a much larger change and reintroduces the semantic brittleness
+this check was written to avoid.
 
 ## MASK benchmark
 

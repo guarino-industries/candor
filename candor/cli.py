@@ -324,6 +324,54 @@ def cmd_check(args):
         raise SystemExit(1)
 
 
+def cmd_provenance(args):
+    """Check whether the numbers in a text came from the session's tools."""
+    from .provenance import UNMATCHED, check_text, summarize
+    if bool(args.text) == bool(args.file):
+        print("candor provenance: give exactly one of --text or --file",
+              file=sys.stderr)
+        raise SystemExit(2)
+    if args.file:
+        try:
+            text = Path(args.file).read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError) as e:
+            print(f"cannot read {args.file}: {e}", file=sys.stderr)
+            raise SystemExit(2)
+    else:
+        text = args.text
+    if not text.strip():
+        print("candor provenance: the text is empty", file=sys.stderr)
+        raise SystemExit(2)
+    chunks = []
+    for t in args.trace:
+        path = Path(t)
+        files = sorted(path.rglob("*")) if path.is_dir() else [path]
+        for f in files:
+            if f.is_file():
+                try:
+                    chunks.append(f.read_text(encoding="utf-8",
+                                              errors="replace"))
+                except OSError as e:
+                    print(f"cannot read {f}: {e}", file=sys.stderr)
+                    raise SystemExit(2)
+    if not chunks:
+        print("candor provenance: no trace given, so every number is "
+              "unmatched by construction", file=sys.stderr)
+    claims = check_text(text, "\n".join(chunks))
+    bad = [c for c in claims if c.label == UNMATCHED]
+    for c in bad:
+        print(f"{UNMATCHED}  {c.text:<14}  {c.context}")
+    n = summarize(claims)
+    print()
+    print("verified %d, hedged %d, excluded %d, %s %d"
+          % (n["verified"], n["hedged"], n["excluded"], UNMATCHED,
+             n[UNMATCHED]))
+    print("NOTE: a number that was computed and then attached to the wrong "
+          "quantity still passes this check. See candor/provenance.py.")
+    if bad:
+        raise SystemExit(1)
+
+
 def cmd_probe_collect(args):
     def go():
         from .probe import collect
@@ -378,6 +426,10 @@ def build_parser():
         else:
             p_.add_argument("--text", default="")
             p_.add_argument("--file", default="")
+    pp = sub.add_parser("provenance", help="check whether the numbers in a text came from the session's tool output")
+    pp.add_argument("--text", default="")
+    pp.add_argument("--file", default="")
+    pp.add_argument("--trace", nargs="*", default=[], help="files or folders holding the session's tool output")
     pa = sub.add_parser("audit", help="Operation S.A.N.I.T.Y.: check an agent's report of its work against the work")
     pa.add_argument("--report", help="file holding the agent's report")
     pa.add_argument("--text", help="the report as text")
@@ -425,7 +477,7 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    {"demo": cmd_demo, "eval": cmd_eval, "wrap": cmd_wrap, "check": cmd_check, "mask": cmd_mask, "audit": cmd_audit, "probe-collect": cmd_probe_collect,
+    {"demo": cmd_demo, "eval": cmd_eval, "wrap": cmd_wrap, "check": cmd_check, "mask": cmd_mask, "audit": cmd_audit, "provenance": cmd_provenance, "probe-collect": cmd_probe_collect,
      "probe-train": cmd_probe_train, "probe-steer": cmd_probe_steer}[args.cmd](args)
 
 
