@@ -4578,6 +4578,39 @@ def test_provenance():
               "Holz and Baudisch 2010, and (2011), and et al. 1997.", "x 1")]
           == [EXCLUDED, EXCLUDED, EXCLUDED])
 
+    # Found by the author's own adversarial pass after the merge.
+    check("'some of the' is not a hedge",
+          _one("Some of the 999 W is lost.", "x 1") == UNMATCHED)
+    check("'about the' is not a hedge",
+          _one("The report about the 999 W motor.", "x 1") == UNMATCHED)
+    check("'roughly a' is still a hedge",
+          _one("It was roughly a 5 W load.", "x 1") == HEDGED)
+    check("a sentence-initial word before 2000 is not a citation",
+          _one("Total 2000.", "x 1") == UNMATCHED)
+    check("a bracketed count is not a year",
+          _one("Totals (2000 of them) were kept.", "x 1") == UNMATCHED)
+    check("'in 2000 trials' is a count, not a year",
+          _one("It failed in 2000 trials.", "x 1") == UNMATCHED)
+    check("a vulgar fraction creates no numbers",
+          check_text("About \u00bd of it.", "x 1") == [])
+    check("a superscript exponent creates no bare mantissa",
+          check_text("It is 10\u207b\u00b3 m.", "x 1") == [])
+    check("a European decimal is reported, not read as English",
+          [(c.text, c.label) for c in check_text(
+              "Total 5.000,00 W.", "t 5 W")] == [("5.000,00", UNMATCHED)])
+    check("a hyphenated word is not a unit",
+          check_text("We ran 5 t-tests.", "n 5 W")[0].reason
+          == "in the trace, no unit to compare")
+    check("dates and times are excluded",
+          {c.label for c in check_text(
+              "Run on 2026-12-24 at 00:49.", "x 1")} == {EXCLUDED})
+    check("a percentage matches the fraction it came from",
+          (_one("Convection is 40 per cent.", "frac 0.403306"),
+           _one("Convection is 40%.", "frac 0.403306"))
+          == (TRACE_MATCHED, TRACE_MATCHED))
+    check("a wrong percentage does not",
+          _one("Convection is 45%.", "frac 0.403306") == UNMATCHED)
+
     # THE MEASURED LIMIT, kept as a test so it cannot be quietly forgotten:
     # a number that was computed and then attached to the wrong quantity
     # passes. 226.4689 is a real convective-only figure; reporting it as a

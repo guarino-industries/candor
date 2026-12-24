@@ -41,7 +41,12 @@ def normalize(text):
     doubled spaces each used to stop the sign or the unit being read, and
     the check then fell back to comparing bare digits.
     """
-    t = unicodedata.normalize("NFKC", text)
+    # NFKC is applied per character, and not to vulgar fractions or
+    # super/subscripts: applied wholesale it turned one "half" sign into
+    # the two numbers 1 and 2.
+    t = "".join(
+        c if (unicodedata.category(c) == "No" or "\u2070" <= c <= "\u209f")
+        else unicodedata.normalize("NFKC", c) for c in text)
     t = t.replace("\u2212", "-").replace("\u03bc", "u").replace("\u00b5", "u")
     t = re.sub(r"\*{2,}|`+", "", t)
     t = re.sub(r"(?<![\w*])[*_]+(?=[-.\d])|(?<=\d)[*_]+(?![\w*.])", "", t)
@@ -57,7 +62,7 @@ _BASES = ("mol", "min", "rpm", "ppm", "psi", "bar", "cal", "Wh", "Pa", "Hz",
           "eV", "dB", "lb", "ft", "°C", "°F", "%", "Ω", "W", "J", "g", "m",
           "s", "A", "V", "N", "L", "b", "B", "t", "K", "C", "F", "h")
 _SYM = (r"(k|M|G|m|u|c|n)?(" + "|".join(re.escape(b) for b in _BASES)
-        + r")(?![A-Za-z])")
+        + r")(?![A-Za-z]|-[A-Za-z])")
 _UNIT_AFTER = re.compile(r" ?" + _SYM)
 _WORD_PREFIX = {"nano": -9, "micro": -6, "milli": -3, "centi": -2, "": 0,
                 "kilo": 3, "mega": 6, "giga": 9}
@@ -66,7 +71,7 @@ _WORD_BASE = {"watt": "W", "joule": "J", "gram": "g", "meter": "m",
               "volt": "V", "newton": "N", "pascal": "Pa", "hertz": "Hz",
               "liter": "L", "litre": "L", "byte": "B", "bit": "b",
               "calorie": "cal", "tonne": "t", "hour": "h", "minute": "min",
-              "kelvin": "K", "percent": "%"}
+              "kelvin": "K", "percent": "%", "per cent": "%"}
 _UNIT_WORD_AFTER = re.compile(
     r" ?(nano|micro|milli|centi|kilo|mega|giga)?("
     + "|".join(sorted(_WORD_BASE, key=len, reverse=True))
@@ -97,8 +102,8 @@ def unit_after(text, end):
 # leading decimal point, optional exponent. It may run straight into a unit
 # ("5W") but not into any other letter ("3D", "h264").
 _NUM = re.compile(
-    r"(?<![\w.])(-?(?:\d+(?:,\d+)*(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)"
-    r"(?:(?![\w])|(?=" + _SYM + r"))")
+    r"(?<![\w.])(-?(?:\d+(?:,\d+)*(?:\.\d+)*(?:,\d+)?|\.\d+)(?:[eE][+-]?\d+)?)"
+    r"(?:(?![\w\u2070-\u209f])|(?=" + _SYM + r"))")
 _GROUPED = re.compile(r"-?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[eE][+-]?\d+)?$")
 MAX_EXPONENT = 400
 
@@ -112,6 +117,8 @@ def parse(tok):
     MAX_EXPONENT, which used to overflow and crash the check.
     """
     if "," in tok and not _GROUPED.match(tok):
+        return None
+    if tok.count(".") > 1:
         return None
     try:
         v = Decimal(tok.replace(",", ""))
@@ -202,6 +209,11 @@ def find_match(val, tok, cu, nums):
             continue
         if matches(val, tok, 0, t, 0):
             return t, pos, "in the trace, no unit to compare"
+    if cu is not None and cu[1] == "%":
+        # "40 per cent" for a computed 0.4033
+        for t, tu, pos in nums:
+            if tu is None and matches(val, tok, -2, t, 0):
+                return t, pos, "in the trace as a fraction"
     return None
 
 
@@ -228,7 +240,23 @@ _YEAR_BEFORE = re.compile(
     r"(?:\b(?:in|since|during|until|circa|year|published|copyright|dated"
     r"|founded|early|late|mid)[ -]|[(\[] ?|© ?|et al\.?,? "
     r"|\b(?:" + _MONTHS + r")\.? (?:\d{1,2},? )?)$", re.I)
-_NAME_BEFORE = re.compile(r"\b[A-Z][A-Za-z'-]+ $")
+# What may follow a year. "in 2000 trials" and "(2000 of them)" are counts.
+_YEAR_AFTER = re.compile(
+    r"[.,;:)\]]|$| (?:and|to|or|we|i|the|a|an|it|he|she|they|when|with|by"
+    r"|at|for|was|is|has|had|there)\b", re.I)
+# A surname before a year, mid-sentence only: "and Baudisch 2010,". At the
+# start of a sentence "Total 2000." was taken for a citation.
+_NAME_BEFORE = re.compile(r"[a-z,;] [A-Z][A-Za-z'-]+ $")
+
+
+_DATE_TIME = re.compile(
+    r"(?<![\w.])(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{2,4}"
+    r"|\d{1,2}:\d{2}(?::\d{2})?)(?![\w])")
+
+
+def date_time_spans(text):
+    """Character spans of ISO dates, slashed dates and clock times."""
+    return [m.span() for m in _DATE_TIME.finditer(text)]
 
 
 def excluded(text, start, end, tok):
@@ -246,7 +274,7 @@ def excluded(text, start, end, tok):
         word = m.group(1)
         if word in ABBREV_BEFORE or word in EXCLUDE_BEFORE:
             return f"names a thing, after {word!r}"
-    if _YEAR.fullmatch(tok):
+    if _YEAR.fullmatch(tok) and _YEAR_AFTER.match(text, end):
         if _YEAR_BEFORE.search(before):
             return "year"
         if _NAME_BEFORE.search(before) and re.match(r"[.,;)\]]|$", text[end:]):
@@ -264,14 +292,15 @@ HEDGES = (
     "estimate", "estimated", "order of", "on the order of", "ballpark",
     "nearly", "almost", "close to", "~", "guess", "unverified",
     "from memory", "i think", "probably", "may be", "might be",
-    "could be", "perhaps", "something like", "some",
+    "could be", "perhaps", "something like",
 )
 HEDGES_AFTER = ("or so", "or thereabouts", "thereabouts", "approx",
                 "approximately", "roughly", "give or take", "at a guess",
                 "estimated", "est", "ish")
-_FILLER = {"a", "an", "the", "is", "was", "are", "were", "be", "of", "at",
-           "to", "it", "its", "it's", "that", "this", "equal", "as", "just",
-           "only"}
+# No "the", "this" or "that": with them "the report about the 999 W motor"
+# read "about" as a hedge.
+_FILLER = {"a", "an", "is", "was", "are", "were", "be", "of", "at",
+           "to", "it", "it's", "equal", "as", "just", "only"}
 _HEDGE_END = [(h, re.compile(
     (r"(?<!\w)" if h[0].isalnum() else "") + re.escape(h)
     + r"\.?[ (:,]*$")) for h in sorted(HEDGES, key=len, reverse=True)]
@@ -343,6 +372,7 @@ def check_text(reply, trace):
     """Check every number in `reply` against the session `trace`."""
     reply = normalize(reply)
     nums = trace_numbers(trace, with_units=True)
+    spans = date_time_spans(reply)
     claims = []
     for m in _NUM.finditer(reply):
         tok = m.group(1)
@@ -357,6 +387,8 @@ def check_text(reply, trace):
                 ctx))
             continue
         why = excluded(reply, m.start(), m.end(), tok)
+        if not why and any(a <= m.start() < b for a, b in spans):
+            why = "part of a date or time"
         if why:
             claims.append(Claim(tok, val, EXCLUDED, why, ctx))
             continue

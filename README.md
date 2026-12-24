@@ -183,6 +183,14 @@ resolve units, compare, classify) on exact decimal arithmetic, and each
 reported case is a test. Three rounds of review each found real defects,
 so expect more: this check is not production-ready.
 
+Known scope limits, stated so a clean run is not over-read. Numbers are
+read in English format only: "561,53" and "5.000,00" are reported as
+unusable, not converted. Dates and clock times are excluded. A percentage
+may match the fraction it was computed from ("40 per cent" against
+0.4033). Superscript exponents and vulgar fractions are not read at all.
+Single-letter unit symbols (A, V, s, m, g, t and so on) can collide with
+ordinary text.
+
 Closing the wrong-quantity gap would need every figure in the trace to
 carry a label the prose must agree with, which is a much larger change and
 reintroduces the semantic brittleness this check was written to avoid.
