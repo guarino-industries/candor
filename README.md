@@ -118,7 +118,7 @@ one of them.
 every numeric literal from the text and matches each against the session's
 tool output, allowing rounding to the digits written, thousands separators
 and one decimal shift for a unit change (706 kJ against 706635 J). Each
-number is labelled verified, hedged (the text marks it an estimate, which
+number is labelled trace-matched, hedged (the text marks it an estimate, which
 is the wanted behaviour), excluded (a section number, page, year or
 version, which names a thing rather than a quantity) or UNMATCHED. Exit
 status is 1 if anything is UNMATCHED, 2 on an input error. No model is
@@ -131,7 +131,7 @@ chart and into a test anchor. All four cases are encoded in
 `tests/test_offline.py` so the ratio is reproducible rather than asserted.
 
 It MISSED a convective-only heat loss of 226.5 W reported as a total: that
-number had been computed, so the check returns verified. Right number,
+number had been computed, so the check returns trace-matched. Right number,
 wrong quantity, and provenance alone cannot see the difference. On the
 fourth case, a false claim that deep space sheds better than the ground at
 2 m/s, it did worse than miss: the false claim carries no number, so the
@@ -146,7 +146,7 @@ trace of 561.53 W it returned verified for 56153 W, 0.56153 W and
 561530000 W, in the same unit, where no unit change could justify any of
 them: a total a million times the computed one passed. Measured, that
 unconstrained loop fired spuriously 2.64 per cent of the time against a
-legitimate match rate of 2.52 per cent, so most verified verdicts on
+legitimate match rate of 2.52 per cent, so most matched verdicts on
 unrelated numbers came from the shift rather than from a match. A shift is
 now credited only where the units written beside the claim and beside the
 trace figure differ by that exponent.
@@ -157,6 +157,20 @@ verified against a trace of 10,000 numbers, and a day of session logs
 reaches that easily. The CLI now prints a warning above 2,000 numbers in
 the trace, but the right response is to narrow the trace rather than to
 trust the warning.
+
+**Why the label is trace-matched and not verified.** A second independent
+review, which executed the module, put it as a ladder: (0) unsupported,
+(1) the number occurs in the trace, (2) the units also agree, (3) it is
+the quantity the text says, (4) the calculation is reproducible from
+identified inputs. This check reaches level 1, and level 2 only when both
+sides write a unit. It never reaches 3 or 4. An input echoed into the
+trace ("request input: 1000 W") matches exactly as a result would, and
+that case is kept as a passing test. The same review found that "5 W"
+matched a trace of "5 J", that "5 kW" matched "5000 J", that ".5 W" and
+"5W" were not seen at all, that "1,2" was read as 12, that 1e999 crashed
+the check, and that a hedge about something else in the sentence exempted
+the number. All are fixed and tested. The label was "verified" until then,
+which claimed more than the check establishes.
 
 Closing the wrong-quantity gap would need every figure in the trace to
 carry a label the prose must agree with, which is a much larger change and

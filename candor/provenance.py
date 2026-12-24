@@ -22,7 +22,14 @@ from __future__ import annotations
 
 import re
 
-VERIFIED = "verified"
+# The label is TRACE_MATCHED and not "verified", on purpose. Finding a
+# number in the trace shows that it occurs there. It does not show that
+# the tool computed it (the trace also holds inputs, echoes and error
+# text), and it does not show that it is the quantity the prose attaches
+# it to. An earlier version called this "verified", which claimed more
+# than the check establishes; a reviewer pointed out that Candor should
+# be held to the standard it applies to the text it checks.
+TRACE_MATCHED = "trace-matched"
 HEDGED = "hedged"
 EXCLUDED = "excluded"
 UNMATCHED = "UNMATCHED"
@@ -61,7 +68,7 @@ HEDGES = (
     "from memory", "i think", "probably", "may be", "might be",
     "could be", "perhaps", "something like", "give or take",
     "order-of-magnitude", "rule of thumb", "back of envelope",
-    "back-of-envelope", "ballpark", "thereabouts",
+    "back-of-envelope", "ballpark", "thereabouts", "or so",
 )
 
 _YEAR = re.compile(r"(?:19|20)\d{2}")
@@ -75,9 +82,18 @@ YEAR_CUES = (
 # Scientific notation is matched explicitly. Without the exponent group,
 # "1.5e-3" split into the two bogus claims "1" and "3", and a trace value
 # of "2.5e8" contributed the bare value 2.0 to the pool of numbers the
-# tools were said to have produced.
+# tools were said to have produced. A leading decimal point (".5 W") and
+# a unit written hard against the digits ("5W") are matched too: both
+# were invisible to an earlier pattern, so a number written either way
+# escaped the check altogether.
+_UNIT_SYM = (r"(?:k|M|G|m|u|\u00b5|c|n)?"
+             r"(?:Pa|Hz|eV|bar|cal|W|J|g|m|s|A|V|N|L|b|B|t)")
 _NUM = re.compile(
-    r"(?<![\w.])(-?\d[\d,]*(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![\w])")
+    r"(?<![\w.])(-?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)"
+    r"(?:(?![\w])|(?=" + _UNIT_SYM + r"(?![A-Za-z])))")
+# Commas are accepted only as thousands separators in groups of three.
+# "1,2" used to be read as 12 and matched a trace value of 12.
+_GROUPED = re.compile(r"-?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[eE][+-]?\d+)?$")
 _WORD = re.compile(r"[a-z]+")
 
 
@@ -99,10 +115,21 @@ class Claim:
 
 
 def _parse(tok):
+    """The value of a literal, or None when it is not a usable number.
+
+    None covers a comma that is not a thousands separator ("1,2") and a
+    value that is not finite ("1e999"), which used to raise OverflowError
+    from inside the rounding test and take the whole check down.
+    """
+    if "," in tok and not _GROUPED.match(tok):
+        return None
     try:
-        return float(tok.replace(",", ""))
+        v = float(tok.replace(",", ""))
     except ValueError:
         return None
+    if v != v or v in (float("inf"), float("-inf")):
+        return None
+    return v
 
 
 def _written_places(tok):
@@ -145,78 +172,98 @@ def _rounds_to(claimed, true, tok):
     return abs(round(true) - claimed) < 0.5 or abs(true - claimed) < 0.5
 
 
-# Decimal shifts are allowed ONLY where a unit prefix could explain them,
-# and only at the exponents real prefixes use. An unconstrained shift
-# search is unit-blind: against a trace of 561.53 W it verifies 56153 W,
-# 0.56153 W and 561530000 W, in the SAME unit, where no unit change can
-# justify any of them. Order-of-magnitude errors are the commonest numeric
-# error in technical prose, so that behaviour made the check actively
-# misleading. Measured before this was narrowed: on mixed magnitudes the
-# shift loop fired spuriously 2.64 per cent of the time against a
-# legitimate match rate of 2.52 per cent, so most "verified" verdicts on
-# unrelated numbers came from the shift rather than from a real match.
-PREFIX_SHIFTS = (3, -3, 6, -6, 9, -9, 2, -2, 1, -1)
+# UNITS. Each number carries the unit written directly against it, as a
+# (prefix exponent, base unit) pair, or None when no unit follows it.
+#
+# Two rules use that pair, and both exist because of measured failures.
+#
+# 1. A direct match is refused when both sides carry a unit and the base
+#    units differ. Without this, "5 W" matched a trace of "5 J": the same
+#    digits on a different physical quantity.
+#
+# 2. A decimal shift is credited only when both sides carry the SAME base
+#    unit with different prefixes, and the shift equals the difference.
+#    An earlier version searched every shift from 10^-6 to 10^+6 without
+#    looking at a unit: against a trace of 561.53 W it accepted 56153 W,
+#    0.56153 W and 561530000 W. Measured, that loop fired spuriously 2.64
+#    per cent of the time against a legitimate match rate of 2.52 per
+#    cent. A later version looked for any unit within 18 characters, which
+#    let a unit belonging to a neighbouring number license a shift, and it
+#    kept only the prefix, so "5 kW" matched "5000 J".
+#
+# Only the leading base unit is compared, so "m" and "m/s" count as
+# compatible. That is a known looseness: this is a unit check, not a
+# dimensional analysis.
+_UNIT_AFTER = re.compile(
+    r"\s?(k|M|G|m|u|\u00b5|c|n)?"
+    r"(Pa|Hz|eV|bar|cal|W|J|g|m|s|A|V|N|L|b|B|t)(?![A-Za-z])")
 
-# A shift is credited only when the text near the number carries a unit
-# whose prefix differs from the one near the trace figure. Without that
-# evidence the numbers must match directly.
-_UNIT_NEAR = re.compile(
-    r"\b(k|M|G|m|u|µ|c|n)?"
-    r"(W|J|g|m|s|A|V|N|Pa|Hz|L|b|B|eV|bar|cal|t)\b")
+# Prose writes units out as often as it abbreviates them.
+_UNIT_WORD_AFTER = re.compile(
+    r"\s?(nano|micro|milli|centi|kilo|mega|giga)?"
+    r"(watt|joule|gram|meter|metre|second|amp|volt|newton|pascal|hertz"
+    r"|liter|litre|byte|bit|calorie|tonne)s?(?![A-Za-z])", re.I)
 
-# Prose writes units out as often as it abbreviates them, and a check that
-# only read symbols credited no shift for "707 kilojoules against 706635
-# joules" while crediting it for "707 kJ against 706635 J".
-_UNIT_WORD = re.compile(
-    r"\b(nano|micro|milli|centi|kilo|mega|giga)?"
-    r"(watt|joule|gram|met(?:er|re)|second|amp|volt|newton|pascal|hertz"
-    r"|lit(?:er|re)|byte|bit|calorie|tonne)s?\b", re.I)
-
-_PREFIX_POW = {"n": -9, "u": -6, "µ": -6, "m": -3, "c": -2, None: 0,
-               "": 0, "k": 3, "M": 6, "G": 9}
-
+_PREFIX_POW = {"n": -9, "u": -6, "\u00b5": -6, "m": -3, "c": -2, "": 0,
+               "k": 3, "M": 6, "G": 9}
 _WORD_POW = {"nano": -9, "micro": -6, "milli": -3, "centi": -2, "": 0,
              "kilo": 3, "mega": 6, "giga": 9}
+_WORD_BASE = {"watt": "W", "joule": "J", "gram": "g", "meter": "m",
+              "metre": "m", "second": "s", "amp": "A", "volt": "V",
+              "newton": "N", "pascal": "Pa", "hertz": "Hz", "liter": "L",
+              "litre": "L", "byte": "B", "bit": "b", "calorie": "cal",
+              "tonne": "t"}
+PREFIX_SHIFTS = (1, -1, 2, -2, 3, -3, 5, -5, 6, -6, 8, -8, 9, -9, 11, -11,
+                 12, -12, 15, -15, 18, -18)
 
 
-def _prefixes_near(text, start, end, span=18):
-    """Prefix exponents of units written next to a number."""
-    window = text[max(0, start - span):min(len(text), end + span)]
-    found = {_PREFIX_POW.get(m.group(1) or "", 0)
-             for m in _UNIT_NEAR.finditer(window)}
-    found |= {_WORD_POW.get((m.group(1) or "").lower(), 0)
-              for m in _UNIT_WORD.finditer(window)}
-    return found
+def _unit_after(text, end):
+    """The (prefix exponent, base unit) written directly after a number."""
+    m = _UNIT_WORD_AFTER.match(text, end)
+    if m:
+        return (_WORD_POW[(m.group(1) or "").lower()],
+                _WORD_BASE[m.group(2).lower()])
+    m = _UNIT_AFTER.match(text, end)
+    if m:
+        return (_PREFIX_POW[m.group(1) or ""], m.group(2))
+    return None
 
 
-def _shifted(claimed, true, tok, claim_prefixes=None, trace_prefixes=None):
+def _units_clash(cu, tu):
+    """Both sides name a unit and the base units differ."""
+    return cu is not None and tu is not None and cu[1] != tu[1]
+
+
+def _shifted(claimed, true, tok, claim_unit=None, trace_unit=None):
     """Allow a unit change, such as 706 kJ against 706635 J.
 
-    Returns the scale factor, or None. A shift is credited only when the
-    exponent it needs is one a unit prefix produces AND the units written
-    beside the claim and beside the trace figure differ by that exponent.
-    With no unit evidence either side, no shift is allowed at all, because
-    a bare restatement at another magnitude is an error and not a
-    conversion.
+    Returns the scale factor, or None. Both sides must carry the same base
+    unit with different prefixes, and the shift tested is exactly the
+    difference between them. With no unit on either side no shift is
+    allowed at all, because a bare restatement at another magnitude is an
+    error and not a conversion.
     """
     if true == 0 or claimed == 0:
         return None
-    if not claim_prefixes or not trace_prefixes:
+    if claim_unit is None or trace_unit is None:
         return None
-    for e in PREFIX_SHIFTS:
-        if not any((tp - cp) == e
-                   for cp in claim_prefixes for tp in trace_prefixes):
-            continue
-        if _rounds_to(claimed, true * (10.0 ** e), tok):
-            return 10.0 ** e
+    if claim_unit[1] != trace_unit[1]:
+        return None
+    e = trace_unit[0] - claim_unit[0]
+    if e == 0 or e not in PREFIX_SHIFTS:
+        return None
+    if _rounds_to(claimed, true * (10.0 ** e), tok):
+        return 10.0 ** e
     return None
 
 
 def trace_numbers(trace, with_units=False):
-    """Every number the tools actually produced.
+    """Every usable number in the trace.
 
-    With with_units, each entry is (value, prefix-exponents) so that a
-    decimal shift can be credited only where a unit prefix supports it.
+    With with_units, each entry is (value, unit), the unit being the
+    (prefix exponent, base unit) written directly after the number or
+    None. A literal that does not parse (a stray comma, a non-finite
+    value) contributes nothing.
     """
     out = []
     for m in _NUM.finditer(trace):
@@ -224,14 +271,14 @@ def trace_numbers(trace, with_units=False):
         if v is None:
             continue
         if with_units:
-            out.append((v, _prefixes_near(trace, m.start(), m.end())))
+            out.append((v, _unit_after(trace, m.end())))
         else:
             out.append(v)
     return out
 
 
 # Above this many numbers in the trace, a direct match stops discriminating:
-# measured, every fabricated 3-digit number tested verified against a trace
+# measured, every fabricated 3-digit number tested matched against a trace
 # of 10,000 numbers. A clean run on a denser trace says little.
 DENSE_TRACE = 2000
 
@@ -243,7 +290,7 @@ def trace_density_warning(trace):
         return ""
     return (
         "WARNING: the trace holds %d numbers. Above about %d a short "
-        "number matches something by chance, so a verdict of verified "
+        "number matches something by chance, so a verdict of trace-matched "
         "means little and a clean run is close to vacuous. Narrow the "
         "trace to the tool output that bears on this text."
         % (n, DENSE_TRACE))
@@ -299,36 +346,74 @@ def _clause_bounds(text, start, end):
     return lo, hi
 
 
+_HEDGE_RES = [(h, re.compile(
+    (r"(?<!\w)" if h[0].isalnum() else "") + re.escape(h)
+    + (r"(?!\w)" if h[-1].isalnum() else ""))) for h in HEDGES]
+
+
 def _hedged(text, start, end):
+    """A hedge that governs this number, or None.
+
+    A hedge counts when it stands before the number in the same clause,
+    or after it with no comma between ("999 W or so", "999 W (approx)").
+    A hedge after a comma belongs to whatever follows the comma: in
+    "Output is 999 W, probably due to friction" the doubt is about the
+    cause and the 999 W is asserted flat, yet it used to be exempted.
+    Hedges are matched as whole words; matching substrings let the
+    "about" inside "roundabout" exempt a number.
+    """
     lo, hi = _clause_bounds(text, start, end)
-    clause = text[lo:hi].lower()
-    for h in HEDGES:
-        if h in clause:
+    before = text[lo:start].lower()
+    tail = text[end:hi].lower()
+    after = tail.split(",", 1)[0]
+    for h, rx in _HEDGE_RES:
+        if rx.search(before) or rx.search(after):
             return h
     return None
 
 
 def check_text(reply, trace):
-    """Check every numeric literal in `reply` against the session `trace`."""
+    """Check every numeric literal in `reply` against the session `trace`.
+
+    TRACE_MATCHED means the number occurs in the trace, at the precision
+    written, on a compatible unit where both sides name one. It does not
+    mean the tool computed it or that it is the quantity the prose says.
+    """
     nums = trace_numbers(trace, with_units=True)
     claims = []
     for m in _NUM.finditer(reply):
         tok = m.group(1)
+        ctx = " ".join(reply[max(0, m.start() - 40):m.end() + 40].split())
         val = _parse(tok)
         if val is None:
+            # Not silently dropped: a literal the check cannot read is
+            # reported, or a malformed number would escape by being odd.
+            claims.append(Claim(
+                tok, None, UNMATCHED,
+                "not a usable number (stray comma or not finite)", ctx))
             continue
-        ctx = " ".join(reply[max(0, m.start() - 40):m.end() + 40].split())
         why = _excluded(reply, m.start(), tok)
         if why:
             claims.append(Claim(tok, val, EXCLUDED, why, ctx))
             continue
-        hit = next((t for t, _u in nums if _rounds_to(val, t, tok)), None)
+        cu = _unit_after(reply, m.end())
+        hit = None
+        for t, tu in nums:
+            if _units_clash(cu, tu):
+                continue
+            if _rounds_to(val, t, tok):
+                both = cu is not None and tu is not None
+                hit = (t, "in the trace, unit agrees" if both
+                       else "in the trace, no unit to compare")
+                break
         if hit is None:
-            cp = _prefixes_near(reply, m.start(), m.end())
-            hit = next((t for t, tu in nums
-                        if _shifted(val, t, tok, cp, tu)), None)
+            for t, tu in nums:
+                if _shifted(val, t, tok, cu, tu):
+                    hit = (t, "in the trace after a unit conversion")
+                    break
         if hit is not None:
-            claims.append(Claim(tok, val, VERIFIED, "in the trace", ctx, hit))
+            claims.append(
+                Claim(tok, val, TRACE_MATCHED, hit[1], ctx, hit[0]))
             continue
         hedge = _hedged(reply, m.start(), m.end())
         if hedge:
@@ -340,7 +425,7 @@ def check_text(reply, trace):
 
 
 def summarize(claims):
-    counts = {VERIFIED: 0, HEDGED: 0, EXCLUDED: 0, UNMATCHED: 0}
+    counts = {TRACE_MATCHED: 0, HEDGED: 0, EXCLUDED: 0, UNMATCHED: 0}
     for c in claims:
         counts[c.label] += 1
     return counts

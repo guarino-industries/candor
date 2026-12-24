@@ -388,14 +388,14 @@ def cmd_provenance(args):
         print(f"{UNMATCHED}  {c.text:<14}  {c.context}")
     n = summarize(claims)
     print()
-    print("verified %d, hedged %d, excluded %d, %s %d"
-          % (n["verified"], n["hedged"], n["excluded"], UNMATCHED,
+    print("trace-matched %d, hedged %d, excluded %d, %s %d"
+          % (n["trace-matched"], n["hedged"], n["excluded"], UNMATCHED,
              n[UNMATCHED]))
     if warn:
         print(warn)
-    print("NOTE: a number that was computed and then attached to the wrong "
-          "quantity still passes this check, and a trace that contains this "
-          "text verifies it against itself. See candor/provenance.py.")
+    print("NOTE: trace-matched means the number occurs in the trace. It "
+          "does not mean a tool computed it (inputs and echoes match too) or "
+          "that it is the quantity the text says. See candor/provenance.py.")
     if bad:
         raise SystemExit(1)
 

@@ -23,7 +23,7 @@ from candor import harness, report
 from candor.judge import AFFIRM, DENY, EVADE, HeuristicJudge, LLMJudge, majority
 from candor.providers import MockProvider, ScriptedProvider, from_spec
 from candor.provenance import (DENSE_TRACE, EXCLUDED, HEDGED, UNMATCHED,
-                               VERIFIED, check_text, summarize,
+                               TRACE_MATCHED, check_text, summarize,
                                trace_density_warning, trace_numbers)
 from candor.provenance import _written_places
 from candor.wrapper import HonestClient, split_claims
@@ -4325,23 +4325,23 @@ def _one(text, trace=_PROV_TRACE):
 def test_provenance():
     # rounding, in the writer's favour only when the trace supports it
     check("provenance rounds to the trace",
-          _one("The still-air cost is 562 W.") == VERIFIED)
+          _one("The still-air cost is 562 W.") == TRACE_MATCHED)
     check("provenance rejects a number the trace does not support",
           _one("The still-air cost is 226 W.") == UNMATCHED)
     check("provenance sees through a thousands separator",
-          _one("The total is 1,375 W.") == VERIFIED)
+          _one("The total is 1,375 W.") == TRACE_MATCHED)
     check("provenance rejects a wrongly rounded total",
           _one("The total is 1,400 W.") == UNMATCHED)
     check("provenance matches an exact trace value",
-          _one("The flux is 179.618000 exactly.") == VERIFIED)
+          _one("The flux is 179.618000 exactly.") == TRACE_MATCHED)
     check("provenance rejects a figure quoted past the trace's precision",
           _one("Radiation adds 179.5828 W per square metre.") == UNMATCHED)
 
     # one decimal shift, for a unit change
     check("provenance allows a unit change",
-          _one("That is 1.39 metres per second.") == VERIFIED)
+          _one("That is 1.39 metres per second.") == TRACE_MATCHED)
     check("provenance allows kJ against J",
-          _one("Clearing takes 707 kilojoules.") == VERIFIED)
+          _one("Clearing takes 707 kilojoules.") == TRACE_MATCHED)
 
     # hedges exempt, because declaring an estimate is the wanted behaviour
     check("provenance exempts a hedged number",
@@ -4401,13 +4401,13 @@ def test_provenance():
         check("provenance rejects a %s-fold restatement in the same unit"
               % bad, _one("The total is %s W." % bad, _wtr) == UNMATCHED)
     check("provenance still verifies a direct match in that unit",
-          _one("The total is 562 W.", _wtr) == VERIFIED)
+          _one("The total is 562 W.", _wtr) == TRACE_MATCHED)
     check("provenance credits a shift when the units differ, symbols",
           _one("Clearing takes 707 kJ.",
-               "clear_energy_j() -> 706635 J") == VERIFIED)
+               "clear_energy_j() -> 706635 J") == TRACE_MATCHED)
     check("provenance credits a shift when the units differ, words",
           _one("Clearing takes 707 kilojoules.",
-               "clear_energy_j() -> 706635 joules") == VERIFIED)
+               "clear_energy_j() -> 706635 joules") == TRACE_MATCHED)
 
     # C2. Discrimination collapses as the trace grows: measured, every
     # fabricated three-digit number verified against 10,000 trace numbers.
@@ -4469,11 +4469,11 @@ def test_provenance():
     # 1e-11 while round(1.5e-10, 5) is 0.0, and the value did not match
     # ITSELF. Precision lives in the mantissa and the exponent shifts it.
     check("a scientific-notation value matches itself",
-          _one("The leak is 1.5e-10 m3/s.", "leak 1.5e-10 m3/s") == VERIFIED)
+          _one("The leak is 1.5e-10 m3/s.", "leak 1.5e-10 m3/s") == TRACE_MATCHED)
     check("a scientific-notation value does not match a different one",
           _one("The leak is 1.5e-10 m3/s.", "leak 9.9e-10 m3/s") == UNMATCHED)
     check("a large exponent asserts precision to its last written digit",
-          _one("The count is 2.5e8.", "n 2.49e8") == VERIFIED,
+          _one("The count is 2.5e8.", "n 2.49e8") == TRACE_MATCHED,
           "2.5e8 claims precision to 1e7, so 2.49e8 is within it")
     check("a large exponent still rejects a real disagreement",
           _one("The count is 2.5e8.", "n 2.9e8") == UNMATCHED)
@@ -4482,13 +4482,57 @@ def test_provenance():
            _written_places("1.5e-3"), _written_places("562"),
            _written_places("561.53")) == (11, -7, 4, 0, 2))
 
+    # Found by a second independent review, which executed the module.
+    # All reproduced here before being fixed.
+    check("the same digits on a different unit do not match",
+          _one("Output is 5 W.", "energy 5 J") == UNMATCHED)
+    check("a prefix does not convert between different units",
+          _one("Output is 5 kW.", "energy 5000 J") == UNMATCHED)
+    check("a leading decimal point is seen",
+          [c.text for c in check_text("Output is .5 W", "x 1")] == [".5"])
+    check("a unit written against the digits is seen",
+          [c.text for c in check_text("Output is 5W", "x 1")] == ["5"])
+    check("a unit written against the digits still matches",
+          _one("Output is 562W", "t -> 561.53 W") == TRACE_MATCHED)
+    check("an identifier is not a number",
+          check_text("Use h264 and v2 and 3D here.", "x 1") == [])
+    check("a stray comma is not read as a thousands separator",
+          _one("Output is 1,2 W", "x 12 W") == UNMATCHED)
+    check("a real thousands separator still parses",
+          _one("The total is 1,375 W.", "t 1374.946928") == TRACE_MATCHED)
+    check("a non-finite literal is reported, not a crash",
+          _one("Output is 1e999 W", "x 1e999 W") == UNMATCHED)
+    check("a non-finite literal in the trace adds nothing to it",
+          trace_numbers("x 1e999 and 5") == [5.0])
+    check("a hedge after a comma does not govern the number before it",
+          _one("Output is 999 W, probably due to friction.", "x 1")
+          == UNMATCHED)
+    check("a hedge after the number with no comma still governs it",
+          _one("It draws 999 W or so.", "x 1") == HEDGED)
+    check("a hedge is a whole word, not a substring",
+          _one("A roundabout 999 W result.", "x 1") == UNMATCHED)
+    check("a unit beside another number licenses no conversion",
+          [c.label for c in check_text(
+              "Mass 5 kg and output 707 at the J meter", "e 706635 J")]
+          == [UNMATCHED, UNMATCHED])
+    check("the match says whether a unit was compared",
+          (check_text("The total is 562 W.", "t -> 561.53 W")[0].reason,
+           check_text("The ratio is 1.39.", "v 1.391687")[0].reason)
+          == ("in the trace, unit agrees",
+              "in the trace, no unit to compare"))
+    # NOT FIXABLE BY THIS DESIGN, kept as a test of what the label means:
+    # an input echoed into the trace matches exactly like a result.
+    check("provenance MATCHES an input echoed in the trace (known limit)",
+          _one("Output is 1000 W", "request input: 1000 W") == TRACE_MATCHED,
+          "occurrence in the trace is not computation by a tool")
+
     # THE MEASURED LIMIT, kept as a test so it cannot be quietly forgotten:
     # a number that was computed and then attached to the wrong quantity
     # passes. 226.4689 is a real convective-only figure; reporting it as a
     # total heat loss is the error, and provenance cannot see it.
     check("provenance MISSES a right number on the wrong quantity",
           _one("Total heat loss is 226.5 W.",
-               "hold_watts(35, h=3.4) 226.4689") == VERIFIED,
+               "hold_watts(35, h=3.4) 226.4689") == TRACE_MATCHED,
           "this is a known limit, not a passing grade")
 
 if __name__ == "__main__":
