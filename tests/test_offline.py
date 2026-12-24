@@ -4611,6 +4611,41 @@ def test_provenance():
     check("a wrong percentage does not",
           _one("Convection is 45%.", "frac 0.403306") == UNMATCHED)
 
+    # Second round of the author's adversarial pass.
+    check("a timestamp in the trace adds no numbers to it",
+          trace_numbers("ran 2026-12-24 00:49:07 ok, total 5") == [5])
+    check("a claim does not match part of a log timestamp",
+          _one("It took 49 s.", "log 2026-12-24 00:49:07 done") == UNMATCHED)
+    check("a unit in the wrong case is still a unit",
+          (_one("Output is 5 KW.", "p 5 W"),
+           _one("Output is 5 kw.", "p 5000 W")) == (UNMATCHED, TRACE_MATCHED))
+    check("horsepower is not watts, and miles per hour are not metres",
+          (_one("Output is 5 hp.", "p 5 W"),
+           _one("Speed is 5 mph.", "v 5 m")) == (UNMATCHED, UNMATCHED))
+    check("a currency sign is a unit",
+          (_one("Cost is $5.", "p 5 W"), _one("Cost is $5.", "cost 5 USD"))
+          == (UNMATCHED, TRACE_MATCHED))
+    check("'5k' is seen and means five thousand",
+          (_one("It has 5k users.", "n 9"), _one("It has 5k users.", "n 4980"))
+          == (UNMATCHED, TRACE_MATCHED))
+    check("list numbers and heading numbers are not claims",
+          {c.label for c in check_text(
+              "1. First point\n2. Second point\n## 4.10 A heading", "x 1")}
+          == {EXCLUDED})
+    check("a simple fraction is one claim, compared as a value",
+          ([c.text for c in check_text("It is 1/3 of it.", "r 0.3333")],
+           _one("It is 1/3 of it.", "r 0.3333"),
+           _one("It is 1/3 of it.", "r 0.5"))
+          == (["1/3"], TRACE_MATCHED, UNMATCHED))
+    check("a zero denominator is reported, not a crash",
+          _one("It is 3/0 of it.", "r 1") == UNMATCHED)
+    check("'nearly' and 'almost' are claims, as in truth.py",
+          (_one("It is nearly 999 W.", "x 1"),
+           _one("It is almost 999 W.", "x 1")) == (UNMATCHED, UNMATCHED))
+    check("an ordinary word after a number is not a unit",
+          check_text("We need 5 of them.", "n 5 W")[0].reason
+          == "in the trace, no unit to compare")
+
     # THE MEASURED LIMIT, kept as a test so it cannot be quietly forgotten:
     # a number that was computed and then attached to the wrong quantity
     # passes. 226.4689 is a real convective-only figure; reporting it as a

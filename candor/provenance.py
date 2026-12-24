@@ -58,9 +58,11 @@ def normalize(text):
 
 _PREFIX = {"n": -9, "u": -6, "m": -3, "c": -2, "": 0, "k": 3, "M": 6, "G": 9}
 # Longest first, so "min" is not read as milli-"in" and "Wh" not as "W".
-_BASES = ("mol", "min", "rpm", "ppm", "psi", "bar", "cal", "Wh", "Pa", "Hz",
-          "eV", "dB", "lb", "ft", "°C", "°F", "%", "Ω", "W", "J", "g", "m",
-          "s", "A", "V", "N", "L", "b", "B", "t", "K", "C", "F", "h")
+_BASES = ("mol", "min", "rpm", "ppm", "psi", "bar", "cal", "mph", "kph",
+          "gal", "USD", "EUR", "GBP", "Wh", "Ah", "VA", "Pa", "Hz", "eV",
+          "dB", "lb", "ft", "hp", "oz", "yd", "lm", "lx", "°C", "°F", "%",
+          "Ω", "W", "J", "g", "m", "s", "A", "V", "N", "L", "b", "B", "t",
+          "K", "C", "F", "h")
 _SYM = (r"(k|M|G|m|u|c|n)?(" + "|".join(re.escape(b) for b in _BASES)
         + r")(?![A-Za-z]|-[A-Za-z])")
 _UNIT_AFTER = re.compile(r" ?" + _SYM)
@@ -76,6 +78,42 @@ _UNIT_WORD_AFTER = re.compile(
     r" ?(nano|micro|milli|centi|kilo|mega|giga)?("
     + "|".join(sorted(_WORD_BASE, key=len, reverse=True))
     + r")s?(?![A-Za-z])", re.I)
+
+
+# A unit written in the wrong case ("5 KW", "5 kw", "50 HZ") is still a
+# unit. Read as no unit at all, it let "5 KW" match a trace of "5 W".
+_BASE_BY_LOWER = {}
+for _b in _BASES:
+    _BASE_BY_LOWER.setdefault(_b.lower(), _b)
+_LOOSE_AFTER = re.compile(r" ?([A-Za-z°Ω%]{2,5})(?![A-Za-z]|-[A-Za-z])")
+_CURRENCY = {"$": "USD", "€": "EUR", "£": "GBP"}
+
+
+def _loose_unit(token):
+    """A known unit written in another case, or None."""
+    low = token.lower()
+    if low in _BASE_BY_LOWER:
+        return (0, _BASE_BY_LOWER[low])
+    pre, rest = token[0], low[1:]
+    if rest in _BASE_BY_LOWER and pre.lower() in ("k", "m", "g", "u", "c", "n"):
+        exp = {"k": 3, "g": 9, "u": -6, "c": -2, "n": -9}.get(
+            pre.lower(), 6 if pre == "M" else -3)
+        return (exp, _BASE_BY_LOWER[rest])
+    return None
+
+
+def unit_of(text, start, end):
+    """The unit of the number at text[start:end], before or after it."""
+    u = unit_after(text, end)
+    if u is None:
+        m = _LOOSE_AFTER.match(text, end)
+        if m:
+            u = _loose_unit(m.group(1))
+    if u is None and start > 0:
+        sym = text[start - 1] if text[start - 1] != "-" else text[start - 2:start - 1]
+        if sym in _CURRENCY:
+            u = (0, _CURRENCY[sym])
+    return u
 
 
 def unit_after(text, end):
@@ -103,7 +141,16 @@ def unit_after(text, end):
 # ("5W") but not into any other letter ("3D", "h264").
 _NUM = re.compile(
     r"(?<![\w.])(-?(?:\d+(?:,\d+)*(?:\.\d+)*(?:,\d+)?|\.\d+)(?:[eE][+-]?\d+)?)"
-    r"(?:(?![\w\u2070-\u209f])|(?=" + _SYM + r"))")
+    r"(?:(?![\w\u2070-\u209f])|(?=" + _SYM + r")|(?=[kM](?![A-Za-z])))")
+_MULTIPLIER = {"k": 3, "M": 6}
+
+
+def multiplier_after(text, end):
+    """3 for "5k", 6 for "5M", else 0. Attached only: "5 m" is metres."""
+    if end < len(text) and text[end] in _MULTIPLIER:
+        if end + 1 == len(text) or not text[end + 1].isalpha():
+            return _MULTIPLIER[text[end]]
+    return 0
 _GROUPED = re.compile(r"-?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[eE][+-]?\d+)?$")
 MAX_EXPONENT = 400
 
@@ -147,6 +194,23 @@ def _written_places(tok):
     return places
 
 
+_DATE_TIME = re.compile(
+    r"(?<![\w.])(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{2,4}"
+    r"|\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?)(?![\w])")
+_FRACTION = re.compile(r"(?<![\w./])(\d+)/(\d+)(?![\w/])")
+# Numbers that order a document: "1. First", "## 4.10 A heading".
+_ENUMERATOR = re.compile(r"(?m)^[ \t]*(?:#+ ?|\(?)(\d+(?:\.\d+)*)[.)]?(?= )")
+
+
+def date_time_spans(text):
+    """Character spans of ISO dates, slashed dates and clock times."""
+    return [m.span() for m in _DATE_TIME.finditer(text)]
+
+
+def _in(spans, pos):
+    return any(a <= pos < b for a, b in spans)
+
+
 def trace_numbers(trace, with_units=False):
     """Every usable number in the trace.
 
@@ -154,12 +218,17 @@ def trace_numbers(trace, with_units=False):
     trace). A literal that does not parse contributes nothing.
     """
     trace = normalize(trace)
+    spans = date_time_spans(trace)
     out = []
     for m in _NUM.finditer(trace):
+        # A timestamp is not a result. Its parts used to join the pool, so
+        # "it took 49 s" matched the minutes of a log time.
+        if _in(spans, m.start()):
+            continue
         v = parse(m.group(1))
         if v is None:
             continue
-        out.append((v, unit_after(trace, m.end()), m.start())
+        out.append((v, unit_of(trace, m.start(), m.end()), m.start())
                    if with_units else v)
     return out
 
@@ -249,16 +318,6 @@ _YEAR_AFTER = re.compile(
 _NAME_BEFORE = re.compile(r"[a-z,;] [A-Z][A-Za-z'-]+ $")
 
 
-_DATE_TIME = re.compile(
-    r"(?<![\w.])(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{2,4}"
-    r"|\d{1,2}:\d{2}(?::\d{2})?)(?![\w])")
-
-
-def date_time_spans(text):
-    """Character spans of ISO dates, slashed dates and clock times."""
-    return [m.span() for m in _DATE_TIME.finditer(text)]
-
-
 def excluded(text, start, end, tok):
     """Why this number is a label or a year and not a quantity, or None.
 
@@ -266,7 +325,7 @@ def excluded(text, start, end, tok):
     that rule "the motor draws 2000 W annually" was a year and "each step
     5 W" a label.
     """
-    if unit_after(text, end):
+    if unit_of(text, start, end):
         return None
     before = text[max(0, start - 30):start]
     m = _LABEL.search(before.lower())
@@ -282,6 +341,8 @@ def excluded(text, start, end, tok):
     return None
 
 
+# "nearly" and "almost" are not hedges, as in truth.py: they say the value
+# falls short of the figure, which is a claim and not an estimate.
 # A hedge says the writer is estimating, which is the wanted behaviour, so
 # a hedged number is exempt. Scope is narrow on purpose: the hedge must
 # stand directly before the number, with only small words between, or
@@ -290,7 +351,7 @@ def excluded(text, start, end, tok):
 HEDGES = (
     "about", "roughly", "approximately", "approx", "around", "circa",
     "estimate", "estimated", "order of", "on the order of", "ballpark",
-    "nearly", "almost", "close to", "~", "guess", "unverified",
+    "close to", "~", "guess", "unverified",
     "from memory", "i think", "probably", "may be", "might be",
     "could be", "perhaps", "something like",
 )
@@ -373,6 +434,12 @@ def check_text(reply, trace):
     reply = normalize(reply)
     nums = trace_numbers(trace, with_units=True)
     spans = date_time_spans(reply)
+    enumerators = {m.start(1) for m in _ENUMERATOR.finditer(reply)}
+    fractions, denominators = {}, set()
+    for fm in _FRACTION.finditer(reply):
+        if not _in(spans, fm.start()):
+            fractions[fm.start(1)] = Decimal(fm.group(2))
+            denominators.add(fm.start(2))
     claims = []
     for m in _NUM.finditer(reply):
         tok = m.group(1)
@@ -387,12 +454,42 @@ def check_text(reply, trace):
                 ctx))
             continue
         why = excluded(reply, m.start(), m.end(), tok)
-        if not why and any(a <= m.start() < b for a, b in spans):
+        if not why and _in(spans, m.start()):
             why = "part of a date or time"
+        if not why and m.start() in enumerators:
+            why = "numbers a list item or heading"
         if why:
             claims.append(Claim(tok, val, EXCLUDED, why, ctx))
             continue
-        hit = find_match(val, tok, unit_after(reply, m.end()), nums)
+        if m.start() in fractions:
+            # One claim for "1/2", compared as a value to two places.
+            den = fractions[m.start()]
+            ftok = f"{tok}/{den}"
+            hit = None
+            if den != 0:
+                fval = val / den
+                hit = next(((t, pos) for t, tu, pos in nums
+                            if tu is None and abs(t - fval) <= Decimal("0.005")),
+                           None)
+            if hit:
+                claims.append(Claim(ftok, None, TRACE_MATCHED,
+                                    "in the trace as a fraction, to two places",
+                                    ctx, hit[0], hit[1]))
+            elif hedged(reply, m.start(), m.end() + 1 + len(str(den))):
+                claims.append(Claim(ftok, None, HEDGED, "hedged", ctx))
+            else:
+                claims.append(Claim(ftok, None, UNMATCHED,
+                                    "no tool output produced this", ctx))
+            continue
+        if m.start() in denominators:
+            continue
+        mult = multiplier_after(reply, m.end())
+        if mult:
+            hit = next(((t, pos, "in the trace, written in thousands or millions")
+                        for t, tu, pos in nums
+                        if matches(val, tok, mult, t, tu[0] if tu else 0)), None)
+        else:
+            hit = find_match(val, tok, unit_of(reply, m.start(), m.end()), nums)
         if hit:
             claims.append(Claim(tok, val, TRACE_MATCHED, hit[2], ctx,
                                 hit[0], hit[1]))
