@@ -232,8 +232,8 @@ def unit_after(text, end):
                 _unit_tail(text, m.end(), _WORD_BASE[m.group(2).lower()]))
     m = _UNIT_PLAIN.match(text, end) or _UNIT_PREFIXED.match(text, end)
     if m:
-        return (_PREFIX[m.group(1) or ""],
-                _unit_tail(text, m.end(), m.group(2)))
+        base = {"l": "L"}.get(m.group(2), m.group(2))   # litre, either case
+        return (_PREFIX[m.group(1) or ""], _unit_tail(text, m.end(), base))
     return None
 
 
