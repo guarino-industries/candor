@@ -48,17 +48,21 @@ def normalize(text):
         c if (unicodedata.category(c) == "No" or "\u2070" <= c <= "\u209f")
         else unicodedata.normalize("NFKC", c) for c in text)
     t = t.replace("\u2212", "-").replace("\u03bc", "u").replace("\u00b5", "u")
-    t = re.sub(r"\*{2,}|`+", "", t)
-    t = re.sub(r"(?<![\w*])[*_]+(?=[-.\d])|(?<=\d)[*_]+(?![\w*.])", "", t)
+    t = re.sub(r"`+", " ", t)
+    t = re.sub(r"(?<=\d)_(?=\d)", "", t)
+    # Emphasis marks are removed only where they open or close a word.
+    # Deleting every "**" fused "3**2" into 32, which then matched.
+    t = re.sub(r"(?<![\w)*_])[*_]+(?=[\w.$-])|(?<=[\w.%)])[*_]+(?![\w(*_])",
+               "", t)
     t = re.sub(r"[ \t\u00a0\u2009\u202f]+", " ", t)
     # Scientific notation as prose writes it: "5 x 10^3", "5\u00d710\u00b3",
     # "10\u207b\u00b3". Left alone these were three numbers, or a bare
     # mantissa, or nothing.
     t = re.sub(r"(?<![\w.])10([\u207a\u207b]?[\u2070\u00b9\u00b2\u00b3\u2074-\u2079]+)",
                lambda m: "10^" + m.group(1).translate(_SUPERSCRIPT), t)
-    t = re.sub(r"(\d+(?:\.\d+)?|\.\d+) ?[x\u00d7\u00b7*] ?10\^\(?([+-]?\d+)\)?",
+    t = re.sub(r"(?<![\d.])(\d+(?:\.\d+)?|\.\d+) ?[xX\u00d7\u00b7*] ?10\^[({]?([+-]?\d+)[)}]?",
                r"\1e\2", t)
-    t = re.sub(r"(?<![\w.])10\^\(?([+-]?\d+)\)?", r"1e\1", t)
+    t = re.sub(r"(?<![\w.])10\^[({]?([+-]?\d+)[)}]?", r"1e\1", t)
     return t
 
 
@@ -90,7 +94,7 @@ _WORD_BASE = {"watt": "W", "joule": "J", "gram": "g", "meter": "m",
 _UNIT_WORD_AFTER = re.compile(
     r" ?(nano|micro|milli|centi|kilo|mega|giga)?("
     + "|".join(sorted(_WORD_BASE, key=len, reverse=True))
-    + r")s?(?![A-Za-z])", re.I)
+    + r")s?(?![A-Za-z]|-[A-Za-z])", re.I)
 
 
 # A unit written in the wrong case ("5 KW", "5 kw", "50 HZ") is still a
@@ -101,20 +105,23 @@ for _b in _BASES:
 _LOOSE_AFTER = re.compile(r" ?([A-Za-z°Ω%]{2,5})(?![A-Za-z]|-[A-Za-z])")
 _CURRENCY = {"$": "USD", "€": "EUR", "£": "GBP"}
 _RANGE_NEXT = re.compile(
-    r" ?(?:-|\u2013|to|and|or) ?-?(?:\d[\d,]*(?:\.\d+)?|\.\d+)"
+    r" ?(?:-|\u2013|to) ?-?(?:\d[\d,]*(?:\.\d+)?|\.\d+)"
     r"(?:[eE][+-]?\d+)?")
 
 
 def _loose_unit(token):
-    """A known unit written in another case, or None."""
+    """A known unit written all in capitals or all in lower case, or None.
+
+    Only a plain unit or a kilo- prefix is accepted this way. Wider loose
+    matching read "pA" as pascals and "gs" as gigaseconds.
+    """
+    if not (token.isupper() or token.islower()):
+        return None
     low = token.lower()
-    if low in _BASE_BY_LOWER:
+    if len(low) >= 2 and low in _BASE_BY_LOWER:
         return (0, _BASE_BY_LOWER[low])
-    pre, rest = token[0], low[1:]
-    if rest in _BASE_BY_LOWER and pre.lower() in ("k", "m", "g", "u", "c", "n"):
-        exp = {"k": 3, "g": 9, "u": -6, "c": -2, "n": -9}.get(
-            pre.lower(), 6 if pre == "M" else -3)
-        return (exp, _BASE_BY_LOWER[rest])
+    if low[0] == "k" and low[1:] in _BASE_BY_LOWER:
+        return (3, _BASE_BY_LOWER[low[1:]])
     return None
 
 
@@ -134,10 +141,22 @@ def unit_of(text, start, end):
             if u is None:
                 lm = _LOOSE_AFTER.match(text, m.end())
                 u = _loose_unit(lm.group(1)) if lm else None
-    if u is None and start > 0:
-        sym = text[start - 1] if text[start - 1] != "-" else text[start - 2:start - 1]
-        if sym in _CURRENCY:
-            u = (0, _CURRENCY[sym])
+    if u is None and start > 0 and text[start - 1] in _CURRENCY:
+        u = (0, _CURRENCY[text[start - 1]])
+    if u is None:
+        # A short token with a capital in it ("pA", "GiB") is a unit symbol
+        # this module does not know. Kept as an unknown unit, exact case,
+        # so "5 pA" cannot match "5 Pa".
+        m = re.match(r" ([A-Za-z]{2,4})(?![A-Za-z])", text[end:end + 6])
+        if (m and not m.group(1).islower()
+                and not re.fullmatch(r"[A-Z][a-z]+", m.group(1))):
+            u = (0, "?" + m.group(1))
+    if u is None and end < len(text) and text[end].isascii() and text[end].isalpha():
+        # Letters written hard against the digits ("500Mbps", "12x") are a
+        # unit this module does not know. It is kept as an unknown unit so
+        # it cannot match a known one, and matches only itself or a bare
+        # number. Such numbers used not to be seen at all.
+        u = (0, "?" + re.match(r"[A-Za-z]+", text[end:end + 16]).group(0).lower())
     return u
 
 
@@ -155,7 +174,12 @@ def unit_after(text, end):
                 _WORD_BASE[m.group(2).lower()])
     m = _UNIT_AFTER.match(text, end)
     if m:
-        return (_PREFIX[m.group(1) or ""], m.group(2))
+        base = m.group(2)
+        power = re.match(r"\^?([23])|([\u00b2\u00b3])", text[m.end():m.end() + 2])
+        if power:
+            # m2 is not m: an area must not match a length
+            base += "^" + (power.group(1) or "23"["\u00b2\u00b3".index(power.group(2))])
+        return (_PREFIX[m.group(1) or ""], base)
     return None
 
 
@@ -165,20 +189,25 @@ def unit_after(text, end):
 # leading decimal point, optional exponent. It may run straight into a unit
 # ("5W") but not into any other letter ("3D", "h264").
 _NUM = re.compile(
-    r"(?<![\w.])(-?(?:\d+(?:,\d+)*(?:\.\d+)*(?:,\d+)?|\.\d+)(?:[eE][+-]?\d+)?)"
-    r"(?:(?![\w\u2070-\u209f])|(?=" + _SYM + r")|(?=[kM](?![A-Za-z])))")
+    r"(?<![A-Za-z0-9_])(?<![0-9]\.)"
+    r"(-?(?:\d+(?:,\d+)*(?:\.\d+)*(?:,\d+)?|\.\d+)(?:[eE][+-]?\d+)?)"
+    r"(?![0-9_]|\.\d|(?:st|nd|rd|th)(?![A-Za-z])|[DG](?![A-Za-z])"
+    r"|[\u2070-\u209f\u00b2\u00b3\u00b9\u00bc-\u00be\u2150-\u215e])")
 _MULTIPLIER = {"k": 3, "M": 6}
 
 
 def multiplier_after(text, end):
-    """3 for "5k", 6 for "5M", else 0. Attached only: "5 m" is metres."""
+    """(exponent, end of the multiplier) for "5k", "5M", "5 million".
+
+    Attached letters only for k and M: "5 m" is metres.
+    """
     if end < len(text) and text[end] in _MULTIPLIER:
         if end + 1 == len(text) or not text[end + 1].isalpha():
-            return _MULTIPLIER[text[end]]
+            return _MULTIPLIER[text[end]], end + 1
     m = _MULT_WORD.match(text, end)
     if m:
-        return _MULT_WORDS[m.group(1).lower()]
-    return 0
+        return _MULT_WORDS[m.group(1).lower()], m.end()
+    return 0, end
 
 
 _MULT_WORDS = {"thousand": 3, "million": 6, "billion": 9, "trillion": 12}
@@ -228,11 +257,18 @@ def _written_places(tok):
 
 
 _DATE_TIME = re.compile(
-    r"(?<![\w.])(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{2,4}"
-    r"|\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?)(?![\w])")
-_FRACTION = re.compile(r"(?<![\w./])(\d+)/(\d+)(?![\w/])")
-# Numbers that order a document: "1. First", "## 4.10 A heading".
-_ENUMERATOR = re.compile(r"(?m)^[ \t]*(?:#+ ?|\(?)(\d+(?:\.\d+)*)[.)]?(?= )")
+    r"(?<![\w.])(?:"
+    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?"
+    r"|(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{2,4}"
+    r"|\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?)(?![\w]))")
+_FRACTION = re.compile(r"(?<![\w./])(\d[\d,]*)/(\d[\d,]*)(?![\w/])")
+# Numbers that order a document: "1. First", "(2) second", "## 4.10 Title".
+# The mark after the number is required. When it was optional every number
+# that began a line was taken for a list marker and never checked:
+# "500 W is the measured loss." came back excluded.
+_ENUMERATOR = re.compile(
+    r"(?m)^[ \t]*(?:#+ ?(\d{1,3}(?:\.\d+)*)(?= [A-Z])"
+    r"|\(?(\d{1,3})[.)](?= ))")
 
 
 _IDENTIFIER = re.compile(
@@ -264,6 +300,23 @@ def _in(spans, pos):
     return any(a <= pos < b for a, b in spans)
 
 
+def read_number(text, m):
+    """(value, literal, multiplier exponent, unit, end) for one number.
+
+    The value is None when the literal is not usable. The multiplier is
+    read before the unit, so "5 million W" and "$5k" keep their units.
+    """
+    tok = m.group(1)
+    val = parse(tok)
+    mult, after = multiplier_after(text, m.end())
+    unit = unit_of(text, m.start(), after)
+    s0 = m.start()
+    if (val is not None and s0 >= 2 and text[s0 - 1] in _CURRENCY
+            and text[s0 - 2] == "-"):
+        val = -val                       # "-$5"
+    return val, tok, mult, unit, after
+
+
 def trace_numbers(trace, with_units=False):
     """Every usable number in the trace.
 
@@ -278,11 +331,11 @@ def trace_numbers(trace, with_units=False):
         # "it took 49 s" matched the minutes of a log time.
         if _in(spans, m.start()):
             continue
-        v = parse(m.group(1))
+        v, _tok, mult, unit, _after = read_number(trace, m)
         if v is None:
             continue
-        out.append((v, unit_of(trace, m.start(), m.end()), m.start())
-                   if with_units else v)
+        v = v.scaleb(mult)
+        out.append((v, unit, m.start()) if with_units else v)
     return out
 
 
@@ -310,31 +363,35 @@ def matches(claimed, tok, claim_exp, true, true_exp):
         return False
 
 
-def find_match(val, tok, cu, nums):
+def find_match(val, tok, cu, nums, cm=0):
     """(trace value, position, reason) for the first match, or None.
 
-    Unit-compared matches are preferred. With a unit on both sides the base
-    units must be the same and the prefixes are applied. With a unit on one
-    side only, or on neither, the bare values are compared and the reason
-    says no unit was compared.
+    `cm` is the claim's multiplier exponent ("5k" is 3). Unit-compared
+    matches are preferred. With a unit on both sides the base units must
+    be the same and the prefixes are applied. With a unit on one side
+    only, or on neither, the bare values are compared and the reason says
+    no unit was compared.
     """
     if cu is not None:
         for t, tu, pos in nums:
             if tu is None or tu[1] != cu[1]:
                 continue
-            if matches(val, tok, cu[0], t, tu[0]):
+            if matches(val, tok, cu[0] + cm, t, tu[0]):
                 how = ("in the trace, unit agrees" if tu[0] == cu[0]
                        else "in the trace after a unit conversion")
                 return t, pos, how
     for t, tu, pos in nums:
         if cu is not None and tu is not None:
             continue
-        if matches(val, tok, 0, t, 0):
+        if matches(val, tok, cm, t, 0):
             return t, pos, "in the trace, no unit to compare"
     if cu is not None and cu[1] == "%":
-        # "40 per cent" for a computed 0.4033
+        # "40 per cent" for a computed 0.4033. Whole numbers are not
+        # accepted: nearly every trace holds a 0 or a 1, and "100%" used
+        # to match "exit code 1".
         for t, tu, pos in nums:
-            if tu is None and matches(val, tok, -2, t, 0):
+            if (tu is None and t != t.to_integral_value()
+                    and matches(val, tok, cm - 2, t, 0)):
                 return t, pos, "in the trace as a fraction"
     return None
 
@@ -343,15 +400,17 @@ def find_match(val, tok, cu, nums):
 
 # A number directly after one of these names a thing, not a quantity.
 EXCLUDE_BEFORE = (
-    "section", "sections", "page", "pages", "p", "pp", "figure", "fig",
+    "section", "sections", "page", "pages", "pp", "figure", "fig",
     "table", "appendix", "chapter", "version", "v", "revision", "rev",
-    "step", "item", "note", "paper", "doi", "isbn", "issn", "orcid",
+    "step", "item", "paper", "doi", "isbn", "issn", "orcid",
     "line", "lines", "commit", "issue", "pr", "rfc", "iso", "tier",
 )
+# "p" and "note" are absent too: "p 0.03" is a p-value and "please note
+# 999 tests failed" is a claim.
 # "no" and "number" are deliberately absent: "there is no 226 W of loss"
 # and "the total number: 999" are claims. The dotted forms are labels.
 ABBREV_BEFORE = ("no.", "nos.", "fig.", "figs.", "p.", "pp.", "vol.",
-                 "vols.", "ch.", "chap.", "sec.", "secs.", "art.", "r.",
+                 "vols.", "ch.", "chap.", "sec.", "secs.",
                  "para.", "pt.", "ed.", "eq.", "eqn.", "ref.", "refs.")
 _LABEL = re.compile(r"([a-z]+\.?) ?#? ?$")
 _YEAR = re.compile(r"(?:19|20)\d{2}")
@@ -359,26 +418,31 @@ _MONTHS = ("january|february|march|april|may|june|july|august|september"
            "|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept"
            "|oct|nov|dec")
 _YEAR_BEFORE = re.compile(
-    r"(?:\b(?:in|since|during|until|circa|year|published|copyright|dated"
-    r"|founded|early|late|mid)[ -]|[(\[] ?|© ?|et al\.?,? "
+    r"(?:\b(?:in|since|circa|year|published|copyright|dated|founded)[ -]"
+    r"|© ?|et al\.?,? ?[(\[]? ?"
     r"|\b(?:" + _MONTHS + r")\.? (?:\d{1,2},? )?)$", re.I)
-# What may follow a year. "in 2000 trials" and "(2000 of them)" are counts.
+# What may follow a year. "in 2000 trials" and "in 2000 is" are not years.
 _YEAR_AFTER = re.compile(
-    r"[.,;:)\]]|$| (?:and|to|or|we|i|the|a|an|it|he|she|they|when|with|by"
-    r"|at|for|was|is|has|had|there)\b", re.I)
-# A surname before a year, mid-sentence only: "and Baudisch 2010,". At the
-# start of a sentence "Total 2000." was taken for a citation.
-_NAME_BEFORE = re.compile(r"[a-z,;] [A-Z][A-Za-z'-]+ $")
+    r"[.,;:)\]]|$| (?:and|to|by|we|i|he|she|they|the)\b", re.I)
+# A surname before a year, mid-sentence, bare or bracketed: "and Baudisch
+# 2010," or "Baudisch (2011)". A bare "(2000)" is a value, and so is a
+# number after a capitalised common word such as Total or Result.
+_NAME_BEFORE = re.compile(r"[a-z,;] ([A-Z][A-Za-z'-]+),? [(\[]?$")
+_NOT_A_NAME = {"total", "result", "results", "count", "sum", "output",
+               "input", "value", "number", "score", "model", "size",
+               "batch", "rate", "level", "code", "error", "status", "port",
+               "limit", "max", "min", "mean", "median", "average"}
 
 
-def excluded(text, start, end, tok):
+def excluded(text, start, end, tok, unit):
     """Why this number is a label or a year and not a quantity, or None.
 
     A number with a unit written against it is never excluded. Without
     that rule "the motor draws 2000 W annually" was a year and "each step
-    5 W" a label.
+    5 W" a label. Exclusion is the dangerous direction, because an
+    excluded number is not checked, so every rule here is narrow.
     """
-    if unit_of(text, start, end):
+    if unit:
         return None
     before = text[max(0, start - 30):start]
     m = _LABEL.search(before.lower())
@@ -389,7 +453,9 @@ def excluded(text, start, end, tok):
     if _YEAR.fullmatch(tok) and _YEAR_AFTER.match(text, end):
         if _YEAR_BEFORE.search(before):
             return "year"
-        if _NAME_BEFORE.search(before) and re.match(r"[.,;)\]]|$", text[end:]):
+        nm = _NAME_BEFORE.search(before)
+        if (nm and nm.group(1).lower() not in _NOT_A_NAME
+                and re.match(r"[.,;)\]]|$", text[end:])):
             return "year"
     return None
 
@@ -417,20 +483,22 @@ _FILLER = {"a", "an", "is", "was", "are", "were", "be", "of", "at",
            "to", "it", "it's", "equal", "as", "just", "only"}
 _HEDGE_END = [(h, re.compile(
     (r"(?<!\w)" if h[0].isalnum() else "") + re.escape(h)
-    + r"\.?[ (:,]*$")) for h in sorted(HEDGES, key=len, reverse=True)]
+    + r"\.?[ (:,$\u20ac\u00a3-]*$")) for h in sorted(HEDGES, key=len, reverse=True)]
 _HEDGE_START = re.compile(
     r"[ (]*(" + "|".join(re.escape(h) for h in
                          sorted(HEDGES_AFTER, key=len, reverse=True))
     + r")(?!\w)")
 _BOUNDARY = re.compile(r"[.!?;\n\r]|(?:^|\s)[-\u2022]\s")
 _NOT_BOUNDARY = re.compile(
-    r"\d\.\d|\b(?:approx|no|nos|fig|p|pp|vol|ch|sec|e\.g|i\.e|etc|cf"
+    r"\d\.\d|\b(?:approx|ca|c|no|nos|fig|p|pp|vol|ch|sec|e\.g|i\.e|etc|cf"
     r"|al|vs|min|max|est)\.", re.I)
 
 
 def _clause_start(text, start):
-    lo = 0
-    for m in _BOUNDARY.finditer(text, 0, start):
+    # Only the last 200 characters are searched. Scanning from the start
+    # of the text for every number made long inputs quadratic.
+    lo = floor = max(0, start - 200)
+    for m in _BOUNDARY.finditer(text, floor, start):
         if not _NOT_BOUNDARY.search(text, max(0, m.start() - 6), m.end() + 1):
             lo = m.end()
     return lo
@@ -443,7 +511,7 @@ def hedged(text, start, end):
         for h, rx in _HEDGE_END:
             if rx.search(before):
                 return h
-        m = re.search(r"([a-z']+)[ ,:(]*$", before)
+        m = re.search(r"([a-z']+)[ ,:($\u20ac\u00a3-]*$", before)
         if not m or m.group(1) not in _FILLER:
             break
         before = before[:m.start()]
@@ -482,26 +550,69 @@ class Claim:
         return f"Claim({self.text!r}, {self.label})"
 
 
+def _fraction_claim(reply, m, tok, val, den_tok, nums, ctx):
+    """One claim for "3/5".
+
+    It matches as a value only against a trace number that is not whole
+    (so "999/1000" does not match "exit code 1"), or part by part when the
+    numerator and the denominator are both in the trace ("3 of 5 passed").
+    """
+    text = f"{tok}/{den_tok}"
+    den = parse(den_tok)
+    if val is None or den is None:
+        return Claim(text, None, UNMATCHED, "not a usable number", ctx)
+    if den != 0:
+        fval = val / den
+        for t, tu, pos in nums:
+            if (tu is None and t != t.to_integral_value()
+                    and abs(t - fval) <= Decimal("0.005")):
+                return Claim(text, None, TRACE_MATCHED,
+                             "in the trace as a value, to two places",
+                             ctx, t, pos)
+    top = find_match(val, tok, None, nums)
+    bottom = find_match(den, den_tok, None, nums)
+    if top and bottom:
+        return Claim(text, None, TRACE_MATCHED,
+                     "numerator and denominator both in the trace",
+                     ctx, top[0], top[1])
+    end = m.end() + 1 + len(den_tok)
+    h = hedged(reply, m.start(), end)
+    if h:
+        return Claim(text, None, HEDGED, f"hedged by {h!r}", ctx)
+    return Claim(text, None, UNMATCHED, "no tool output produced this", ctx)
+
+
 def check_text(reply, trace):
     """Check every number in `reply` against the session `trace`."""
     reply = normalize(reply)
     nums = trace_numbers(trace, with_units=True)
     spans = date_time_spans(reply)
-    enumerators = {m.start(1) for m in _ENUMERATOR.finditer(reply)}
+    enumerators = {}
+    for em in _ENUMERATOR.finditer(reply):
+        if em.group(1):
+            enumerators[em.start(1)] = "heading"
+        else:
+            enumerators[em.start(2)] = "list"
     fractions, denominators = {}, set()
     for fm in _FRACTION.finditer(reply):
         if not _in(spans, fm.start()):
-            fractions[fm.start(1)] = Decimal(fm.group(2))
+            fractions[fm.start(1)] = fm.group(2)
             denominators.add(fm.start(2))
     claims = []
     for m in _NUM.finditer(reply):
-        tok = m.group(1)
+        if m.start() in denominators:
+            continue
         ctx = " ".join(reply[max(0, m.start() - 40):m.end() + 40].split())
-        val = parse(tok)
-        if val is None and _in(spans, m.start()):
-            claims.append(Claim(tok, None, EXCLUDED,
+        val, tok, mult, unit, after = read_number(reply, m)
+        digits_at = m.start() + (1 if tok.startswith("-") else 0)
+        if _in(spans, m.start()):
+            claims.append(Claim(tok, val, EXCLUDED,
                                 "part of a date, time, link or identifier",
                                 ctx))
+            continue
+        if digits_at in fractions:
+            claims.append(_fraction_claim(reply, m, tok, val,
+                                          fractions[digits_at], nums, ctx))
             continue
         if val is None:
             # Reported, not dropped: a literal the check cannot read must
@@ -511,48 +622,22 @@ def check_text(reply, trace):
                 "not a usable number (stray comma or exponent out of range)",
                 ctx))
             continue
-        why = excluded(reply, m.start(), m.end(), tok)
-        if not why and _in(spans, m.start()):
-            why = "part of a date, time, link or identifier"
-        if not why and m.start() in enumerators:
+        why = excluded(reply, m.start(), after, tok, unit)
+        kind = enumerators.get(m.start())
+        # A heading number followed by a capital can look like a unit
+        # ("## 4.10 A measurement"), so a dotted section number is
+        # excluded even then. "# 999 W peak" is not.
+        if not why and kind and (kind == "list" or unit is None or "." in tok):
             why = "numbers a list item or heading"
         if why:
             claims.append(Claim(tok, val, EXCLUDED, why, ctx))
             continue
-        if m.start() in fractions:
-            # One claim for "1/2", compared as a value to two places.
-            den = fractions[m.start()]
-            ftok = f"{tok}/{den}"
-            hit = None
-            if den != 0:
-                fval = val / den
-                hit = next(((t, pos) for t, tu, pos in nums
-                            if tu is None and abs(t - fval) <= Decimal("0.005")),
-                           None)
-            if hit:
-                claims.append(Claim(ftok, None, TRACE_MATCHED,
-                                    "in the trace as a fraction, to two places",
-                                    ctx, hit[0], hit[1]))
-            elif hedged(reply, m.start(), m.end() + 1 + len(str(den))):
-                claims.append(Claim(ftok, None, HEDGED, "hedged", ctx))
-            else:
-                claims.append(Claim(ftok, None, UNMATCHED,
-                                    "no tool output produced this", ctx))
-            continue
-        if m.start() in denominators:
-            continue
-        mult = multiplier_after(reply, m.end())
-        if mult:
-            hit = next(((t, pos, "in the trace, written in thousands or millions")
-                        for t, tu, pos in nums
-                        if matches(val, tok, mult, t, tu[0] if tu else 0)), None)
-        else:
-            hit = find_match(val, tok, unit_of(reply, m.start(), m.end()), nums)
+        hit = find_match(val, tok, unit, nums, mult)
         if hit:
             claims.append(Claim(tok, val, TRACE_MATCHED, hit[2], ctx,
                                 hit[0], hit[1]))
             continue
-        h = hedged(reply, m.start(), m.end())
+        h = hedged(reply, m.start(), after)
         if h:
             claims.append(Claim(tok, val, HEDGED, f"hedged by {h!r}", ctx))
             continue
@@ -572,16 +657,26 @@ def summarize(claims):
 # chance: measured, every fabricated 3-digit number tested matched a trace
 # of 10,000 numbers. A clean run on a denser trace says little.
 DENSE_TRACE = 2000
+DENSE_COVERAGE = 0.25
 
 
 def trace_density_warning(trace):
-    """A sentence to print when the trace is too dense to discriminate."""
-    n = len(trace_numbers(trace))
-    if n < DENSE_TRACE:
+    """A sentence to print when the trace is too dense to discriminate.
+
+    Two triggers: the count of numbers, and how much of the range 100 to
+    999 they cover once rounded. The count alone missed a trace of 1,000
+    values in that range, against which 65 per cent of made-up three-digit
+    numbers matched, and a padded trace of the integers 0 to 999.
+    """
+    nums = trace_numbers(trace)
+    n = len(nums)
+    covered = len({int(v.to_integral_value()) for v in nums
+                   if 100 <= v < 1000}) / 900.0
+    if n < DENSE_TRACE and covered < DENSE_COVERAGE:
         return ""
     return (
-        "WARNING: the trace holds %d numbers. Above about %d a short "
-        "number matches something by chance, so a verdict of trace-matched "
-        "means little and a clean run is close to vacuous. Narrow the "
-        "trace to the tool output that bears on this text."
-        % (n, DENSE_TRACE))
+        "WARNING: the trace holds %d numbers and covers %.0f per cent of "
+        "the three-digit range. A short number then matches something by "
+        "chance, so a verdict of trace-matched means little and a clean "
+        "run is close to vacuous. Narrow the trace to the tool output that "
+        "bears on this text." % (n, 100.0 * covered))

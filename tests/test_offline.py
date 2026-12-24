@@ -4575,7 +4575,8 @@ def test_provenance():
                                       "x 1")] == ["5", "6", "2010"])
     check("a citation year is still excluded",
           [c.label for c in check_text(
-              "Holz and Baudisch 2010, and (2011), and et al. 1997.", "x 1")]
+              "Holz and Baudisch 2010, and Baudisch (2011), and et al. 1997.",
+              "x 1")]
           == [EXCLUDED, EXCLUDED, EXCLUDED])
 
     # Found by the author's own adversarial pass after the merge.
@@ -4676,6 +4677,77 @@ def test_provenance():
           == [7])
     check("European thousands are not mistaken for a version",
           _one("Total 5.000.000 W.", "t 5 W") == UNMATCHED)
+
+    # From an independent check of the branch. C1 was a regression the
+    # author introduced: with the mark after a list number optional, every
+    # number that began a line was excluded and never checked.
+    for text in ("500 W is the measured loss.", "12345 rows were written.",
+                 "The run finished.\n999 W was the peak output.",
+                 "3.7 V is the cell voltage.", "(500 units sold)",
+                 "# 999 W peak"):
+        check("a number that begins a line is checked: %r" % text,
+              [c.label for c in check_text(text, "x 1")] == [UNMATCHED])
+    check("both numbers in a plain result line are checked",
+          [c.label for c in check_text(
+              "Results:\n  42 tests passed\n  7 failed", "x 1")]
+          == [UNMATCHED, UNMATCHED])
+    check("a multiplier keeps its unit",
+          (_one("It has 5 million W.", "5000000 V"),
+           _one("It is $5k", "5000 EUR"), _one("It cost 5k.", "5 km"),
+           _one("It has 5M rows.", "5 MW"))
+          == (UNMATCHED, UNMATCHED, UNMATCHED, UNMATCHED))
+    check("a fraction or percentage does not match a bare 0 or 1",
+          (_one("Got 999/1000 pass", "exit code 1"),
+           _one("Got 1/250 fail", "exit code 0"),
+           _one("It is 100%", "exit code 1"), _one("It is 200%", "2"))
+          == (UNMATCHED, UNMATCHED, UNMATCHED, UNMATCHED))
+    check("a fraction matches part by part",
+          _one("Got 3/5 pass", "passed 3 of 5") == TRACE_MATCHED)
+    check("a fraction with thousands separators is one claim",
+          [c.text for c in check_text("Got 1,000/2,000", "x 1")]
+          == ["1,000/2,000"])
+    check("an ISO timestamp with T and Z adds nothing to the trace",
+          _one("It took 49 s", "2026-12-24T12:49:03Z") == UNMATCHED)
+    check("a power operator in the trace is not fused into one number",
+          (_one("It is 32 W", "3**2"), _one("It is 103", "n = 10**3"),
+           _one("It is 56", "`5``6`")) == (UNMATCHED, UNMATCHED, UNMATCHED))
+    for text in ("There were (2000) rows.", "we got Result 2000.",
+                 "the Total 2000,", "sum in 2000 is",
+                 "Please note 999 tests failed.", "p 0.03 was the result"):
+        check("a quantity is not excluded as a year or label: %r" % text,
+              [c.label for c in check_text(text, "x 1")] == [UNMATCHED])
+    check("a bracketed citation year after a surname is excluded",
+          _one("as in Baudisch (2011).", "x 1") == EXCLUDED)
+    for text in ("It is 12x faster.", "It ran at 500Mbps.", "A 64bit build.",
+                 "It weighs 5lbs.", "\u640d\u5931\u306f999W\u3067\u3059",
+                 "It is 5_000"):
+        check("a number against letters or CJK text is seen: %r" % text,
+              [c.label for c in check_text(text, "x 1")] == [UNMATCHED])
+    check("an unknown attached unit matches only itself",
+          (_one("It ran at 500Mbps.", "rate 500 W"),
+           _one("It ran at 500Mbps.", "rate 500Mbps"))
+          == (UNMATCHED, TRACE_MATCHED))
+    check("ordinals and 3D are not numbers",
+          check_text("the 99.9th percentile of a 3D model, 1st", "x 1") == [])
+    check("an unknown unit symbol does not match a known one",
+          (_one("It was 5 pA", "5 Pa"), _one("It is 5 m\u00b2 big", "5 m"))
+          == (UNMATCHED, UNMATCHED))
+    check("a negative currency amount keeps its sign",
+          _one("cost -$5", "-5 USD") == TRACE_MATCHED)
+    check("hedges written with a currency sign, emphasis or 'ca.'",
+          (_one("about $999", "x 1"), _one("*roughly* 999 W", "x 1"),
+           _one("The ca. 999 W", "x 1")) == (HEDGED, HEDGED, HEDGED))
+    check("the density warning fires on a padded trace of 0 to 999",
+          "WARNING" in trace_density_warning(
+              " ".join(str(i) for i in range(1000))))
+    # Two limits the README names, kept as tests of what a match means.
+    _self = "Total heat loss is 999.7 W and efficiency is 0.42."
+    check("KNOWN LIMIT: a trace that holds the text matches all of it",
+          {c.label for c in check_text(_self, "assistant: " + _self)}
+          == {TRACE_MATCHED})
+    check("KNOWN LIMIT: a padded trace matches a made-up number",
+          _one("It is 777 W.", " ".join(str(i) for i in range(1000)))
+          == TRACE_MATCHED)
 
     # THE MEASURED LIMIT, kept as a test so it cannot be quietly forgotten:
     # a number that was computed and then attached to the wrong quantity

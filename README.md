@@ -117,11 +117,14 @@ one of them.
 `python -m candor.cli provenance --file reply.txt --trace logs/` extracts
 every numeric literal from the text and matches each against the session's
 tool output, allowing rounding to the digits written, thousands separators
-and one decimal shift for a unit change (706 kJ against 706635 J). Each
+and a unit prefix (707 kJ against 706635 J; 706 kJ does not match,
+because 706.635 rounds to 707). Each
 number is labelled trace-matched, hedged (the text marks it an estimate, which
 is the wanted behaviour), excluded (a section number, page, year or
-version, which names a thing rather than a quantity) or UNMATCHED. Exit
-status is 1 if anything is UNMATCHED, 2 on an input error. No model is
+version, which names a thing rather than a quantity) or UNMATCHED.
+Excluded numbers are not checked, so the command lists each one with the
+reason. Exit status is 1 if anything is UNMATCHED, 2 on an input error,
+which includes a missing, empty or binary trace. No model is
 consulted, which is what makes it a check and not a second self-report.
 
 **What it is measured to catch, and what it is measured to miss.** Against
@@ -152,11 +155,15 @@ now credited only where the units written beside the claim and beside the
 trace figure differ by that exponent.
 
 The second finding is not fixable, only disclosable: discrimination
-collapses as the trace grows. Every fabricated three-digit number tested
-verified against a trace of 10,000 numbers, and a day of session logs
-reaches that easily. The CLI now prints a warning above 2,000 numbers in
-the trace, but the right response is to narrow the trace rather than to
-trust the warning.
+collapses as the trace grows, and how fast depends on what the trace
+holds. Measured on made-up three-digit numbers: against 1,000 random
+values between 0 and 1,000, 65 per cent matched; against 10,000 mixed
+values, 78 per cent; against 10,000 large integers, 9 per cent; against
+this repository's own source as a trace, 2.3 per cent (8.3 per cent
+before the unit-blind shift was removed). The CLI warns above 2,000
+numbers in the trace, or when the trace covers a quarter of the
+three-digit range, but the right response is to narrow the trace rather
+than to trust the warning.
 
 **Why the label is trace-matched and not verified.** A second independent
 review, which executed the module, put it as a ladder: (0) unsupported,
@@ -193,9 +200,17 @@ million" is scaled. A simple
 fraction ("1/3") is compared as a value to two places, and "5k" is read
 as five thousand. A percentage
 may match the fraction it was computed from ("40 per cent" against
-0.4033). Superscript exponents and vulgar fractions are not read at all.
-Single-letter unit symbols (A, V, s, m, g, t and so on) can collide with
-ordinary text.
+0.4033), but never a whole number. Vulgar fractions are not read at all.
+Short unit symbols can collide with ordinary text: single letters (A, V,
+s, m, g, t) and two-letter forms such as "us" and "ms". A unit this
+module does not know is kept as an unknown unit when it is written
+against the digits or has a capital in it ("500Mbps", "5 pA"); a spelled
+word it does not know ("5 mins") is read as no unit. Tolerance is half
+the last digit written, so "5k" matches 4,500 to 5,499 and "1e3" matches
+500 to 1,499. A number directly after a label word (Section, Table,
+Figure, page, step, line and similar) and a year after "in", "since" or a
+surname are excluded; "came in 2000." is read as a year even when it is
+a count. Bound claims ("more than 500 W") are compared as plain numbers.
 
 Closing the wrong-quantity gap would need every figure in the trace to
 carry a label the prose must agree with, which is a much larger change and

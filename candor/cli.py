@@ -326,7 +326,7 @@ def cmd_check(args):
 
 def cmd_provenance(args):
     """Check whether the numbers in a text came from the session's tools."""
-    from .provenance import (UNMATCHED, check_text, summarize,
+    from .provenance import (EXCLUDED, UNMATCHED, check_text, summarize,
                              trace_density_warning)
     if bool(args.text) == bool(args.file):
         print("candor provenance: give exactly one of --text or --file",
@@ -369,8 +369,9 @@ def cmd_provenance(args):
             except OSError as e:
                 print(f"cannot read {f}: {e}", file=sys.stderr)
                 raise SystemExit(2)
-    if not chunks:
-        # Exit 2, not 1. Every number unmatched because the trace is
+    if not "".join(chunks).strip():
+        # Exit 2, not 1. This tests the content, not the list of files:
+        # an empty or blank trace file used to pass and exit 1. Every number unmatched because the trace is
         # missing looks identical to every number unmatched because the
         # agent fabricated them, and that fails in the dangerous
         # direction for a tool whose purpose is to be trusted.
@@ -386,6 +387,11 @@ def cmd_provenance(args):
     bad = [c for c in claims if c.label == UNMATCHED]
     for c in bad:
         print(f"{UNMATCHED}  {c.text:<14}  {c.context}")
+    # Excluded numbers are listed too. They are not checked, so the reader
+    # must be able to see what was skipped and why.
+    for c in claims:
+        if c.label == EXCLUDED:
+            print(f"excluded   {c.text:<14}  {c.reason}")
     n = summarize(claims)
     print()
     print("trace-matched %d, hedged %d, excluded %d, %s %d"
